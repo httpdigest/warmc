@@ -21,6 +21,14 @@ sys.path.insert(0, os.path.dirname(HERE))
 import testcache  # noqa: E402
 
 VERSION = {"tinygo": ["version"], "go": ["version"], "rustc": ["--version", "--verbose"]}
+# tinygo runs a package's initialisers as it compiles it and gives up after
+# three minutes of the clock.  Beside every other row of the check, on CI's
+# three macOS cores, unicode's were not done in that ("interp: running for
+# more than 3m0s, timing out") and two rows failed on a build.  How long a
+# build may take is the row's to say, so a tinygo build that names no such
+# limit is given one no row waits for.  It changes nothing of what is built
+# and is no part of the key.
+INTERP_TIMEOUT = "-interp-timeout=30m"
 SOURCES = {"tinygo": ".go", "go": ".go", "rustc": ".rs"}
 
 
@@ -46,11 +54,19 @@ def keepable(name, args):
     return any(a.endswith(".rs") for a in args)
 
 
+def command(name, tool, args):
+    """the tool's own command line for args"""
+    if name == "tinygo" and args[:1] == ["build"] and \
+       not any(a.startswith("-interp-timeout") for a in args):
+        return [tool, "build", INTERP_TIMEOUT] + args[1:]
+    return [tool] + args
+
+
 def main(name):
     tool = real(name)
     args = sys.argv[1:]
     if testcache.OFF or not keepable(name, args):
-        os.execv(tool, [tool] + args)
+        os.execv(tool, command(name, tool, args))
     out = args[args.index("-o") + 1]
     parts, dirs = [], set()
     for i, a in enumerate(args):
@@ -81,7 +97,7 @@ def main(name):
         sys.stdout.write(said[0])
         sys.stderr.write(said[1])
         sys.exit(0)
-    r = subprocess.run([tool] + args, capture_output=True, text=True)
+    r = subprocess.run(command(name, tool, args), capture_output=True, text=True)
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     if r.returncode == 0 and os.path.isfile(out):
