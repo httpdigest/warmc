@@ -482,6 +482,34 @@ def selftest_buildcache(d):
         # os.name, makes a mode of)
         if not _windows() and not os.stat(out).st_mode & stat.S_IXUSR:
             bad.append("go build . through the shim gave a program that does not run")
+    # a tinygo build is given the shim's limit on its interp pass where it
+    # names none, kept or not, and its own where it names one
+    fake = os.path.join(d, "faketinygo")
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\n"
+                "[ \"$1\" = version ] && { echo tinygo version fake; exit 0; }\n"
+                "printf '%s\\n' \"$@\" > \"$FAKE_ARGS\"\n"
+                "while [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n"
+                "cat *.go > \"$out\"\n")
+    os.chmod(fake, 0o755)
+    shim = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shims", "tinygo")
+    seen = os.path.join(d, "tinygo.args")
+    for off in (False, True):
+        for given, limit in (([], "-interp-timeout=30m"), (["-interp-timeout=5m"], None)):
+            with open(os.path.join(pkg, "a.go"), "w") as f:
+                f.write("tinygo %s %s" % (off, given))
+            e = dict(env, WARMC_SHIM_REAL=fake, FAKE_ARGS=seen)
+            if off:
+                e["WARMC_NO_TESTCACHE"] = "1"
+            subprocess.run([sys.executable, shim, "build"] + given + ["-o", out, "."], cwd=pkg,
+                           check=True, env=e, capture_output=True)
+            with open(seen) as f:
+                got = f.read().split("\n")[:-1]
+            want = ["build"] + ([limit] if limit else []) + given + ["-o", out, "."]
+            if got != want:
+                bad.append("tinygo build%s through the shim%s was run as %s"
+                           % (" " + given[0] if given else "",
+                              " with no cache" if off else "", " ".join(got)))
     return bad
 
 
