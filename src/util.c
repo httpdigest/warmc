@@ -185,6 +185,9 @@ void warmc_invalid_held(const char *fmt, ...) {
 typedef struct { size_t size; size_t bucket; } XHdr;
 
 #define XHDR   ((size_t)16)
+/* the size of a block that xfree has put on a thread's list: no block's own,
+   and what xfree knows a block freed a second time by */
+#define XFREED ((size_t)-1)
 #define XB_MIN 5
 #define XB_MAX 22
 
@@ -611,6 +614,15 @@ void xfree(void *p) {
 #if !defined(_WIN32)
   if (XSCOPE && xbuddy_free_long(h, h->bucket)) return;
 #endif
+  /* On the list twice, a block would be handed out twice, and given back to
+     the system twice at the end: Windows' heap ends the process there, the
+     others say nothing, and the sanitizers do not see the lists at all.
+     Nothing a compile can go on from, nor report as its module's error. */
+  if (h->size == XFREED) {
+    fprintf(stderr, "warmc: internal: a block of %zu bytes freed twice\n", sz - XHDR);
+    abort();
+  }
+  h->size = XFREED;
   XCache *xc = xc_now();
 #if !defined(_WIN32)
   /* a heap's blocks go back to it, the thread's lists whole once they hold
