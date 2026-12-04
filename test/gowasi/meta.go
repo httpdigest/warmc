@@ -54,4 +54,12 @@ func main() {
 		h, _ := os.Stat(dir + "/hard")
 		fmt.Println("hard size", h.Size())
 	}
+
+	// A link is not made to an absolute target, and that is said before
+	// anything about the link's own name: a new one, one there is, one under
+	// no directory.  The directory left behind shows that none was made.
+	for _, name := range []string{"abs", "target.txt", "nodir/abs"} {
+		fmt.Println("link to an absolute target at", name+":",
+			os.Symlink("/etc/passwd", dir+"/"+name))
+	}
 }
