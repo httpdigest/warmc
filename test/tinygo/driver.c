@@ -3,8 +3,8 @@
  *
  * The shape: the stub module (all `unreachable`) is registered under the
  * WASI name so instantiation can link and type-check the imports, and the
- * three calls the program actually makes are then rebound to the C
- * functions below.  Each one receives the *guest* instance in x0 -- that is
+ * calls the program actually makes are then rebound to the C functions
+ * below.  Each one receives the *guest* instance in x0 -- that is
  * what `warmc_bind_import` was told to pass -- because a WASI pointer is an
  * offset into the guest's memory and `vm->mem_base` is where that memory
  * is.  Anything the program imports but the driver never bound still traps
@@ -82,15 +82,15 @@ static int drive(int argc, char **argv) {
   WarmInstance *app = warmc_instantiate_catching(&app_module, &err);
   if (!app) { out("tinygo driver: app failed to instantiate or link\n"); return 101; }
 
-  if (!warmc_bind_import(app, "wasi_snapshot_preview1", "fd_write",
-                         (void *)wasi_fd_write, app) ||
-      !warmc_bind_import(app, "wasi_snapshot_preview1", "proc_exit",
-                         (void *)wasi_proc_exit, app) ||
-      !warmc_bind_import(app, "wasi_snapshot_preview1", "random_get",
-                         (void *)wasi_random_get, app)) {
-    out("tinygo driver: an expected import is missing\n");
-    return 102;
-  }
+  /* Which of these a program imports is its compiler's to say: a TinyGo
+   * whose _start returns where main does has no proc_exit.  One it imports
+   * is bound, and a call of one that is not bound traps in the stub. */
+  warmc_bind_import(app, "wasi_snapshot_preview1", "fd_write",
+                    (void *)wasi_fd_write, app);
+  warmc_bind_import(app, "wasi_snapshot_preview1", "proc_exit",
+                    (void *)wasi_proc_exit, app);
+  warmc_bind_import(app, "wasi_snapshot_preview1", "random_get",
+                    (void *)wasi_random_get, app);
 
   const ExportDesc *e = warmc_find_export(app, "_start");
   if (!e) { out("tinygo driver: no _start export\n"); return 103; }
