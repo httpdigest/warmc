@@ -510,7 +510,7 @@ kotlin-stdlib: $(KOTLIN_STAMP)
 # corpora skip themselves without one.  test/teavm/patches fix bugs of this
 # release in the sources of the artifacts they name, which are fetched too,
 # and are compiled into $(TEAVM_DIR)/patched, ahead of the jars.
-TEAVM_VERSION := 0.16.0
+TEAVM_VERSION := 0.17.1
 # What teavm-classlib loads, at their newest releases (its pom names joda-time
 # 2.12.2).  The stamp names them, so that raising one fetches again.
 JODA_TIME_VERSION := 2.15.1

@@ -11,7 +11,8 @@
     show them.
   * The modules the adapter must refuse, and the names it keeps.
   * TeaVM with test/teavm/patches applied, on a Java program for each of its
-    fixes (test/teavm/fixes): built by TeaVM's wasm-gc target as the program
+    fixes and of those TeaVM has made itself since a patch here made them
+    (test/teavm/fixes): built by TeaVM's wasm-gc target as the program
     needs, with --strict or without, and run under wasmtime and warmc, each
     run's stdout, stderr and exit status the JVM's for the same classes.
     TeaVM's name section lists every map in index order.  It needs a JDK and
@@ -635,8 +636,12 @@ def run_patched(work, flags):
             # without --strict a zero divisor traps, unchecked, as a project
             # builds by default and javabench is measured
             text = subprocess.run([TOOLS, "print", wasm], capture_output=True, text=True).stdout
-            if mode == "wasm" and "call $org.teavm.backend.wasm.runtime.WasmGCSupport::divisionByZero" in text:
+            checks = "call $org.teavm.backend.wasm.runtime.WasmGCSupport::ae" in text
+            if mode == "wasm" and checks:
                 fail("%s, wasm: a division checks its divisor without --strict" % n)
+            # and the name the test above looks for is the one a check has
+            if mode == "strict" and n in ("division", "unsigned") and not checks:
+                fail("%s, strict: no division of it calls WasmGCSupport::ae, the check's name" % n)
             adapted = os.path.join(work, "%s.%s.w.wasm" % (n, mode))
             err = wasi.write(b, adapted)
             if err:

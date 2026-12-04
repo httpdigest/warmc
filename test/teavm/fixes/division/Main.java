@@ -1,6 +1,7 @@
 // Java's integer division where wasm's traps: MIN_VALUE / -1 is MIN_VALUE,
-// and a zero divisor throws ArithmeticException (test/teavm/patches/
-// integer-division.patch).  Built with --strict, where TeaVM makes it one;
+// and a zero divisor throws ArithmeticException, its message "/ by zero"
+// (test/teavm/patches/integer-division.patch, for the message and for the
+// unsigned divisions).  Built with --strict, where TeaVM makes it one;
 // division_nonzero is the same without a zero divisor and without --strict.
 // The operands come from arrays, so that TeaVM cannot fold them, or from
 // literals, its constant divisors.

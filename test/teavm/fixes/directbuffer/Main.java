@@ -1,7 +1,7 @@
-// ByteBuffer.allocateDirect's bytes zero (test/teavm/patches/
-// direct-buffer-zero.patch), as Java has a new buffer's: buffers of many
-// sizes, each written over once checked, so that the heap's blocks come both
-// fresh and carved from what is left of others.
+// ByteBuffer.allocateDirect's bytes zero, as Java has a new buffer's and
+// TeaVM does since 0.17 (0.16 needed a patch): buffers of many sizes, each
+// written over once checked, so that the heap's blocks come both fresh and
+// carved from what is left of others.
 import java.nio.ByteBuffer;
 
 public class Main {
