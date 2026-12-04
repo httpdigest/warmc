@@ -602,7 +602,7 @@ bool ir_reads_low32(const IrFunc *f, Ref u, uint32_t j) {
        of a 64-bit index -- Lua's 1-based i less 1 -- was a mov wN, wN
        before each access, 6% of luawasm awfy_permute's samples */
     case I_ARRAY_GET: case I_ARRAY_SET: {
-      static int off = -1;
+      static _Atomic int off = -1;
       if (off < 0) off = warmc_getenv("WARMC_NO_ARR_LOW32") != NULL;
       /* (and the value the index is less than, GCF_BIASARG, scaled as a w
          register too) */

@@ -945,9 +945,10 @@ static void ra2_evict_at(Ra2 *R, Ref x, Ref ver, int32_t nu, bool before_last) {
    length into a slot, stored on every push. */
 static int64_t ra2_remw(Ra2 *R, Ref x) {
   if (!R->rem[x]) return 1;
-  static int w = -1;
-  if (w < 0) { const char *e = getenv("WARMC_RA2_REMW"); w = e ? atoi(e) : 1; if (w < 1) w = 1; }
-  return w;
+  static _Atomic int w = -1;
+  int v = w;
+  if (v < 0) { const char *e = getenv("WARMC_RA2_REMW"); v = e ? atoi(e) : 1; if (v < 1) v = 1; w = v; }
+  return v;
 }
 
 /* Room for need more values of class c: the ones used furthest ahead go,

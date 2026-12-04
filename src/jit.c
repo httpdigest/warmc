@@ -1207,7 +1207,7 @@ static bool apply(uint8_t *at, uint64_t P, uint64_t SA, uint8_t kind) {
 
 #if defined(__aarch64__)
 static bool veneers_always(void) {
-  static int on = -1;
+  static _Atomic int on = -1;
   if (on < 0) on = getenv("WARMC_JIT_VENEERS") != NULL;
   return on;
 }
