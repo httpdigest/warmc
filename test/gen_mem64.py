@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -182,8 +183,12 @@ def answer(r):
         return "%d" % (int(r.stdout.strip()[4:]) & (2**64 - 1))
     return "exit %d: %s" % (r.returncode, (r.stderr.strip().splitlines() or [""])[0][:80])
 
-def prepare(seed, tmp, build, wasmtime):
-    """seed's module, and wasmtime's answer: (seed, wasm, answer), or a message"""
+def prepare(seed, tmp, build, wasmtime, gate):
+    """seed's module, and wasmtime's answer: (seed, wasm, answer), or a message.
+    Its answer is the trap only where wasmtime says the module trapped: a
+    wasmtime that could not run it at all -- no commit left for the memory,
+    on Windows -- has given none, which is the message.  gate lets as many
+    wasmtimes run at once as programs may."""
     sh = lambda c: subprocess.run(c, capture_output=True, text=True, timeout=120)
     wat, wasm = (os.path.join(tmp, "m%d.%s" % (seed, x)) for x in ("wat", "wasm"))
     with open(wat, "w") as f:
@@ -193,8 +198,15 @@ def prepare(seed, tmp, build, wasmtime):
         return "seed %d: not assembled: %s" % (seed, r.stderr.strip()[:200])
     want = None
     if wasmtime:
-        r = sh([wasmtime, "run", "-W", "memory64=y", "--invoke", "run", wasm])
-        want = "trap" if r.returncode else "%d" % (int(r.stdout.strip()) & (2**64 - 1))
+        with gate:
+            r = sh([wasmtime, "run", "-W", "memory64=y", "--invoke", "run", wasm])
+        if r.returncode == 0:
+            want = "%d" % (int(r.stdout.strip()) & (2**64 - 1))
+        elif "wasm trap:" in r.stderr:
+            want = "trap"
+        else:
+            return "seed %d: wasmtime did not run it (exit %d): %s" % (
+                seed, r.returncode, " / ".join(r.stderr.strip().splitlines()[-2:])[:300])
     return seed, wasm, want
 
 
@@ -237,9 +249,13 @@ def main():
     tmp = a.keep or tempfile.mkdtemp(prefix="mem64-")
     try:
         fails = []
+        # wasmtime commits the memory as a program of warmc's does: one at a
+        # time on Windows, where one to a core at once, of 4 GiB each, left
+        # one without and its failure was read as the module's trap
+        gate = threading.BoundedSemaphore(a.jobs if hostbuild.WINDOWS else (os.cpu_count() or 4))
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as ex:
             mods = []
-            for m in ex.map(lambda s: prepare(s, tmp, build, wasmtime),
+            for m in ex.map(lambda s: prepare(s, tmp, build, wasmtime, gate),
                             range(a.seed, a.seed + a.count)):
                 (fails.append if isinstance(m, str) else mods.append)(m)
             progs = dict(zip(levels, ex.map(lambda lv: program(lv, mods, tmp, build, target),
