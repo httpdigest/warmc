@@ -942,11 +942,15 @@ static u64 wasi_path_symlink(WarmInstance *vm, u64 old_, u64 oldn_, u64 fd_,
   if (rc) return rc;
   rc = copy_path(vm, p_, n_, path);
   if (rc) return rc;
+  /* A link to an absolute target is not made on any host, and wasmtime says
+     so before it looks at the link's own name. */
+  if (target[0] == '/') return WASI_EPERM;
 #if defined(WARMC_WINDOWS)
   /* Win32 has to be told when a link is made whether its target is a
      directory, and finding out for a target outside the preopen means
-     looking outside it.  So such a link is refused here, as wasmtime refuses
-     it on Windows; POSIX hosts make it and refuse to follow it instead. */
+     looking outside it.  So a link whose target climbs out of the preopen is
+     refused here as well, as wasmtime refuses it on Windows; POSIX hosts
+     make that one and refuse to follow it instead. */
   if (link_leaves(path, target)) return WASI_EPERM;
 #endif
   int dir;

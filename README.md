@@ -448,6 +448,8 @@ Sandbox behaviour:
 - Paths are resolved one component at a time.
 - Absolute paths, and `..` that climbs above a preopen, are refused.
 - Symlinks are followed by hand: at most 8, and never to an absolute target.
+  A link to an absolute target is not made either (`EPERM`), as under
+  wasmtime.
 - A path that ends in a slash names a directory, as under wasmtime: making a
   directory, removing one or renaming by it acts on the entry itself, which
   must be one -- a link to a directory is not removed by it; creating a file
