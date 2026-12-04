@@ -798,6 +798,7 @@ static const char *ht_name(HeapType h) {
     case HT_NOFUNC: return "nofunc";
     case HT_NOEXTERN: return "noextern";
     case HT_NOEXN: return "noexn";
+    case HT_BOT: return "bot";
   }
   return NULL;
 }

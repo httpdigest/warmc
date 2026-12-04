@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define BOT VT_BOT
+#define BOTREF VT_BOTREF
 
 typedef struct {
   uint32_t op;
@@ -776,7 +777,7 @@ static void validate_body(V *v) {
       }
       case 0xd4: {
         ValType t = pop_ref(v, "ref.as_non_null");
-        push(v, t == BOT ? BOT : vt_as_non_null(t));
+        push(v, t == BOT ? BOTREF : vt_as_non_null(t));
         break;
       }
 
@@ -788,7 +789,7 @@ static void validate_body(V *v) {
           ValType t = pop_ref(v, "br_on_null");
           pop_many(v, ts, n);
           push_many(v, ts, n);
-          push(v, t == BOT ? BOT : vt_as_non_null(t));
+          push(v, t == BOT ? BOTREF : vt_as_non_null(t));
         } else {
 
           if (n == 0) invalid(v, "type mismatch: br_on_non_null needs a label taking a reference");
@@ -1142,13 +1143,15 @@ static void validate_body(V *v) {
           }
 
           case OP_PREFIXED(0xfb, 26): {
+            /* as nullable as what it converts, which a reference popped
+               in unreachable code is not */
             ValType t = pop_expect(v, vt_ref(true, HT_EXTERN));
-            push(v, vt_ref(t != BOT && !vt_nullable(t) ? false : true, HT_ANY));
+            push(v, vt_ref(t != BOT && vt_nullable(t), HT_ANY));
             break;
           }
           case OP_PREFIXED(0xfb, 27): {
             ValType t = pop_expect(v, vt_ref(true, HT_ANY));
-            push(v, vt_ref(t != BOT && !vt_nullable(t) ? false : true, HT_EXTERN));
+            push(v, vt_ref(t != BOT && vt_nullable(t), HT_EXTERN));
             break;
           }
 

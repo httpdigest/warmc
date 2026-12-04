@@ -1572,6 +1572,50 @@ case("threads_body_invalid_then_illegal", "malformed", "function 30: illegal opc
 case("threads_two_invalid", "invalid", "function 3:",
      _bodies(*[fn(_pad + (I32_ADD if i in (3, 20) else b"")) for i in range(32)]))
 
+# A conversion between the extern and the any hierarchy is as nullable as what
+# it converts.  A reference popped in unreachable code is of no known type,
+# but it is a reference and it is not null: any reference type takes it, a
+# number does not, and what is made of it is not null either.
+case("convert_extern_nullable_to_nonnull", "invalid", "type mismatch",
+     "(module (func (param externref) (result (ref any))"
+     " (any.convert_extern (local.get 0))))")
+case("convert_any_nullable_to_nonnull", "invalid", "type mismatch",
+     "(module (func (param anyref) (result (ref extern))"
+     " (extern.convert_any (local.get 0))))")
+case("convert_extern_nullable_ok", "accept", "",
+     "(module (func (param externref) (result anyref)"
+     " (any.convert_extern (local.get 0))))")
+case("convert_any_nullable_ok", "accept", "",
+     "(module (func (param anyref) (result externref)"
+     " (extern.convert_any (local.get 0))))")
+case("convert_extern_nonnull_ok", "accept", "",
+     "(module (func (param (ref extern)) (result (ref any))"
+     " (any.convert_extern (local.get 0))))")
+case("convert_any_nonnull_ok", "accept", "",
+     "(module (func (param (ref any)) (result (ref extern))"
+     " (extern.convert_any (local.get 0))))")
+case("convert_unreachable_nonnull_ok", "accept", "",
+     "(module (func (result (ref extern)) (unreachable) (extern.convert_any))"
+     " (func (result (ref any)) (unreachable) (any.convert_extern)))")
+case("convert_unreachable_is_a_reference", "invalid", "type mismatch",
+     "(module (func (result i32) (unreachable) (any.convert_extern) (i32.eqz)))")
+case("as_non_null_unreachable_any_hierarchy_ok", "accept", "",
+     "(module (type $s (struct))"
+     " (func (result (ref $s)) (unreachable) (ref.as_non_null))"
+     " (func (result (ref func)) (unreachable) (ref.as_non_null))"
+     " (func (result (ref extern)) (unreachable) (ref.as_non_null))"
+     " (func (result (ref exn)) (unreachable) (ref.as_non_null)))")
+case("as_non_null_unreachable_is_a_reference", "invalid", "type mismatch",
+     "(module (func (result i32) (unreachable) (ref.as_non_null) (i32.eqz)))")
+case("br_on_null_unreachable_is_a_reference", "invalid", "type mismatch",
+     "(module (func (result i32)"
+     " (block (unreachable) (br_on_null 0) (i32.eqz) (return)) (i32.const 0)))")
+case("br_on_null_unreachable_nonnull_ok", "accept", "",
+     "(module (func (result (ref func))"
+     " (block (unreachable) (br_on_null 0) (return)) (unreachable)))")
+case("select_of_unreachable_reference", "invalid", "type mismatch",
+     "(module (func (unreachable) (ref.as_non_null) (i32.const 0) (select) (drop)))")
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(out, exist_ok=True)

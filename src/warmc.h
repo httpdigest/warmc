@@ -93,6 +93,11 @@ typedef int32_t HeapType;
 /* the stack-switching proposal's: continuations, and their bottom */
 #define HT_CONT     (-0x18)
 #define HT_NOCONT   (-0x0b)
+/* The heap type below every other, of every hierarchy.  No binary names it:
+   it is what validation knows of a reference popped in unreachable code,
+   which is that it is a reference (VT_BOTREF).  It is a type a value has,
+   never one a value is asked to have. */
+#define HT_BOT      (-0x20)
 
 #define HT_BYTE_LO 0x68
 #define HT_BYTE_HI 0x75
@@ -126,6 +131,9 @@ typedef uint32_t ValType;
 
 #define VT_FUNCREF   VT_REF_ABS(true, HT_FUNC)
 #define VT_EXTERNREF VT_REF_ABS(true, HT_EXTERN)
+/* a reference of an unknown type, in unreachable code: a subtype of every
+   reference type and of no other, where VT_BOT is one of every type */
+#define VT_BOTREF    VT_REF_ABS(false, HT_BOT)
 
 static inline bool vt_is_ref(ValType t) { return (t & VT_KIND_MASK) == VT_REF; }
 static inline bool vt_nullable(ValType t) { return (t & VT_NULLABLE) != 0; }

@@ -477,6 +477,7 @@ static HeapType concrete_top(const Module *m, HeapType h) {
 
 bool heap_subtype(const Module *m, HeapType a, HeapType b) {
   if (a == b) return true;
+  if (a == HT_BOT) return true;
   if (heap_hier(m, a) != heap_hier(m, b)) return false;
   if (heap_is_bottom(a)) return true;
   if (heap_is_bottom(b)) return false;
