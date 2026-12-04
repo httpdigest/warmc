@@ -13,7 +13,9 @@ if [ ! -x "$WT" ]; then
   echo "run_fma: $WT not found (run \`make wasm-tools\`)" >&2
   exit 1
 fi
-if [ ! -s "$WORK/fma.wasm" ] || [ test/cases_fma/fma.wat -nt "$WORK/fma.wasm" ]; then
+# made anew when its text or the assembler is newer than it
+if [ ! -s "$WORK/fma.wasm" ] || [ test/cases_fma/fma.wat -nt "$WORK/fma.wasm" ] ||
+   [ "$WT" -nt "$WORK/fma.wasm" ]; then
   "$WT" parse test/cases_fma/fma.wat -o "$WORK/fma.wasm.$$" || exit 1
   mv -f "$WORK/fma.wasm.$$" "$WORK/fma.wasm"
 fi

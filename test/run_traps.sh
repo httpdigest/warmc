@@ -8,8 +8,11 @@ export PATH="$PATH:$HOME/.npm-global/bin"
 WORK="$BUILD/testrun"
 mkdir -p "$WORK"
 
+# each made anew when its text or the assembler is newer than it
+W2W=$(command -v wat2wasm)
 for t in traps ictraps tramptraps gosptraps mem64big exnsole; do
-  if [ ! -s "$WORK/$t.wasm" ] || [ test/cases_traps/$t.wat -nt "$WORK/$t.wasm" ]; then
+  if [ ! -s "$WORK/$t.wasm" ] || [ test/cases_traps/$t.wat -nt "$WORK/$t.wasm" ] ||
+     [ "$W2W" -nt "$WORK/$t.wasm" ]; then
     wat2wasm $WABT_FLAGS test/cases_traps/$t.wat -o "$WORK/$t.wasm.$$" || exit 1
     mv -f "$WORK/$t.wasm.$$" "$WORK/$t.wasm"
   fi

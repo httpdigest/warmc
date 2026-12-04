@@ -13,8 +13,10 @@ if [ ! -x "$WT" ]; then
   exit 1
 fi
 
+# made anew when its text or the assembler is newer than it
 if [ ! -s "$WORK/relaxed.wasm" ] ||
-   [ test/cases_relaxed/relaxed.wat -nt "$WORK/relaxed.wasm" ]; then
+   [ test/cases_relaxed/relaxed.wat -nt "$WORK/relaxed.wasm" ] ||
+   [ "$WT" -nt "$WORK/relaxed.wasm" ]; then
   "$WT" parse test/cases_relaxed/relaxed.wat -o "$WORK/relaxed.wasm.$$" || exit 1
   mv -f "$WORK/relaxed.wasm.$$" "$WORK/relaxed.wasm"
 fi

@@ -35,11 +35,13 @@ deferred: 42
 1.5^10 * 1024 = 59049
 EOF
 
+# Built every time: what tinygo makes of the source is its version's to say,
+# and under run_all.sh the build is answered from the test cache, which is
+# kept by that version (test/shims/buildcache.py).
 APP="$WORK/app.wasm"
-if [ ! -s "$APP" ] || [ test/tinygo/main.go -nt "$APP" ]; then
-  tinygo build -o "$APP" -target=wasip1 -scheduler=none test/tinygo/main.go \
-    || { echo "FAIL[tinygo]: tinygo build"; exit 1; }
-fi
+tinygo build -o "$APP.$$" -target=wasip1 -scheduler=none test/tinygo/main.go \
+  || { echo "FAIL[tinygo]: tinygo build"; exit 1; }
+mv -f "$APP.$$" "$APP"
 
 if command -v wasmtime >/dev/null 2>&1; then
   if ! wasmtime run "$APP" > "$WORK/oracle.txt" 2>"$WORK/oracle.err"; then

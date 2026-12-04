@@ -15,7 +15,9 @@ fi
 
 assemble() {
   local src="$1" name="$2"
-  if [ ! -s "$WORK/$name.wasm" ] || [ "$src" -nt "$WORK/$name.wasm" ]; then
+  # made anew when its text or the assembler is newer than it
+  if [ ! -s "$WORK/$name.wasm" ] || [ "$src" -nt "$WORK/$name.wasm" ] ||
+     [ "$WT" -nt "$WORK/$name.wasm" ]; then
     "$WT" parse "$src" -o "$WORK/$name.wasm.$$" || exit 1
     mv -f "$WORK/$name.wasm.$$" "$WORK/$name.wasm"
   fi

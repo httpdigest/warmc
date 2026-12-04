@@ -24,7 +24,9 @@ if [ ! -x "$WT" ]; then
   echo "run_cont: $WT not found (run \`make wasm-tools\`)" >&2
   exit 1
 fi
-if [ ! -s "$WORK/cont.wasm" ] || [ test/cases_cont/cont.wat -nt "$WORK/cont.wasm" ]; then
+# made anew when its text or the assembler is newer than it
+if [ ! -s "$WORK/cont.wasm" ] || [ test/cases_cont/cont.wat -nt "$WORK/cont.wasm" ] ||
+   [ "$WT" -nt "$WORK/cont.wasm" ]; then
   "$WT" parse test/cases_cont/cont.wat -o "$WORK/cont.wasm.$$" || exit 1
   mv -f "$WORK/cont.wasm.$$" "$WORK/cont.wasm"
 fi
