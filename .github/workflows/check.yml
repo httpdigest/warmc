@@ -724,23 +724,26 @@ jobs:
           path: *toolcache-windows
           key: *toolcache-windows-key
 
-      # Kotlin/Wasm and GHC's wasm backend have no Windows builds here; their
-      # corpora skip themselves.
-      - name: Restore the JDK and AssemblyScript
+      # GHC's wasm backend has no Windows build; its corpora skip themselves.
+      # Kotlin's compiler is one distribution for every host, and the runner
+      # image has a kotlinc of its own on the PATH, of whatever version the
+      # image was built with: the pinned one is installed ahead of it.
+      - name: Restore the JDK, Kotlin and AssemblyScript
         if: inputs.full
         id: languages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &languages-windows |
             build/ci/jdk
+            build/ci/kotlinc
             build/ci/asc
           key: languages-windows-x64-${{ steps.pins.outputs.languages }}
 
-      - name: Install the JDK and AssemblyScript
+      - name: Install the JDK, Kotlin and AssemblyScript
         if: inputs.full
-        run: .github/scripts/install-language-tools.sh jdk asc
+        run: .github/scripts/install-language-tools.sh jdk kotlin asc
 
-      - name: Save the JDK and AssemblyScript
+      - name: Save the JDK, Kotlin and AssemblyScript
         if: inputs.full && steps.languages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
