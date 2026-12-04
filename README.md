@@ -83,16 +83,15 @@ Hello world!
   the extended name section, and the stack-switching proposal's own tests
   and seventeen example programs (schedulers, actors, pipes, generators,
   async/await; from its repository, pinned by commit) pass with zero
-  failures: 7,184 validation and 61,029 execution checks, counting each
+  failures: 7,278 validation and 61,087 execution checks, counting each
   module that must compile and each instantiation as well as the
   assertions, at `-O0`, `-O1`, `-O2`, `-O2 --profile=deterministic` and in
   the JIT. The testsuite's other proposals' directories are of proposals
   warmc does not implement, and `legacy/` and the top `custom/` are not
   run. The text format is checked through warmc's own text front end: the
   quoted modules, malformed ones among them, go to it directly, and the
-  5,398 modules the files write as text are assembled by it to the bytes
-  wasm-tools makes of them, except for two where wasm-tools gives a
-  function a type that is not final and warmc follows the spec.
+  5,446 modules the files write as text are assembled by it to the bytes
+  wasm-tools makes of them.
 - **Optimising compiler.** It optimises over SSA with block parameters. Passes
   include:
   - inlining and devirtualisation, repeated as each exposes more: a call on

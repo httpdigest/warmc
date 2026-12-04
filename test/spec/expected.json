@@ -82,7 +82,7 @@
  },
  "annotations.wast": {
   "fail": 0,
-  "pass": 74,
+  "pass": 75,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 11,
@@ -91,7 +91,7 @@
  },
  "array.wast": {
   "fail": 0,
-  "pass": 13,
+  "pass": 14,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 49,
@@ -226,7 +226,7 @@
  },
  "br.wast": {
   "fail": 0,
-  "pass": 21,
+  "pass": 22,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 78,
@@ -244,21 +244,21 @@
  },
  "br_on_cast.wast": {
   "fail": 0,
-  "pass": 9,
+  "pass": 10,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 32,
+  "run_pass": 37,
   "text_fail": 0,
-  "text_pass": 9
+  "text_pass": 10
  },
  "br_on_cast_fail.wast": {
   "fail": 0,
-  "pass": 9,
+  "pass": 10,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 32,
+  "run_pass": 37,
   "text_fail": 0,
-  "text_pass": 9
+  "text_pass": 10
  },
  "br_on_non_null.wast": {
   "fail": 0,
@@ -280,7 +280,7 @@
  },
  "br_table.wast": {
   "fail": 0,
-  "pass": 25,
+  "pass": 27,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 163,
@@ -307,21 +307,21 @@
  },
  "call.wast": {
   "fail": 0,
-  "pass": 19,
+  "pass": 22,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 74,
   "text_fail": 0,
-  "text_pass": 19
+  "text_pass": 20
  },
  "call_indirect.wast": {
   "fail": 0,
-  "pass": 38,
+  "pass": 39,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 138,
   "text_fail": 0,
-  "text_pass": 27
+  "text_pass": 28
  },
  "call_indirect64.wast": {
   "fail": 0,
@@ -352,10 +352,10 @@
  },
  "comments.wast": {
   "fail": 0,
-  "pass": 5,
+  "pass": 12,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 9,
+  "run_pass": 13,
   "text_fail": 0,
   "text_pass": 4
  },
@@ -406,7 +406,7 @@
  },
  "data.wast": {
   "fail": 0,
-  "pass": 52,
+  "pass": 53,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 49,
@@ -442,12 +442,12 @@
  },
  "elem.wast": {
   "fail": 0,
-  "pass": 103,
+  "pass": 110,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 126,
   "text_fail": 0,
-  "text_pass": 95
+  "text_pass": 97
  },
  "endianness.wast": {
   "fail": 0,
@@ -469,7 +469,7 @@
  },
  "exports.wast": {
   "fail": 0,
-  "pass": 88,
+  "pass": 89,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 66,
@@ -487,12 +487,12 @@
  },
  "extern.wast": {
   "fail": 0,
-  "pass": 1,
+  "pass": 6,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 19,
+  "run_pass": 20,
   "text_fail": 0,
-  "text_pass": 1
+  "text_pass": 6
  },
  "f32.wast": {
   "fail": 0,
@@ -676,7 +676,7 @@
  },
  "func.wast": {
   "fail": 0,
-  "pass": 79,
+  "pass": 91,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 101,
@@ -793,7 +793,7 @@
  },
  "if.wast": {
   "fail": 0,
-  "pass": 117,
+  "pass": 121,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 126,
@@ -811,7 +811,7 @@
  },
  "imports.wast": {
   "fail": 0,
-  "pass": 85,
+  "pass": 88,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 196,
@@ -919,12 +919,12 @@
  },
  "linking.wast": {
   "fail": 0,
-  "pass": 21,
+  "pass": 24,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 155,
+  "run_pass": 164,
   "text_fail": 0,
-  "text_pass": 71
+  "text_pass": 79
  },
  "linking0.wast": {
   "fail": 0,
@@ -1333,12 +1333,12 @@
  },
  "names.wast": {
   "fail": 0,
-  "pass": 4,
+  "pass": 5,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 487,
+  "run_pass": 491,
   "text_fail": 0,
-  "text_pass": 4
+  "text_pass": 5
  },
  "nop.wast": {
   "fail": 0,
@@ -1387,12 +1387,12 @@
  },
  "ref_cast.wast": {
   "fail": 0,
-  "pass": 2,
+  "pass": 8,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 46,
+  "run_pass": 53,
   "text_fail": 0,
-  "text_pass": 2
+  "text_pass": 8
  },
  "ref_eq.wast": {
   "fail": 0,
@@ -1405,12 +1405,12 @@
  },
  "ref_func.wast": {
   "fail": 0,
-  "pass": 6,
+  "pass": 7,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 14,
   "text_fail": 0,
-  "text_pass": 6
+  "text_pass": 7
  },
  "ref_is_null.wast": {
   "fail": 0,
@@ -1432,12 +1432,12 @@
  },
  "ref_test.wast": {
   "fail": 0,
-  "pass": 2,
+  "pass": 7,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 72,
+  "run_pass": 75,
   "text_fail": 0,
-  "text_pass": 2
+  "text_pass": 7
  },
  "relaxed_dot_product.wast": {
   "fail": 0,
@@ -1498,18 +1498,18 @@
   "pass": 17,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 38,
+  "run_pass": 40,
   "text_fail": 0,
   "text_pass": 17
  },
  "return_call_indirect.wast": {
   "fail": 0,
-  "pass": 33,
+  "pass": 34,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 54,
   "text_fail": 0,
-  "text_pass": 22
+  "text_pass": 23
  },
  "return_call_ref.wast": {
   "fail": 0,
@@ -2053,7 +2053,7 @@
  },
  "simd_store16_lane.wast": {
   "fail": 0,
-  "pass": 4,
+  "pass": 6,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 34,
@@ -2062,7 +2062,7 @@
  },
  "simd_store32_lane.wast": {
   "fail": 0,
-  "pass": 4,
+  "pass": 6,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 22,
@@ -2071,7 +2071,7 @@
  },
  "simd_store64_lane.wast": {
   "fail": 0,
-  "pass": 4,
+  "pass": 6,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 14,
@@ -2080,7 +2080,7 @@
  },
  "simd_store8_lane.wast": {
   "fail": 0,
-  "pass": 4,
+  "pass": 6,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 50,
@@ -2170,7 +2170,7 @@
  },
  "struct.wast": {
   "fail": 0,
-  "pass": 11,
+  "pass": 12,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 26,
@@ -2350,12 +2350,12 @@
  },
  "tag.wast": {
   "fail": 0,
-  "pass": 6,
+  "pass": 8,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 7,
+  "run_pass": 11,
   "text_fail": 0,
-  "text_pass": 8
+  "text_pass": 12
  },
  "throw.wast": {
   "fail": 0,
@@ -2368,16 +2368,16 @@
  },
  "throw_ref.wast": {
   "fail": 0,
-  "pass": 3,
+  "pass": 4,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 14,
+  "run_pass": 21,
   "text_fail": 0,
-  "text_pass": 3
+  "text_pass": 4
  },
  "token.wast": {
   "fail": 0,
-  "pass": 61,
+  "pass": 62,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 36,
@@ -2407,7 +2407,7 @@
   "pass": 17,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 56,
+  "run_pass": 62,
   "text_fail": 0,
   "text_pass": 15
  },
@@ -2440,12 +2440,12 @@
  },
  "type-subtyping.wast": {
   "fail": 0,
-  "pass": 83,
+  "pass": 88,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 84,
   "text_fail": 0,
-  "text_pass": 91
+  "text_pass": 96
  },
  "type.wast": {
   "fail": 0,
@@ -2467,19 +2467,19 @@
  },
  "unreached-invalid.wast": {
   "fail": 0,
-  "pass": 121,
+  "pass": 126,
   "run": "nothing to run",
   "run_fail": 0,
   "run_pass": 0,
   "text_fail": 0,
-  "text_pass": 121
+  "text_pass": 126
  },
  "unreached-valid.wast": {
   "fail": 0,
   "pass": 3,
   "run": "ok",
   "run_fail": 0,
-  "run_pass": 14,
+  "run_pass": 15,
   "text_fail": 0,
   "text_pass": 3
  },
@@ -2521,7 +2521,7 @@
  },
  "utf8-invalid-encoding.wast": {
   "fail": 0,
-  "pass": 183,
+  "pass": 186,
   "run": "ok",
   "run_fail": 0,
   "run_pass": 4,
