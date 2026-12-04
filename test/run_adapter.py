@@ -375,15 +375,15 @@ def handle_ops(d, rc, rng, n, src_at, dst_at):
                 continue
             t.remove(idx)
             live[side].remove((idx, rt, True))
-            ops.append((op, side, a, idx, rt_id(rc, rt), h.rep))
+            ops.append((op, side, a, idx, rt_id(rc, rt), h.rep_val))
         elif op == "lift_borrow":
             idx, rt, own = rng.choice(mine)
             h = t.get(idx)
             h.num_lends += 1
-            ops.append((op, side, a, idx, rt_id(rc, rt), h.rep))
+            ops.append((op, side, a, idx, rt_id(rc, rt), h.rep_val))
         elif op == "resource_rep":
             idx, rt, own = rng.choice(mine)
-            ops.append((op, side, a, idx, rt_id(rc, rt), t.get(idx).rep))
+            ops.append((op, side, a, idx, rt_id(rc, rt), t.get(idx).rep_val))
         else:
             idx, rt, own = rng.choice(mine)
             h = t.get(idx)
@@ -392,7 +392,7 @@ def handle_ops(d, rc, rng, n, src_at, dst_at):
             t.remove(idx)
             live[side].remove((idx, rt, own))
             ops.append((op, side, a, idx, rt_id(rc, rt),
-                        (1 if h.own else 0, h.rep)))
+                        (1 if h.own else 0, h.rep_val)))
     return ops
 
 def utf8_probes(rng, n):
@@ -500,7 +500,7 @@ def serialise_table(rc, table):
             continue
         o = 16 + i * 16
         out[o:o + 4] = rt_id(rc, h.rt).to_bytes(4, "little")
-        out[o + 4:o + 8] = (h.rep & 0xFFFFFFFF).to_bytes(4, "little")
+        out[o + 4:o + 8] = (h.rep_val & 0xFFFFFFFF).to_bytes(4, "little")
         out[o + 8:o + 12] = (1 if h.own else 0).to_bytes(4, "little")
         out[o + 12:o + 16] = h.num_lends.to_bytes(4, "little")
     base = 16 + TABLE_CAP * 16
