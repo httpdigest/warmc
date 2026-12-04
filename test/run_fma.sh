@@ -27,7 +27,6 @@ build_one() {
   BIN="$WORK/fma_$1"
   wbuild "$BIN" ./$BUILD/warmc $2 $WARMC_TARGET_FLAGS "$WORK/fma.wasm" ||
     { echo "FAIL[fma] cannot compile $2"; exit 1; }
-  mv -f "$BIN.$$" "$BIN"
 }
 expect_ok() {
   local name="$1" out rc
