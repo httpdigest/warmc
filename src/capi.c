@@ -686,16 +686,18 @@ static void map_put(Map *m, u64 a, u64 b, void *v) { map_put3(m, a, b, 0, v); }
    -O0 frames below it return into optimised callees and call them from
    then on. */
 enum { TIER_ENV_OFF, TIER_ENV_ON, TIER_ENV_WAIT, TIER_ENV_HOST };
-static int g_tier_mode = -1;
+static _Atomic int g_tier_mode = -1;
 
 static int tier_mode(void) {
-  if (g_tier_mode < 0) {
+  int mode = g_tier_mode;
+  if (mode < 0) {
     const char *v = getenv("WARMC_TIERED");
-    g_tier_mode = !v || !*v || !strcmp(v, "0") ? TIER_ENV_OFF
-                : !strcmp(v, "wait") ? TIER_ENV_WAIT
-                : !strcmp(v, "host") ? TIER_ENV_HOST : TIER_ENV_ON;
+    mode = !v || !*v || !strcmp(v, "0") ? TIER_ENV_OFF
+         : !strcmp(v, "wait") ? TIER_ENV_WAIT
+         : !strcmp(v, "host") ? TIER_ENV_HOST : TIER_ENV_ON;
+    g_tier_mode = mode;
   }
-  return g_tier_mode;
+  return mode;
 }
 
 struct wasm_config_t {
