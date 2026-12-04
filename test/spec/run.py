@@ -127,7 +127,14 @@ def corpus_files():
                 raise SystemExit("spec: %s is in %s and in %s" % (f, out[f], d))
             out[f] = os.path.join(d, f)
     return out
+# Where a run converts the corpus, assembles the quoted modules and spectest
+# and builds its programs.  The JIT's level alone has a directory of its own:
+# `make check` runs it beside the compiled levels' row, each row converts
+# every .wast again where no stamp says it is converted, and in one directory
+# a row read the JSON the other had just truncated to write anew ("harness
+# error: Expecting value: line 1 column 1"), on a corpus neither had yet.
 WORK = os.path.join(BUILD, "spec")
+JIT_WORK = os.path.join(BUILD, "spec-jit")
 WARMC = os.path.join(BUILD, "warmc") + (".exe" if os.name == "nt" else "")
 EXPECTED = os.path.join(ROOT, "test", "spec", "expected.json")
 
@@ -570,9 +577,10 @@ def _worker(args):
             "build": {lv_key(lv): {"status": "harness error: %s" % e}
                       for lv in levels}}
 
-def _init_worker(version):
-    global CONVERTER_VERSION
+def _init_worker(version, work):
+    global CONVERTER_VERSION, WORK
     CONVERTER_VERSION = version
+    WORK = work
 
 def main():
     args = sys.argv[1:]
@@ -603,6 +611,9 @@ def main():
         levels = [os.environ.get("WARMC_FLAGS", "-O1").split()]
     if not jobs:
         jobs = int(os.environ.get("SPEC_JOBS", 0)) or (os.cpu_count() or 4)
+    global WORK
+    if all(is_jit(lv) for lv in levels):
+        WORK = JIT_WORK
     pattern = rest[0] if rest else None
 
     if not os.path.isdir(SUITE):
@@ -654,14 +665,14 @@ def main():
     results = {}
     jobs = max(1, min(jobs, len(tasks) or 1))
     if jobs == 1:
-        _init_worker(CONVERTER_VERSION)
+        _init_worker(CONVERTER_VERSION, WORK)
         for t in tasks:
             n, r = _worker(t)
             results[n] = r
     else:
         with concurrent.futures.ProcessPoolExecutor(
                 max_workers=jobs, initializer=_init_worker,
-                initargs=(CONVERTER_VERSION,)) as pool:
+                initargs=(CONVERTER_VERSION, WORK)) as pool:
             for n, r in pool.map(_worker, tasks, chunksize=1):
                 results[n] = r
 
