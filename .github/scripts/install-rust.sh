@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-RUST_VERSION=1.100.0
+RUST_VERSION=1.100.1
 RUSTUP_VERSION=1.29.3
 
 exe=

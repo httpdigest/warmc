@@ -14,10 +14,10 @@ set -euo pipefail
 
 WASMTIME_VERSION=51.0.0
 WABT_VERSION=1.0.42
-CCACHE_VERSION=4.14.3
+CCACHE_VERSION=4.14.4
 # Must match the Makefile's WASM_TOOLS_VERSION; where it does not, make builds
 # the Makefile's version with cargo as it would anywhere else.
-WASM_TOOLS_VERSION=1.263.0
+WASM_TOOLS_VERSION=1.264.0
 
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
@@ -26,9 +26,9 @@ case "$(uname -s)/$(uname -m)" in
     wabt_asset=wabt-$WABT_VERSION-macos-arm64.tar.gz
     wabt_sha=3f654779b436c628db3ca4323c51538815f5fbc887a6d5f3bb1c18d36281e240
     ccache_asset=ccache-$CCACHE_VERSION-darwin.tar.gz
-    ccache_sha=764dd2a8100ff83e6bbd7b9a1e2016cc401be34bee8a70ea99698186622c34d5
+    ccache_sha=de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
     wasm_tools_asset=wasm-tools-$WASM_TOOLS_VERSION-aarch64-macos.tar.gz
-    wasm_tools_sha=b568f04746a699c4068b8d751779b60b501cf2cab6d259a3bc973eb5eeb1f62b
+    wasm_tools_sha=d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1
     ;;
   Linux/aarch64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-aarch64-linux.tar.xz
@@ -36,9 +36,9 @@ case "$(uname -s)/$(uname -m)" in
     wabt_asset=wabt-$WABT_VERSION-linux-arm64.tar.gz
     wabt_sha=a7632c1cc66f70886441842ecf5a2ffa91a98c79e026059458451234ad013ea8
     ccache_asset=ccache-$CCACHE_VERSION-linux-aarch64-glibc.tar.gz
-    ccache_sha=5af4c73f9a2c2ed27c17e48cf06868202738fecf8036cfbcdd7eb679930670cb
+    ccache_sha=03e7145f444b74be668ab85b71810ab8b561fb48f12aa2e7703b090d2f3aed00
     wasm_tools_asset=wasm-tools-$WASM_TOOLS_VERSION-aarch64-linux.tar.gz
-    wasm_tools_sha=773b5e6bf957f0d93a9a337c9c5fc4c35509706301a80799f57a76fa367fd1ca
+    wasm_tools_sha=1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda
     ;;
   MINGW64_NT*/x86_64|CLANG64_NT*/x86_64|MSYS_NT*/x86_64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-x86_64-windows.zip
@@ -46,9 +46,9 @@ case "$(uname -s)/$(uname -m)" in
     wabt_asset=wabt-$WABT_VERSION-windows-x64.tar.gz
     wabt_sha=62f1eb2b51aa57cf0f0b8ba333bf2c72a049930aa9c5de01dcad271c4fe48c88
     ccache_asset=ccache-$CCACHE_VERSION-windows-x86_64.zip
-    ccache_sha=c845c3d65be81954c75659145a522a793a27586bf940c5dcfe18af33fa1a67dd
+    ccache_sha=e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
     wasm_tools_asset=wasm-tools-$WASM_TOOLS_VERSION-x86_64-windows.zip
-    wasm_tools_sha=0803df158b4dbea6b029d11f4206c414f432f0447af91542817061e4f0bd912e
+    wasm_tools_sha=6426c58f28d0b835967e68a82f3b0d34e73371b5095df0c58d4b374731fc2d45
     ;;
   *)
     echo "install-tools: no pinned binaries for $(uname -s)/$(uname -m)" >&2
