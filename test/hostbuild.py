@@ -265,7 +265,13 @@ def communicate_limited(p, limit):
     had LIMIT or the clock reaches WALL_FACTOR times it.  Where the CPU time
     cannot be read (Windows) the clock alone decides, as before.  Raises
     subprocess.TimeoutExpired as communicate does, with the process running
-    still; its `cpu` attribute is the CPU time it had, or None."""
+    still; its `cpu` attribute is the CPU time it had, or None.
+
+    Elsewhere no reading is no verdict: ps finds nothing of a process that
+    ended while ps was started -- which, on a machine where a compile of 30
+    ms waited out its limit, is the likely end of it -- and may not answer
+    at all.  The next communicate has the first's answer at once, and the
+    clock still ends the second."""
     start = time.monotonic()
     while True:
         try:
@@ -273,8 +279,10 @@ def communicate_limited(p, limit):
         except subprocess.TimeoutExpired as e:
             cpu = cpu_seconds(p.pid)
             e.cpu = cpu
-            if cpu is None or cpu >= limit or \
-               time.monotonic() - start >= WALL_FACTOR * limit:
+            late = time.monotonic() - start >= WALL_FACTOR * limit
+            if cpu is None and not WINDOWS and not late:
+                continue
+            if cpu is None or cpu >= limit or late:
                 raise
 
 def stack_of(pid, path):
