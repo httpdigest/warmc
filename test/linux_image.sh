@@ -5,9 +5,9 @@
 # from it are tagged with both, so that a new pin builds anew rather than
 # finding the old image under the name.  Sourced, not run.
 
-LINUX_BASE=docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
-LINUX_SNAPSHOT=20261121T093758Z
-LINUX_SECURITY_SNAPSHOT=20261121T005332Z
+LINUX_BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+LINUX_SNAPSHOT=20261204T144207Z
+LINUX_SECURITY_SNAPSHOT=20261204T161311Z
 LINUX_TAG=trixie-${LINUX_BASE##*sha256:}
 LINUX_TAG=${LINUX_TAG:0:19}-$LINUX_SNAPSHOT
 

@@ -463,7 +463,7 @@ $(STACK_SWITCHING_STAMP):
 testsuite: $(TESTSUITE_STAMP) $(STACK_SWITCHING_STAMP)
 
 # test/spec/run.py reads this line to know which version to insist on.
-WASM_TOOLS_VERSION := 1.263.0
+WASM_TOOLS_VERSION := 1.264.0
 WASM_TOOLS_STAMP   := $(BUILD)/tools/.wasm-tools-$(WASM_TOOLS_VERSION)
 
 $(WASM_TOOLS_STAMP):
@@ -481,7 +481,7 @@ wasm-tools: $(WASM_TOOLS_STAMP)
 # (.github/scripts/install-language-tools.sh, whose KOTLIN_VERSION must match):
 # the klib is the compiler's own stdlib, so a kotlinc of another version is
 # refused rather than given this one's.
-KOTLIN_VERSION   := 2.4.21
+KOTLIN_VERSION   := 2.5.0
 KOTLINC_VERSION  := $(shell kotlinc -version 2>&1 | sed -n 's/.*kotlinc-jvm \([0-9.]*\).*/\1/p')
 KOTLIN_WASI_KLIB := $(BUILD)/tools/kotlin-stdlib-wasm-wasi.klib
 # test/gobench.py looks for this stamp to tell a stale klib from a missing one.
@@ -563,18 +563,13 @@ teavm: $(TEAVM_PATCHED)
 # Temurin, the JDK the Java corpora's native column runs: the same classes
 # TeaVM compiles, on the JVM and its JIT.  Only a native record needs it
 # (`make bench-record`, `gobench.py --native`), so `make check` does not fetch
-# it.  Adoptium's newest release for this host, versioned like TeaVM's
-# directory: 27.0.1.1 is not built for arm64 Linux yet, whose newest is the
-# 27.0.1 built again, and Temurin 27 has no build for x64 macOS.
+# it.  Adoptium's newest release, versioned like TeaVM's directory; Temurin
+# 27 has no build for x64 macOS.
 TEMURIN_VERSION := 27.0.1.1+4
-TEMURIN_LINUX_ARM64_VERSION := 27.0.1.0.2+1
 TEMURIN_HOST    := $(strip \
   $(if $(filter Darwin-arm64,$(UNAME_S)-$(UNAME_M)),aarch64_mac) \
   $(if $(filter Linux-aarch64 Linux-arm64,$(UNAME_S)-$(UNAME_M)),aarch64_linux) \
   $(if $(filter Linux-x86_64,$(UNAME_S)-$(UNAME_M)),x64_linux))
-ifeq ($(TEMURIN_HOST),aarch64_linux)
-TEMURIN_VERSION := $(TEMURIN_LINUX_ARM64_VERSION)
-endif
 TEMURIN_DIR     := $(BUILD)/tools/temurin-$(TEMURIN_VERSION)
 TEMURIN_STAMP   := $(TEMURIN_DIR)/.complete
 TEMURIN_FEATURE := $(firstword $(subst ., ,$(TEMURIN_VERSION)))
@@ -601,9 +596,9 @@ temurin: $(TEMURIN_STAMP)
 # it compiles for whatever target it is told -- beside a zstd built for
 # x86-64, which it loads from a path of Homebrew's.
 WASMEDGE_VERSION := 0.18.1
-WASMER_VERSION   := 7.5.0
+WASMER_VERSION   := 7.6.0
 WAMR_VERSION     := 2.4.6
-ZSTD_VERSION     := 1.5.7
+ZSTD_VERSION     := 1.6.0
 ENGINES_DIR      := $(BUILD)/tools/engines
 ENGINES_STAMP    := $(ENGINES_DIR)/.wasmedge-$(WASMEDGE_VERSION)-wasmer-$(WASMER_VERSION)-wamr-$(WAMR_VERSION)
 

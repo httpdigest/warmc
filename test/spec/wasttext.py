@@ -24,14 +24,13 @@ import os
 import run_wat
 
 # Modules on which the oracle is wrong and warmc is not, as run_wat.py keeps
-# its fixtures'.  Each is still checked: warmc's binary must get the verdict
-# the command wants, and must still differ from wasm-tools' -- an entry the
-# two have come to agree on is reported, so that a converter that is fixed
-# shows up as a stale entry here rather than as nothing.
-ORACLE_WRONG = {
-    ("type-subtyping.wast", 344): run_wat.NONFINAL,
-    ("type-subtyping.wast", 373): run_wat.NONFINAL,
-}
+# its fixtures': a file's name and the module's line to what is wrong.  Each
+# is still checked: warmc's binary must get the verdict the command wants,
+# and must still differ from wasm-tools' -- an entry the two have come to
+# agree on is reported, so that a converter that is fixed shows up as a stale
+# entry here rather than as nothing.  The pinned wasm-tools is wrong about
+# none.
+ORACLE_WRONG = {}
 
 SCRIPT_HEADS = {"module", "register", "invoke", "get", "script", "input",
                 "output", "thread", "wait", "either"}

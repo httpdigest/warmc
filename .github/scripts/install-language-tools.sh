@@ -15,20 +15,18 @@
 
 set -euo pipefail
 
-# Temurin's newest release for each host: 27.0.1.1 is built for macOS and not
-# yet for arm64 Linux or Windows, whose newest is the 27.0.1 built again.
-JDK_VERSION=27.0.1.0.2+1
-JDK_MACOS_VERSION=27.0.1.1+4
+# Temurin's newest release, which every host here has a build of.
+JDK_VERSION=27.0.1.1+4
 # Must match the Makefile's KOTLIN_VERSION, whose stdlib klib it fetches.
-KOTLIN_VERSION=2.4.21
-KOTLIN_SHA=7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+KOTLIN_VERSION=2.5.0
+KOTLIN_SHA=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
 # ghc-wasm-meta's bootstrap.sh fetches whatever its master branch holds;
 # this pins one commit of it instead, and runs its setup.sh directly.
-GHC_WASM_META_COMMIT=8079eb96bbc63823d99ad8acaff0765532625474
+GHC_WASM_META_COMMIT=4c5d059d1c5a00240a818704406ff79c003cdab2
 GHC_WASM_FLAVOUR=9.14
 # Installed with npm ci from .github/asc, whose lockfile pins it and what it
 # loads (binaryen, long) by their sha512.
-ASC_VERSION=0.28.20
+ASC_VERSION=0.28.21
 
 dest=build/ci
 mkdir -p "$dest"
@@ -69,14 +67,14 @@ jdk() {
   local v=$JDK_VERSION host sha ext=tar.gz home=
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64)
-      v=$JDK_MACOS_VERSION host=aarch64_mac home=/Contents/Home
+      host=aarch64_mac home=/Contents/Home
       sha=bd5ff11de5e247372e8b27df700938bd02fe8fe81e24cd297e1daeb027d3151b ;;
     Linux/aarch64)
       host=aarch64_linux
-      sha=5ddacf925244a00b60cac828b61ff2f67a68cd32b8dfe5cee1405e333b4589e5 ;;
+      sha=fc6986815165fc9506eb6a01ace00942f5c91c993102355ab01cea3e2de9736d ;;
     MINGW64_NT*/x86_64|CLANG64_NT*/x86_64|MSYS_NT*/x86_64)
       host=x64_windows ext=zip
-      sha=5fac419f00d2256941a6b1253a827bb8b904da215a1ec0667035e5592811c1dc ;;
+      sha=e3e9ac4d0f9213ae8b79021063bcfe3111aabf42b94b9a28e836fe75e719fd87 ;;
     *)
       echo "install-language-tools: no pinned JDK for $(uname -s)/$(uname -m)" >&2
       exit 1 ;;

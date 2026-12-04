@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pinned LLVM release for macOS and Linux arm64 -- for each the newest
-# that has a tarball for it, which 23.1.6 has not for macOS -- unpacked into
+# that has a tarball for it, which 23.1.7 has not for macOS -- unpacked into
 # build/ci/llvm with only what the build and the test suite run: clang and
 # its resource directory (headers and the sanitizer runtimes), lld under the
 # names the tests call it by, the binary tools the encoder and Mach-O checks
@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-LLVM_VERSION=23.1.6
+LLVM_VERSION=23.1.7
 LLVM_MACOS_VERSION=23.1.5
 
 case "$(uname -s)/$(uname -m)" in
@@ -22,7 +22,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   Linux/aarch64)
     asset=LLVM-$LLVM_VERSION-Linux-ARM64.tar.xz
-    sha=e9daa167da28b9e31d30046f05f98e3e7da3647cdbe1c1863e8b223c07ccf291
+    sha=66cef051e42dd9b131130495079886549a51c6c03766636a7ec3d505c04ff153
     ;;
   *)
     echo "install-llvm: no pinned LLVM for $(uname -s)/$(uname -m)" >&2

@@ -151,17 +151,12 @@ def oracles():
         out.append(("wabt", ["wat2wasm"] + WABT_FLAGS, ["wasm2wat"] + WABT_FLAGS))
     return out
 
-# Where wasm-tools, the oracle, is wrong and warmc is not.  An entry is still
-# checked: warmc's module must validate and must still differ from
-# wasm-tools', so that an oracle that is fixed shows up as a stale entry.
-# test/spec/wasttext.py keeps the corpus's entries, for the same bug.
-NONFINAL = ("wasm-tools gives an inline signature a (sub (func ...)) type, "
-            "which is not final; the spec has it stand for a singular, final "
-            "function type only (text/types.rst, Type Uses)")
-ORACLE_WRONG = {
-    os.path.join("test", "cases_gc", "ictab_sub.wat"): NONFINAL,
-    os.path.join("test", "cases_opt", "once.wat"): NONFINAL,
-}
+# Where wasm-tools, the oracle, is wrong and warmc is not: a fixture's path to
+# what is wrong.  An entry is still checked: warmc's module must validate and
+# must still differ from wasm-tools', so that an oracle that is fixed shows
+# up as a stale entry.  test/spec/wasttext.py keeps the corpus's entries.
+# The pinned wasm-tools is wrong about none.
+ORACLE_WRONG = {}
 
 def strip_custom(b):
     """A module without its name sections, or None if it is not one.
