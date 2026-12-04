@@ -178,7 +178,7 @@ def gen(d, t, rng):
                 c = rng.randrange(0x110000)
             cs.append(chr(c))
         v = "".join(cs)
-        return (v, "utf8", len(v.encode("utf-8")))
+        return (v, d.StringHint.UTF8, len(v.encode("utf-8")))
     if isinstance(t, d.ListType):
 
         n = t.l if t.l is not None else rng.choice([0, 1, 2, 5, 257])
@@ -228,6 +228,17 @@ def encode_source(s, enc):
         return b, len(b)
     b = s.encode("utf-16-le")
     return b, (len(b) // 2) | 0x80000000
+
+def source_hint(d, enc, tagged):
+    """what the reference's lift says of a string of encoding enc whose
+    length field is tagged: its StringHint, where the length field's top bit
+    tells the two forms of latin1+utf16 apart"""
+    if enc == "utf8":
+        return d.StringHint.UTF8
+    if enc == "utf16":
+        return d.StringHint.UTF16
+    return d.StringHint.DYNAMIC_UTF16 if tagged & 0x80000000 else d.StringHint.DYNAMIC_LATIN1
+
 
 def utf16_probes(rng, n):
     """Code-unit sequences for the utf16 check, with Python's verdict.
@@ -1201,7 +1212,7 @@ def check_component(name, path, d, rng):
                 dcx.opts.memory = probe
                 dcx.bump = 8
                 ptr, out_tagged = d.store_string_into_range(
-                    dcx, (text, ENCS[se], tagged))
+                    dcx, (text, source_hint(d, se, tagged), tagged & 0x7fffffff))
                 if out_tagged & 0x80000000:
                     nbytes = 2 * (out_tagged ^ 0x80000000)
                 elif de == "utf16":

@@ -51,8 +51,8 @@ WARMC = os.path.join(ROOT, BUILD, "warmc") + (".exe" if os.name == "nt" else "")
 WASM_TOOLS = os.path.join(ROOT, BUILD, "tools", "bin",
                           "wasm-tools.exe" if os.name == "nt" else "wasm-tools")
 WORK = os.path.join(ROOT, BUILD, "canon")
-SPEC_COMMIT = "585526aa1f2c7f76f07557d16e265dede38b3acb"
-SPEC_SHA256 = "d529bf7ad87ff8ccf8fac710d36e674f8097e7e7f24ed25c736ec7a127a89e09"
+SPEC_COMMIT = "68b630b3e55fd7875c4a3f65d30c657122f66272"
+SPEC_SHA256 = "29d7fcb7067101ae66191533c36efb07bd5d1e3f8f06490d8be4bff9e1c229e5"
 SPEC_DIR = os.path.join(ROOT, BUILD, "canon-ref", SPEC_COMMIT)
 SPEC = os.path.join(SPEC_DIR, "definitions.py")
 SPEC_URL = ("https://raw.githubusercontent.com/WebAssembly/component-model/"
