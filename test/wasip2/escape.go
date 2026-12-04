@@ -11,11 +11,9 @@
 // reading and re-splicing any symlink itself.  That walk is shared with the
 // preview1 host -- rt/wasifs.c -- so this is the second suite standing on it.
 //
-// The links are made by run_wasip2.sh rather than here, because TinyGo's
-// wasip2 symlink() resolves the link *target* as a path under a preopen and so
-// can never make one.  A guest that could would still be testing the same
-// walk; a guest that silently cannot would be testing nothing, which is what
-// this case did until the links moved out.
+// The links are made by run_wasip2.sh rather than here: one of them has an
+// absolute target, and a host makes no such link for a guest.  A guest that
+// silently could not make its links would be testing nothing.
 package main
 
 import (

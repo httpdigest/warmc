@@ -1,28 +1,35 @@
-;; The wasi:* calls no TinyGo guest ever makes, made by hand.
+;; The wasi:* calls no program of the suites makes, made by hand.
 ;;
-;; A trace of every host call across the twenty-two Go programs in the two
-;; suites comes back with eleven of the bound forty-three never entered.  They
-;; are not dead surface -- they are what a guest with its own event loop, or
-;; one that closes what it opens, would reach -- but TinyGo takes stdout once
-;; and never gives it back, sleeps only by duration, and cannot make a symlink
-;; at all.  So this is a guest written to call them, rather than a program that
-;; happens to.
+;; The host binds calls that no Go or Rust program of the suites enters.  They
+;; are not dead surface -- they are what a guest with its own event loop, one
+;; that closes what it opens, or one that asks the time of day or whether it
+;; may write would reach.  So this is a guest written to call them, rather
+;; than a program that happens to.
 ;;
 ;; It is a core module: warmc's text format assembles core wasm, not component
 ;; text, so run_wasip2.sh puts it through `wasm-tools component embed` against
 ;; the same WIT tree TinyGo builds against and then `component new`.  Every
 ;; import below is spelled in the lowered canonical ABI, which is what
-;; --dump-link prints for a component that imports it.
+;; --dump-link prints for a component that imports it.  The interfaces are
+;; named at 0.2.0 here; run_wasip2.sh writes the version of that WIT tree in
+;; its place, since a component is made only of the version its world names.
 ;;
 ;; What is printed is one digit per check, in order, and every one must be 1.
-;; The digits are: a fresh timer is not ready, it is ready after block, poll
-;; returns exactly the index of the one pollable it was given, a stream
-;; subscribe answers a handle, flush succeeds, and symlink-at then readlink-at
-;; round-trip a target that a TinyGo guest could not have written.
+;; The digits are: there is no directory the component starts in, a fresh
+;; timer is not ready, it is ready after block, poll returns exactly the index
+;; of the one pollable it was given, a read that waits answers the three bytes
+;; asked of it, a stream subscribe answers a handle, flush succeeds,
+;; symlink-at then readlink-at round-trip a target, a directory is synced and
+;; has no size to set, the wall
+;; clock is a time of day, and each descriptor's flags are what it was opened
+;; for.
 
 (module
   (import "wasi:cli/stdout@0.2.0" "get-stdout" (func $stdout (result i32)))
   (import "wasi:cli/stdin@0.2.0" "get-stdin" (func $stdin (result i32)))
+  (import "wasi:cli/environment@0.2.0" "initial-cwd" (func $cwd (param i32)))
+  (import "wasi:io/streams@0.2.0" "[method]input-stream.blocking-read"
+    (func $bread (param i32 i64 i32)))
   (import "wasi:io/streams@0.2.0" "[method]output-stream.blocking-flush"
     (func $flush (param i32 i32)))
   (import "wasi:io/streams@0.2.0" "[method]output-stream.write"
@@ -57,11 +64,20 @@
   (import "wasi:clocks/monotonic-clock@0.2.0" "subscribe-instant"
     (func $subinst (param i64) (result i32)))
   (import "wasi:clocks/monotonic-clock@0.2.0" "now" (func $now (result i64)))
+  (import "wasi:clocks/wall-clock@0.2.0" "now" (func $wall (param i32)))
   (import "wasi:filesystem/preopens@0.2.0" "get-directories" (func $preopens (param i32)))
   (import "wasi:filesystem/types@0.2.0" "[method]descriptor.symlink-at"
     (func $symlink (param i32 i32 i32 i32 i32 i32)))
   (import "wasi:filesystem/types@0.2.0" "[method]descriptor.readlink-at"
     (func $readlink (param i32 i32 i32 i32)))
+  (import "wasi:filesystem/types@0.2.0" "[method]descriptor.sync-data"
+    (func $syncdata (param i32 i32)))
+  (import "wasi:filesystem/types@0.2.0" "[method]descriptor.set-size"
+    (func $setsize (param i32 i64 i32)))
+  (import "wasi:filesystem/types@0.2.0" "[method]descriptor.get-flags"
+    (func $getflags (param i32 i32)))
+  (import "wasi:filesystem/types@0.2.0" "[method]descriptor.open-at"
+    (func $openat (param i32 i32 i32 i32 i32 i32 i32)))
   (import "wasi:filesystem/types@0.2.0" "[resource-drop]descriptor"
     (func $ddrop (param i32)))
 
@@ -89,6 +105,26 @@
 
   (data (i32.const 0x300) "probe-target")
   (data (i32.const 0x310) "probe-link")
+  (data (i32.const 0x320) "probe-file")
+  (data (i32.const 0x330) ".")
+
+  ;; The flags of what open-at opens by this name under $d, with these open
+  ;; flags and asked for these descriptor flags; 0x100 and the error-code when
+  ;; it opens nothing, 0x200 when the flags are not answered.
+  (func $flagsof (param $d i32) (param $p i32) (param $n i32) (param $o i32)
+                 (param $f i32) (result i32)
+    (local $h i32)
+    (call $openat (local.get $d) (i32.const 0) (local.get $p) (local.get $n)
+                  (local.get $o) (local.get $f) (i32.const 0x160))
+    (if (i32.load8_u (i32.const 0x160))
+      (then (return (i32.or (i32.const 0x100)
+                            (i32.load8_u (i32.const 0x164))))))
+    (local.set $h (i32.load (i32.const 0x164)))
+    (i32.store16 (i32.const 0x170) (i32.const 0xff01))
+    (call $getflags (local.get $h) (i32.const 0x170))
+    (call $ddrop (local.get $h))
+    (if (i32.load8_u (i32.const 0x170)) (then (return (i32.const 0x200))))
+    (i32.load8_u (i32.const 0x171)))
 
   (func (export "wasi:cli/run@0.2.0#run") (result i32)
     (local $so i32) (local $si i32) (local $p i32) (local $q i32)
@@ -96,6 +132,11 @@
 
     (local.set $so (call $stdout))
     (local.set $si (call $stdin))
+
+    ;; No directory is the one a component starts in: an option, and none.
+    (i32.store8 (i32.const 0x100) (i32.const 1))
+    (call $cwd (i32.const 0x100))
+    (call $digit (i32.eqz (i32.load8_u (i32.const 0x100))))
 
     ;; A timer far enough out that it cannot already have expired, then the
     ;; same one after blocking on it.
@@ -123,12 +164,42 @@
     (call $digit (call $ready (local.get $q)))
     (call $pdrop (local.get $q))
 
+    ;; The wall clock, which wasi-libc reads for a program that asks the time
+    ;; of day, as no Go program here does: seconds since 1970, so past the
+    ;; December of 2026 this was written in and short of 2100, and the
+    ;; nanoseconds after them, fewer than a second's.
+    (i64.store (i32.const 0x100) (i64.const 0))
+    (i32.store (i32.const 0x108) (i32.const -1))
+    (call $wall (i32.const 0x100))
+    (call $digit
+      (i32.and (i64.gt_u (i64.load (i32.const 0x100)) (i64.const 1796083200))
+               (i64.lt_u (i64.load (i32.const 0x100)) (i64.const 4102444800))))
+    (call $digit (i32.lt_u (i32.load (i32.const 0x108)) (i32.const 1000000000)))
+
+    ;; The read that waits, for three bytes of a standard input that has
+    ;; more: a list of exactly those, the first of them the `o` the harness
+    ;; wrote.
+    (i32.store8 (i32.const 0x100) (i32.const 1))
+    (call $bread (local.get $si) (i64.const 3) (i32.const 0x100))
+    (call $digit (i32.eqz (i32.load8_u (i32.const 0x100))))
+    (call $digit (i32.eq (i32.load (i32.const 0x108)) (i32.const 3)))
+    (call $digit (i32.eq (i32.load8_u (i32.load (i32.const 0x104)))
+                         (i32.const 111)))
+
     ;; Subscribing to a stream answers a pollable, and stdout is writable.
     (local.set $p (call $osub (local.get $so)))
     (call $digit (call $ready (local.get $p)))
     (call $pdrop (local.get $p))
     (local.set $p (call $isub (local.get $si)))
     (call $pdrop (local.get $p))
+
+    ;; A stream made where a pollable was, and dropped.  The host counts, with
+    ;; each stream, the pollables of it that are alive, and refuses the drop
+    ;; of a stream that has one.  A count the host never set is whatever the
+    ;; block held before, which after a pollable's drop is half of the pointer
+    ;; to its stream, and this drop was refused for it.
+    (call $odrop (call $stdout))
+    (call $idrop (call $stdin))
 
     ;; Flush reports ok in the discriminant of its result.
     (call $flush (local.get $so) (i32.const 0x100))
@@ -176,6 +247,48 @@
     (call $digit (i32.eq (i32.load (i32.const 0x148)) (i32.const 12)))
     (call $digit (i32.eq (i32.load8_u (i32.load (i32.const 0x144)))
                          (i32.const 112)))
+
+    ;; sync-data, which wasi-libc reaches only by fdatasync and no Go program
+    ;; by anything, on the one descriptor there is: a directory's.  And its
+    ;; size, which a directory has none of to set: an error, and the one that
+    ;; says the descriptor is of the wrong kind -- bad-descriptor, 3 -- on
+    ;; every host, whatever the host's own truncate says of a directory.
+    (i32.store8 (i32.const 0x100) (i32.const 1))
+    (call $syncdata (local.get $d) (i32.const 0x100))
+    (call $digit (i32.eqz (i32.load8_u (i32.const 0x100))))
+    (i32.store16 (i32.const 0x100) (i32.const 0))
+    (call $setsize (local.get $d) (i64.const 0) (i32.const 0x100))
+    (call $digit (i32.eq (i32.load8_u (i32.const 0x100)) (i32.const 1)))
+    (call $digit (i32.eq (i32.load8_u (i32.const 0x101)) (i32.const 3)))
+
+    ;; What a descriptor says it was opened for.  The preopen is read and
+    ;; mutate-directory, 1 and 32 -- wasi-libc's access() asks it for the
+    ;; second before it answers W_OK, and no program here calls access() --
+    ;; and a directory opened under it is read, with whatever it was asked
+    ;; for.  A file is what open-at was asked for: read and write, write, and
+    ;; read for one asked for with neither.
+    (i32.store16 (i32.const 0x100) (i32.const 0xff01))
+    (call $getflags (local.get $d) (i32.const 0x100))
+    (call $digit (i32.eq (i32.load16_u (i32.const 0x100)) (i32.const 0x2100)))
+    (call $digit (i32.eq (call $flagsof (local.get $d) (i32.const 0x330)
+                           (i32.const 1) (i32.const 2) (i32.const 33))
+                         (i32.const 1)))
+    (call $digit (i32.eq (call $flagsof (local.get $d) (i32.const 0x320)
+                           (i32.const 10) (i32.const 1) (i32.const 3))
+                         (i32.const 3)))
+    (call $digit (i32.eq (call $flagsof (local.get $d) (i32.const 0x320)
+                           (i32.const 10) (i32.const 0) (i32.const 2))
+                         (i32.const 2)))
+    (call $digit (i32.eq (call $flagsof (local.get $d) (i32.const 0x320)
+                           (i32.const 10) (i32.const 0) (i32.const 0))
+                         (i32.const 1)))
+    ;; Synchronised writes are asked for with a flag as well.  wasmtime opens
+    ;; no file with one -- unsupported, 27 -- and a host that does has to say
+    ;; so in the flags: data-integrity-sync, 8, beside read and write.
+    (local.set $n (call $flagsof (local.get $d) (i32.const 0x320)
+                    (i32.const 10) (i32.const 0) (i32.const 11)))
+    (call $digit (i32.or (i32.eq (local.get $n) (i32.const 0x11b))
+                         (i32.eq (local.get $n) (i32.const 11))))
     (call $ddrop (local.get $d))
 
     ;; Dropping the streams last, so a drop that closed the wrong descriptor

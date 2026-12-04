@@ -1,16 +1,11 @@
-// readlink-at, link-at and sync-data.
+// readlink-at, link-at and sync.
 //
-// A trace of every host call across the twelve programs shared with the
-// preview1 suite comes back with these among the nine that are bound and never
-// entered.  link-at is the only filesystem call taking two descriptors *and* a
+// link-at is the only filesystem call taking two descriptors *and* a
 // path-flags word, and readlink-at is the only one that returns a bare string
 // rather than a list or a record, so each has a shape nothing else covers.
 //
-// symlink-at cannot be reached at all from a TinyGo guest: its symlink()
-// resolves the link target as if it were a path under a preopen, so the call
-// fails before the host sees it, on wasmtime as much as here.  The links this
-// reads are made by run_wasip2.sh instead, which is also what lets the target
-// strings be things a guest could not have written.
+// The links this reads are made by run_wasip2.sh, which is what lets a target
+// be one a guest could not have written: an absolute one.
 //
 // A hard link is checked through the content of both names and the failure to
 // link over an existing one, rather than through a link count -- fs.FileInfo

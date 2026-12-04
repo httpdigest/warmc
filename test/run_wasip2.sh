@@ -36,16 +36,18 @@ WORK="$BUILD/wasip2run"
 rm -rf "$WORK"; mkdir -p "$WORK"
 
 printf 'one\ntwo\nthree\n' > "$WORK/stdin.txt"
+# iomax measures how much of a standard input one read is given, so its own is
+# longer than any host gives at once
+head -c 200000 /dev/zero | tr '\0' 'z' > "$WORK/stdin-long.txt"
 ARGS=(alpha beta)
 ENVS=(--env PROBE=secret --env OTHER=2)
 
 fail=0
 pass=0
 
-# TinyGo's wasip2 symlink() resolves the link *target* as if it were a path
-# under a preopen, so os.Symlink can never succeed and a guest cannot make one.
-# The links the sandbox cases have to walk are therefore made out here, where
-# both engines see the same tree.
+# The links the sandbox cases have to walk are made out here, where both
+# engines see the same tree: one of them has an absolute target, which no
+# guest can make -- neither host makes such a link (test/gowasi/meta.go).
 seed_dir() {
   rm -rf "$1"; mkdir -p "$1"
   printf 'seed\n' > "$1/seed.txt"
@@ -85,12 +87,14 @@ run_case() {
   fi
 
   local dw="$WORK/$name.dir" dr="$WORK/$name.dir.ref"
+  local stdin="$WORK/stdin.txt"
+  [ "$name" = iomax ] && stdin="$WORK/stdin-long.txt"
   seed_dir "$dw"; seed_dir "$dr"
   env -i "$exe" --dir="$dw::/d" "${ENVS[@]}" -- "${ARGS[@]}" \
-    >"$WORK/$name.out" 2>"$WORK/$name.err" <"$WORK/stdin.txt"
+    >"$WORK/$name.out" 2>"$WORK/$name.err" <"$stdin"
   local rc=$?
   env -i "$WASMTIME" run --dir "$dr::/d" "${ENVS[@]}" "$wasm" "${ARGS[@]}" \
-    >"$WORK/$name.ref.out" 2>"$WORK/$name.ref.err" <"$WORK/stdin.txt"
+    >"$WORK/$name.ref.out" 2>"$WORK/$name.ref.err" <"$stdin"
   local rc_ref=$?
   snapshot "$dw" > "$WORK/$name.tree"
   snapshot "$dr" > "$WORK/$name.ref.tree"
@@ -115,6 +119,21 @@ run_case() {
     diff "$WORK/$name.ref.err" "$WORK/$name.err" | head -10 | sed 's/^/    /'
     bad=1
   fi
+  # What iomax is there to measure, said by wasmtime: were these other
+  # numbers, the host's two bounds (rt/wasip2.c's IO_FILE_MAX and
+  # IO_STDIO_MAX) would be held to them all the same, and unseen
+  if [ "$name" = iomax ]; then
+    local line
+    for line in "file write: 2097152 <nil>" "file read: 2097152 <nil> true" \
+                "file read at: 2097152 <nil> true" \
+                "stdout write: 65536 <nil>" "stdin read: 65536 <nil> "; do
+      if ! grep -qF "$line" "$WORK/$name.ref.err"; then
+        echo "FAIL[wasip2/$name]: wasmtime does not say \"$line\""
+        sed 's/^/    /' "$WORK/$name.ref.err"
+        bad=1
+      fi
+    done
+  fi
   if [ "$bad" = 0 ]; then pass=$((pass + 1)); else fail=1; fi
 }
 
@@ -125,17 +144,28 @@ done
 # The hand-written probe.  warmc's text format assembles core wasm and not
 # component text, so this goes through the pinned wasm-tools the same way
 # test/components/calc does -- embedded against the WIT tree tinygo itself
-# builds against, so the two are asking for the same interfaces.
+# builds against, which is wasi-libc's, so the two are asking for the same
+# interfaces.  They are asked for at that tree's version: core.wat names them
+# at 0.2.0, and the version the tree's wasi:cli has is written in its place.
+# A tinygo that keeps its WIT elsewhere is a failure and not a probe left
+# out: the probe is the only case that makes the calls it makes.
 WASM_TOOLS="$BUILD/tools/bin/wasm-tools"
-WIT_DIR="$(tinygo env TINYGOROOT 2>/dev/null)/lib/wasi-cli/wit"
+WIT_DIR="$(tinygo env TINYGOROOT 2>/dev/null)/lib/wasi-libc/wasi/p2/wit"
+WIT_VERSION=
+for dep in "$WIT_DIR"/deps/wasi-cli-*; do
+  [ -d "$dep" ] && WIT_VERSION=${dep##*/wasi-cli-}
+done
 if [ ! -x "$WASM_TOOLS" ]; then
   echo "wasip2: $WASM_TOOLS not found (run \`make wasm-tools\`)"
   fail=1
-elif [ ! -d "$WIT_DIR" ]; then
-  echo "wasip2: no wasi WIT beside tinygo at $WIT_DIR, skipping the probe"
+elif [ -z "$WIT_VERSION" ]; then
+  echo "FAIL[wasip2/probe]: no wasi:cli WIT beside tinygo under $WIT_DIR/deps"
+  fail=1
 else
   P="$WORK/probe"
-  if ! "$WASM_TOOLS" parse test/wasip2/probe/core.wat -o "$P.core.wasm" \
+  sed "s/@0\\.2\\.0\\([\"#]\\)/@$WIT_VERSION\\1/" test/wasip2/probe/core.wat \
+    > "$P.core.wat"
+  if ! "$WASM_TOOLS" parse "$P.core.wat" -o "$P.core.wasm" \
          2>"$P.err" ||
      ! "$WASM_TOOLS" component embed --world wasi:cli/command "$WIT_DIR" \
          "$P.core.wasm" -o "$P.emb.wasm" 2>>"$P.err" ||
@@ -151,11 +181,12 @@ else
   else
     dw="$WORK/probe.dir"; dr="$WORK/probe.dir.ref"
     rm -rf "$dw" "$dr"; mkdir -p "$dw" "$dr"
-    env -i "$P.exe" --dir="$dw::/d" >"$P.out" 2>"$P.stderr"
+    env -i "$P.exe" --dir="$dw::/d" <"$WORK/stdin.txt" >"$P.out" 2>"$P.stderr"
     rcw=$?
-    env -i "$WASMTIME" run --dir "$dr::/d" "$P.wasm" >"$P.ref.out" 2>"$P.ref.stderr"
+    env -i "$WASMTIME" run --dir "$dr::/d" "$P.wasm" <"$WORK/stdin.txt" \
+      >"$P.ref.out" 2>"$P.ref.stderr"
     rcr=$?
-    want=$(printf '1%.0s' $(seq 1 17))
+    want=$(printf '1%.0s' $(seq 1 32))
     got=$(tr -d '\n' < "$P.out")
     if [ "$rcw" != "$rcr" ] || ! cmp -s "$P.out" "$P.ref.out"; then
       echo "FAIL[wasip2/probe]: exit $rcw/$rcr, warmc [$got]," \
@@ -292,10 +323,11 @@ fi
 
 # Coverage, in the direction the gowasip2 surface check does not go: every
 # wasi:* function rt/wasip2.c binds has to be one some component here asks
-# for, or it is host code no test reaches.  All 43 are asked for.
+# for, or it is host code no test reaches.
 #
 # Asked for is not the same as entered.  A trace of every host call across the
-# three wasip2 suites enters 53 of the 57, and the four it does not need
+# three wasip2 suites -- rt/wasip2.c built with -finstrument-functions and a
+# hook that names the binding entered -- enters all but three, and those need
 # something a suite cannot arrange:
 #
 #   [resource-drop]error            an `error` resource exists only after a
@@ -308,30 +340,12 @@ fi
 #   [resource-drop]terminal-output  descriptor is a tty, and the harness
 #                                   redirects all three to files so that its
 #                                   output can be compared at all.
-#   descriptor.get-flags            rustc's std imports it and these four
-#                                   programs never reach the path that calls
-#                                   it.
 #
-# These seven are the route Rust's std takes -- the non-blocking read, and a
-# file reached through a stream -- and nothing
-# a tinygo guest can be made to ask for: it reaches a file with
-# descriptor.read and descriptor.write, and Rust opens a stream over the
-# descriptor instead.  The eighth, exit-with-code, is not in the WIT tinygo
-# builds against at all -- the probe is embedded against that WIT too -- and
-# is how rustc's std exits with anything but 0 or 1.  test/run_rswasip2.sh
-# covers all eight (exitcode.rs for this one) and makes the same
-# check against the same table, so they are named here rather than left to
-# pass by being invisible to this one.
-RS_ONLY="wasi:cli/exit#exit-with-code
-         wasi:io/streams#[method]input-stream.read
-         wasi:filesystem/types#[method]descriptor.append-via-stream
-         wasi:filesystem/types#[method]descriptor.get-flags
-         wasi:filesystem/types#[method]descriptor.metadata-hash
-         wasi:filesystem/types#[method]descriptor.metadata-hash-at
-         wasi:filesystem/types#[method]descriptor.read-via-stream
-         wasi:filesystem/types#[method]descriptor.write-via-stream"
-bound=$(sed -nE 's/.*\{ "(wasi:[^"]+)".*/\1/p' rt/wasip2.c |
-        grep -vxF "$(echo "$RS_ONLY" | sed 's/^ *//')" | LC_ALL=C sort -u)
+# What a guest's library imports it need not call: wasi-libc, which the
+# guests here are built on, imports the wall clock for clock_gettime and a
+# descriptor's flags for fcntl and access(), and no program of the suites
+# calls them.  The probe does, as it calls the rest that no program reaches.
+bound=$(sed -nE 's/.*\{ "(wasi:[^"]+)".*/\1/p' rt/wasip2.c | LC_ALL=C sort -u)
 imported=$(for w in "$WORK"/*.wasm; do
              [ -f "$w" ] || continue
              ./$BUILD/warmc --dump-link "$w" 2>/dev/null |

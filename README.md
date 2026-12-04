@@ -715,12 +715,14 @@ build/warmc --target macos --rt build/warmrt-macos.a --wasi -o app app.wasm
 ./app --dir=. --env FOO=bar arg1 arg2
 ```
 
-The host implements 58 functions of `wasi:cli` (environment, exit, stdio,
+The host implements 60 functions of `wasi:cli` (environment, exit, stdio,
 terminal), `wasi:clocks`, `wasi:filesystem` (types and preopens), `wasi:io`
 (error, poll and streams) and `wasi:random` (`rt/wasip2.c` lists them). It
 does not implement all of each interface: no `wasi:random/insecure`, no
-clock `resolution`, and no descriptor `get-type`, `set-size`, `set-times`,
-`advise` or `sync`, for example. It accepts any `@0.2.x` interface version.
+clock `resolution`, and no descriptor `get-type`, `set-times` or `advise`,
+for example. It accepts any `@0.2.x` interface version. One read or write
+moves at most what wasmtime's does, 2 MiB of a file and 64 KiB of a standard
+stream, so a guest that does not loop over a short count sees the same one.
 The program takes `--dir`, `--env` and `--inherit-env` as a preview 1 one
 does, but not `--tcplisten`, which goes to the guest's arguments. There is no
 WASI 0.2 host for Windows. warmc refuses to build a command component

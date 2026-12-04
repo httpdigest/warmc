@@ -52,6 +52,24 @@ typedef struct {
   u32 children;   /* pollables subscribed to it and not yet dropped */
 } Stream;
 
+/* How much one call moves at the most.  The interfaces leave that to the
+   host: a read is given no more than it asked for and may be given less, and
+   a write may be of no more than check-write permits.  What a guest makes of
+   a short count is its own business, and a program can show it: wasi-libc's
+   write() is one check-write and one write of what that permits, and
+   tinygo's os.File.Write is one write() and no loop around it, so
+   os.WriteFile writes one permit's worth of a longer file and says nothing.
+   These are wasmtime's numbers -- for a file its -S max-io-size, 2 MiB
+   unless it is told otherwise, and 64 KiB for the three standard streams --
+   so a program does on this host what it does on the one the suites hold it
+   to. */
+#define IO_FILE_MAX  ((u64)2 << 20)
+#define IO_STDIO_MAX ((u64)64 << 10)
+
+static u64 io_max(const Stream *s) {
+  return s->seekable ? IO_FILE_MAX : IO_STDIO_MAX;
+}
+
 static int g_argc;
 static char **g_argv;
 static int g_env_inherit;
@@ -162,6 +180,7 @@ static Stream *stream_make(int fd, u8 input, u8 no_close, u8 seekable,
   s->seekable = seekable;
   s->append = append;
   s->pos = pos;
+  s->children = 0;
   return s;
 }
 
@@ -260,19 +279,20 @@ static u64 p2_write_and_flush(WarmInstance *vm, u64 self, u64 ptr, u64 len,
 
 /* The non-blocking half of the same path.  A guest that writes through
    check-write/write/flush rather than blocking-write-and-flush -- which is
-   what Rust's std does -- never touches the call above.  The permit is a
-   bound the guest must not exceed, not a promise about what one write will
-   take, so answering a fixed 4096 is honest for a host whose writes go
-   straight to a descriptor. */
+   what Rust's std and wasi-libc do -- never touches the call above.  The
+   permit is a bound the guest must not exceed, not a promise about what one
+   write will take: this host's writes go straight to a descriptor and are
+   whole whatever their length, so the bound is io_max's and not one of its
+   own. */
 static u64 p2_stream_write(WarmInstance *vm, u64 self, u64 ptr, u64 len,
                            u64 ret) {
   return p2_write_and_flush(vm, self, ptr, len, ret);
 }
 
 static u64 p2_check_write(WarmInstance *vm, u64 self, u64 ret) {
-  stream_of(RT_OUTPUT_STREAM, self);
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
   put8(vm, ret, 0);
-  put64(vm, ret + 8, 4096);
+  put64(vm, ret + 8, io_max(s));
   return 0;
 }
 
@@ -313,7 +333,7 @@ static u64 p2_flush(WarmInstance *vm, u64 self, u64 ret) {
 
 static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
   Stream *s = stream_of(RT_INPUT_STREAM, self);
-  if (len > (1u << 20)) len = 1u << 20;
+  if (len > io_max(s)) len = io_max(s);
 
   char *buf = len ? malloc((usz)len) : 0;
   if (len && !buf) { stream_failed(vm, ret, EC_NOMEM); return 0; }
@@ -584,9 +604,16 @@ static u64 p2_initial_cwd(WarmInstance *vm, u64 ret) {
   return 0;
 }
 
+/* descriptor-flags, the ones this host answers with */
+#define DF_READ   1
+#define DF_WRITE  2
+#define DF_SYNCS  (4 | 8 | 16)
+#define DF_MUTATE 32
+
 typedef struct {
   int fd;
   u8 preopen;
+  u8 flags;   /* what get-flags answers: see p2_get_flags */
   const char *guest;
 } Desc;
 
@@ -769,11 +796,15 @@ static u64 p2_open_at(WarmInstance *vm, u64 self, u64 pflags, u64 p, u64 n,
   u32 ec = at_leaf(d, vm, p, n, (int)(pflags & 1), &dir, leaf, 0);
   if (ec) { res_err(vm, ret, 4, ec); return 0; }
 
+  /* what is not opened to be written is opened to be read, asked or not */
+  u8 df = (u8)(dflags & DF_SYNCS);
+  if (dflags & DF_WRITE) df |= (u8)(dflags & DF_READ) | DF_WRITE;
+  else df |= DF_READ;
   int hf = 0;
-  if ((dflags & 3) == 3) hf |= H_RDWR;
-  else if (dflags & 2) hf |= H_WRONLY;
+  if ((df & 3) == 3) hf |= H_RDWR;
+  else if (df & DF_WRITE) hf |= H_WRONLY;
   else hf |= H_RDONLY;
-  if (dflags & (4 | 8 | 16)) hf |= H_SYNC;
+  if (df & DF_SYNCS) hf |= H_SYNC;
   if (oflags & 1) hf |= H_CREAT;
   if (oflags & 2) hf |= H_DIRECTORY;
   if (oflags & 4) hf |= H_EXCL;
@@ -791,6 +822,7 @@ static u64 p2_open_at(WarmInstance *vm, u64 self, u64 pflags, u64 p, u64 n,
   if (!nd) { close(fd); res_err(vm, ret, 4, EC_NOMEM); return 0; }
   nd->fd = fd;
   nd->preopen = 0;
+  nd->flags = df;
   nd->guest = 0;
   put8(vm, ret, 0);
   put32(vm, ret + 4, warmc_res_lower_own(RT_DESCRIPTOR, (u64)(uptr)nd));
@@ -799,7 +831,7 @@ static u64 p2_open_at(WarmInstance *vm, u64 self, u64 pflags, u64 p, u64 n,
 
 static u64 p2_read(WarmInstance *vm, u64 self, u64 len, u64 off, u64 ret) {
   Desc *d = desc_of(self);
-  if (len > (1u << 24)) len = 1u << 24;
+  if (len > IO_FILE_MAX) len = IO_FILE_MAX;
   char *buf = len ? malloc((usz)len) : 0;
   if (len && !buf) { res_err(vm, ret, 4, EC_NOMEM); return 0; }
   long r = len ? pread(d->fd, buf, (usz)len, (long long)off) : 0;
@@ -905,17 +937,15 @@ static u64 p2_append_via_stream(WarmInstance *vm, u64 self, u64 ret) {
   return via_stream(vm, self, 0, ret, 0, 1);
 }
 
+/* A descriptor's flags are the ones it was opened with: read and write as
+   open-at opened it, and the synchronisation asked of it.  mutate-directory
+   is a preopen's alone, which --dir gives whole: wasi-libc's access() asks
+   the preopen a path is under for it before it answers W_OK.  A directory
+   open-at opened answers read whatever was asked, as wasmtime's does. */
 static u64 p2_get_flags(WarmInstance *vm, u64 self, u64 ret) {
   Desc *d = desc_of(self);
-  int fl = fcntl(d->fd, 3 );
-  if (fl < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
-  u8 f = 0;
-  if ((fl & 3) == H_RDWR) f = 1 | 2;
-  else if ((fl & 3) == H_WRONLY) f = 2;
-  else f = 1;
-  if (fl & H_SYNC) f |= 4 | 8;
   put8(vm, ret, 0);
-  put8(vm, ret + 1, f);
+  put8(vm, ret + 1, d->flags);
   return 0;
 }
 
@@ -1107,9 +1137,29 @@ static u64 p2_link_at(WarmInstance *vm, u64 s, u64 fl, u64 p1, u64 n1, u64 o,
   return two_place(vm, s, p1, n1, o, p2, n2, ret, 1, fl);
 }
 
-static u64 p2_sync_data(WarmInstance *vm, u64 self, u64 ret) {
+/* sync and sync-data both: one call of the host's does what either asks, and
+   macOS has no other.  wasi-libc's fsync is the first and its fdatasync the
+   second. */
+static u64 p2_sync(WarmInstance *vm, u64 self, u64 ret) {
   Desc *d = desc_of(self);
   if (fsync(d->fd) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
+  put8(vm, ret, 0);
+  return 0;
+}
+
+/* wasi-libc's ftruncate, and its truncate by a name, which opens the file to
+   write and comes here.  A directory has no length to set, and the answer is
+   wasmtime's, the kernel's being another on each host.  A length no signed
+   offset holds is a negative one to the host, which refuses it as invalid. */
+static u64 p2_set_size(WarmInstance *vm, u64 self, u64 size, u64 ret) {
+  Desc *d = desc_of(self);
+  u8 st[ST_SIZE];
+  if (fstat(d->fd, st) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
+  if (wasifs_filetype(st) == FT_DIR) { res_err(vm, ret, 1, EC_BADF); return 0; }
+  if (ftruncate(d->fd, (long long)size) < 0) {
+    res_err(vm, ret, 1, ec_of_host(h_errno));
+    return 0;
+  }
   put8(vm, ret, 0);
   return 0;
 }
@@ -1213,8 +1263,10 @@ static const Binding BINDINGS[] = {
     (void *)p2_rename_at },
   { "wasi:filesystem/types#[method]descriptor.link-at",
     (void *)p2_link_at },
-  { "wasi:filesystem/types#[method]descriptor.sync-data",
-    (void *)p2_sync_data },
+  { "wasi:filesystem/types#[method]descriptor.sync-data", (void *)p2_sync },
+  { "wasi:filesystem/types#[method]descriptor.sync", (void *)p2_sync },
+  { "wasi:filesystem/types#[method]descriptor.set-size",
+    (void *)p2_set_size },
   { "wasi:filesystem/types#[resource-drop]descriptor",
     (void *)p2_drop_descriptor },
   { "wasi:filesystem/types#[resource-drop]directory-entry-stream",
@@ -1289,6 +1341,7 @@ static int add_preopen(const char *spec) {
   if (!d) { close(fd); return 0; }
   d->fd = fd;
   d->preopen = 1;
+  d->flags = DF_READ | DF_MUTATE;
   d->guest = guest;
   if (g_npre == sizeof g_pre / sizeof g_pre[0]) { close(fd); free(d); return 0; }
   g_pre[g_npre++] = warmc_res_new(RT_DESCRIPTOR, (u64)(uptr)d);
