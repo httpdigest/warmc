@@ -753,19 +753,22 @@ static void parse_imports(Module *m, Rd *r) {
 
     /* Compact import section (binaryen --enable-compact-imports): an entry
        with an empty field name and kind byte 0x7f is a group -- one module
-       name shared by a vector of imports written without theirs. */
+       name shared by a vector of imports written without theirs.  Each
+       import has a copy of it, as module_free frees an import's names. */
     if (kind == 0x7f && !g_wasm30) {
       if (name_len != 0)
         warmc_malformed("compact import group with a non-empty field name");
       uint32_t gn = rd_count(r);
       for (uint32_t k = 0; k < gn; k++) {
         Import *im = PUSH(imports, nimports, Import);
-        im->module = module;
+        im->module = xstrndup(module, module_len);
         im->module_len = module_len;
         im->name = rd_name(r, &im->name_len);
         im->kind = (ExternKind)rd_u8(r);
         parse_import_desc(m, r, im, m->nimports - 1);
       }
+      xfree(module);
+      xfree(name);
       continue;
     }
     /* ... and 0x7e, a group whose imports share one extern type too,
@@ -779,13 +782,15 @@ static void parse_imports(Module *m, Rd *r) {
       uint32_t gn = rd_count(r);
       for (uint32_t i = 0; i < gn; i++) {
         Import *im = PUSH(imports, nimports, Import);
-        im->module = module;
+        im->module = xstrndup(module, module_len);
         im->module_len = module_len;
         im->name = rd_name(r, &im->name_len);
         im->kind = (ExternKind)k;
         Rd d = desc;
         parse_import_desc(m, &d, im, m->nimports - 1);
       }
+      xfree(module);
+      xfree(name);
       continue;
     }
     Import *im = PUSH(imports, nimports, Import);
