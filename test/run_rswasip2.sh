@@ -3,20 +3,12 @@
 # A second guest, so that the host is not being told what to be by one of them.
 #
 # Every other wasip2 case here is built by tinygo, and a suite with one guest
-# tests the host and that guest's idea of it together.  What that costs showed
-# up twice.  tinygo's wasip2 symlink() resolves the link *target* as a path
-# under a preopen and so can never succeed, which meant test/wasip2/escape.go
-# passed while creating none of the links it walked -- both engines failed
-# identically and the case tested nothing.  And tinygo asks for
-# wasi:io/streams@0.2.0 where rustc asks for @0.2.12, which the host matched
-# exactly: every call from a Rust guest reached the unimplemented trap.
-#
-# rustc's std also takes wholly different routes through the same interfaces.
-# It writes through check-write/write/flush where tinygo calls
-# blocking-write-and-flush, and reaches a file through read-via-stream and
-# write-via-stream where tinygo calls descriptor.read and descriptor.write --
-# so thirteen functions this host now implements were reached by nothing at
-# all until this suite existed.
+# tests the host and that guest's idea of it together: what the guest's
+# library cannot do, or does one way only, both engines fail or pass alike,
+# and the case tests nothing of the host.  A guest's interfaces carry the
+# version its toolchain was built against, too, and a host that matched one
+# toolchain's exactly answered another's every call with the unimplemented
+# trap.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -151,8 +143,9 @@ done
 
 # What this guest asks for that the host does not answer.  The same check the
 # tinygo suite makes, and the one that would have caught the version mismatch
-# the moment a Rust component was built: rustc asks for @0.2.12 and the host's
-# table is keyed without a version, so both sides lose it before comparing.
+# the moment a Rust component was built: rustc asks for the version its
+# library was built against and the host's table is keyed without one, so
+# both sides lose it before comparing.
 declared=$(for w in "$WORK"/*.wasm; do
              [ -f "$w" ] || continue
              ./$BUILD/warmc --dump-link "$w" 2>/dev/null |

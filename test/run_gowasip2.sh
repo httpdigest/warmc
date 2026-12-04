@@ -115,8 +115,8 @@ done
 # Every wasi:* function these components import has to be one the host binds,
 # or the program traps the first time it is reached rather than at the link.
 # The host's table is keyed without a version, because the interface a guest
-# asks for carries one and it is not the same one for every guest: tinygo says
-# wasi:io/streams@0.2.0 and rustc says @0.2.12.  So the version comes off both
+# asks for carries one, that of the WIT its toolchain was built against, and
+# it is not the same one for every guest.  So the version comes off both
 # sides before they are compared.
 declared=$(for w in "$WORK"/*.wasm; do
              ./$BUILD/warmc --dump-link "$w" 2>/dev/null |
