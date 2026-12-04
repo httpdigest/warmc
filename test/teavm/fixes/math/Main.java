@@ -1,8 +1,8 @@
-// Math.rint, Math.round and Math.ulp as Java has them (test/teavm/patches/
-// math-rint-round-ulp.patch): rint rounds half to even and keeps the sign of
-// a zero, round is floor(x + 1/2) taken exactly, and ulp is the gap to the
-// next double from x's binade.  Doubles are printed by their bits, which
-// leaves Double.toString out of it.
+// Math.rint, Math.round and Math.ulp as Java has them, which TeaVM's are
+// since 0.17 (0.16 needed a patch): rint rounds half to even and keeps the
+// sign of a zero, round is floor(x + 1/2) taken exactly, and ulp is the gap
+// to the next double from x's binade.  Doubles are printed by their bits,
+// which leaves Double.toString out of it.
 public class Main {
     static final double[] DOUBLES = {
         0.0, -0.0, 0.3, -0.3, 0.5, -0.5, 0.7, -0.7, 1.0, -1.0, 1.5, -1.5, 2.5, -2.5, 3.5, -3.5,

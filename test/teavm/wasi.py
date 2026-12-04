@@ -1,6 +1,6 @@
 """Turn a module TeaVM's Wasm GC backend wrote into a WASI command.
 
-TeaVM 0.16 has no WASI target.  Its `wasm-gc` one writes a module for a
+TeaVM 0.17 has no WASI target.  Its `wasm-gc` one writes a module for a
 JavaScript host -- TeaVM's own loader, core/src/main/js/wasm-gc-runtime/
 runtime.ts in its repository -- and everything outside the program comes in
 through imports: the linear memory (`env.memory`) and where its heap begins,

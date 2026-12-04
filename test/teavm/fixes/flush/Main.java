@@ -1,7 +1,7 @@
-// System.out.flush() with bytes from write() waiting (test/teavm/patches/
-// console-flush.patch): TeaVM's console stream keeps them until a flush,
-// whose action it cleared before calling.  Each group of writes is flushed
-// before the next print, which TeaVM's stream sends on at once.
+// System.out.flush() with bytes from write() waiting: TeaVM's console stream
+// keeps them until a flush, whose action it cleared before calling until
+// 0.17 (0.16 needed a patch).  Each group of writes is flushed before the
+// next print, which TeaVM's stream sends on at once.
 import java.nio.charset.StandardCharsets;
 
 public class Main {

@@ -568,7 +568,7 @@ command-line jar for this release:
 
 ```sh
 make teavm
-T=build/tools/teavm-0.16.0
+T=build/tools/teavm-0.17.1
 javac --release 17 -cp "$T/*" -d build/teavm-driver test/teavm/TeaVMBuild.java
 # src/ holds Main.java; TeaVM writes out/main.wasm
 java -cp "$T/patched:$T/*:build/teavm-driver" warmc.teavm.TeaVMBuild --teavm $T \
@@ -595,7 +595,7 @@ build/warmc --target macos --rt build/warmrt-macos.a --wasi -o app app.wasm
   negative array size, an `ArrayStoreException` and a stack overflow are
   traps either way, and the class library has no `System.exit`.
 
-`test/teavm/patches` fix bugs of TeaVM 0.16.0, each a unified diff of the
+`test/teavm/patches` fix bugs of TeaVM 0.17.1, each a unified diff of the
 sources of the artifact it names. `test/teavm/patch.py` applies them, refusing
 a hunk whose context is not exactly where it says, and compiles the patched
 files into `$T/patched`, which goes ahead of the jars on the JVM's class path
@@ -606,21 +606,15 @@ both):
   come first. Out of order, a map is not one as the name section's appendix
   has it: wasm-tools names nothing from its first entry out of order, and
   warmc ignores the section.
-- `integer-division`: `MIN_VALUE / -1` is `MIN_VALUE`, where `div_s` traps,
-  and with `--strict` a zero divisor, of `/`, `%`, `divideUnsigned` or
-  `remainderUnsigned`, throws `ArithmeticException`, which TeaVM's
-  dependency analysis now knows a division can throw.
-- `math-rint-round-ulp`: `Math.rint` rounds half to even, `Math.round` is
-  `floor(x + 1/2)` without rounding the sum, and `Math.ulp(double)` masks
-  the exponent it means to; the fixes TeaVM made after 0.16.0.
+- `integer-division`: without `--strict`, `MIN_VALUE / -1` is `MIN_VALUE`,
+  where `div_s` traps; with it, where TeaVM checks `/` and `%` itself, a zero
+  divisor of `divideUnsigned` or `remainderUnsigned` throws
+  `ArithmeticException` too, which TeaVM's dependency analysis is told, and
+  the exception's message is Java's, `/ by zero`.
 - `array-simple-name`: `getSimpleName` and `getName` of an array class, which
   need the names of its item type.
-- `console-bytes`: `System.out.write` and `flush`, which threw: a null action
-  called, a decoder left at its end, and an offset never advanced.
 - `byte-order`: `ByteOrder.nativeOrder()` is little-endian, as linear memory
   is, without asking JavaScript.
-- `direct-buffer-zero`: `ByteBuffer.allocateDirect`'s bytes are zero, as Java
-  has a new buffer's; they were what TeaVM's heap had left there.
 
 ### LWJGL 3 programs on macOS
 

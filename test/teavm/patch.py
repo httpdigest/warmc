@@ -17,6 +17,11 @@ its context as written, or the patch is refused, so a patch made for one
 release cannot land somewhere else in another.  Patches apply in the order
 of their names, and one that touches a file another already did sees that
 file as the earlier one left it.
+
+TeaVM's jars hold the libraries it bundles (hppc, asm, rhino) under package
+names of its own, and its sources name them as their authors do.  A patch is
+of the sources as published; what is compiled against the jars has the jars'
+names written in.
 """
 import glob
 import os
@@ -29,6 +34,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PATCHES = os.path.join(HERE, "patches")
 # The language level of TeaVM's own classes (class file version 61).
 RELEASE = "17"
+
+# The packages of the libraries TeaVM bundles: as its sources name them, and
+# as its teavm-relocated-libs-* jars do.
+RELOCATED = (("com.carrotsearch.hppc.", "org.teavm.hppc."),
+             ("org.objectweb.asm.", "org.teavm.asm."),
+             ("org.mozilla.", "org.teavm.rhino."))
 
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -150,8 +161,11 @@ def main():
     for path, lines in sorted(files.items()):
         dst = os.path.join(src, *path.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
+        text = "\n".join(lines)
+        for theirs, teavms in RELOCATED:
+            text = text.replace(theirs, teavms)
         with open(dst, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines))
+            f.write(text)
         written.append(dst)
     os.makedirs(out)
     if written:

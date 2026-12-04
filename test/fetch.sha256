@@ -8,30 +8,30 @@
 f33fe2f825d61f403e4c7a004d84169ab8df7199249cb9ee660d3c5eab6cc63f  https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-wasi/2.5.0/kotlin-stdlib-wasm-wasi-2.5.0.klib
 
 # make teavm
-8335feb227d299bf51ba3862e84eb3a2723ff2e9840a885a7537f6454d44ee31  https://repo1.maven.org/maven2/org/teavm/teavm-tooling/0.16.0/teavm-tooling-0.16.0.jar
-c94539912c1b951fa741aecfcb6b4acad75c2e2360dc8859b1edd0c44175608a  https://repo1.maven.org/maven2/org/teavm/teavm-core/0.16.0/teavm-core-0.16.0.jar
-329fd2a9cfb3afb453070cb97c12adb5c0ee7b0d943b357188d7dbf9c6bf3dd5  https://repo1.maven.org/maven2/org/teavm/teavm-classlib/0.16.0/teavm-classlib-0.16.0.jar
-5c8511d71ae6f6d2ca913130393b64a959303e521727b2d9c1a9b1e14519216f  https://repo1.maven.org/maven2/org/teavm/teavm-interop/0.16.0/teavm-interop-0.16.0.jar
-999d369ab15aa83c17987d048ba59560759169891de7e13a5a1c2bd93dd060a8  https://repo1.maven.org/maven2/org/teavm/teavm-platform/0.16.0/teavm-platform-0.16.0.jar
-58b337b93924106bf819c45890c7c231a0c740145afe77795f1e0f099f621d71  https://repo1.maven.org/maven2/org/teavm/teavm-jso/0.16.0/teavm-jso-0.16.0.jar
-32d28e39957a41404f53a14c2447d980c7b5074a92414d0972014f448a46fcb2  https://repo1.maven.org/maven2/org/teavm/teavm-jso-apis/0.16.0/teavm-jso-apis-0.16.0.jar
-12688d04e7d2d73036adacd72b74fd8fb44f10283004075fbe68706ccb223b75  https://repo1.maven.org/maven2/org/teavm/teavm-jso-impl/0.16.0/teavm-jso-impl-0.16.0.jar
-00f053ad35ff78312e48eebbf4e1c6cf5f7a1e759b2432ba0b60d6f111bb3bdd  https://repo1.maven.org/maven2/org/teavm/teavm-metaprogramming-api/0.16.0/teavm-metaprogramming-api-0.16.0.jar
-616d30aa28f7b0180a61c2289b11c77bf84c715bd79f255e1e42400edb5b6d70  https://repo1.maven.org/maven2/org/teavm/teavm-metaprogramming-impl/0.16.0/teavm-metaprogramming-impl-0.16.0.jar
-9e867f3760b1c8d86cdb18ec70e429c23fd933021c8c3bb0cc0b727eac3202c0  https://repo1.maven.org/maven2/org/teavm/teavm-extension-apis/0.16.0/teavm-extension-apis-0.16.0.jar
-e280bbc31e8d26de2915954990e260871462c146418c7b901249502a1994dde5  https://repo1.maven.org/maven2/org/teavm/teavm-extension-spi/0.16.0/teavm-extension-spi-0.16.0.jar
-d94e8d4478c4186d18b657cb67654851d38b9f51d372dc7e7e54e0f3a24347c9  https://repo1.maven.org/maven2/org/teavm/teavm-extension-spi-util/0.16.0/teavm-extension-spi-util-0.16.0.jar
-59deba713805038fb9ceb76f002e3ae0e9660ec9815875917f08e0a235b7b1a2  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm/0.16.0/teavm-relocated-libs-asm-0.16.0.jar
-8ce092f26dc44cffbfd6a23067b0ae43e32f9ddb29efd6e4eed93095a454b04a  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-analysis/0.16.0/teavm-relocated-libs-asm-analysis-0.16.0.jar
-b877abd3af4f9ae2650aa0cb3577fcbdd66a9a1a1181d545d5f1f20070ea5924  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-commons/0.16.0/teavm-relocated-libs-asm-commons-0.16.0.jar
-e0bd21e6734b1f060c0553c66fe20292f49d146858aec1f1ecfe21f6417885f6  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-tree/0.16.0/teavm-relocated-libs-asm-tree-0.16.0.jar
-c69ce1813eaa66643361b70b3f07c13ca924185280c237c832774a2f85eaf431  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-util/0.16.0/teavm-relocated-libs-asm-util-0.16.0.jar
-7b82fedf747e0bf5d7a50acece86a8a684901e469165a3c5621c653128df4cd6  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-hppc/0.16.0/teavm-relocated-libs-hppc-0.16.0.jar
-ea776a11f0233ba9e3fd12faf81cca2101b42443d0d22084e2627898fd7ee76e  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-rhino/0.16.0/teavm-relocated-libs-rhino-0.16.0.jar
+472a4d5be5b373f22c0a7ba1f3c84115572a58a6fb72dcbe324ab70ba4d252ed  https://repo1.maven.org/maven2/org/teavm/teavm-tooling/0.17.1/teavm-tooling-0.17.1.jar
+c04937724134f108cd4e36f8f258c975840b6c0105756f6d174faeb55edc0338  https://repo1.maven.org/maven2/org/teavm/teavm-core/0.17.1/teavm-core-0.17.1.jar
+5fb970c71f9badedfbc6e48e605e9d0ea0a921c8659bb520ae8d95e815141d7d  https://repo1.maven.org/maven2/org/teavm/teavm-classlib/0.17.1/teavm-classlib-0.17.1.jar
+5c8511d71ae6f6d2ca913130393b64a959303e521727b2d9c1a9b1e14519216f  https://repo1.maven.org/maven2/org/teavm/teavm-interop/0.17.1/teavm-interop-0.17.1.jar
+8a4cf8f10b9bbdb0874d80a7144e43913a299388472c2ff9a411602acc9b5d1f  https://repo1.maven.org/maven2/org/teavm/teavm-platform/0.17.1/teavm-platform-0.17.1.jar
+58b337b93924106bf819c45890c7c231a0c740145afe77795f1e0f099f621d71  https://repo1.maven.org/maven2/org/teavm/teavm-jso/0.17.1/teavm-jso-0.17.1.jar
+32d28e39957a41404f53a14c2447d980c7b5074a92414d0972014f448a46fcb2  https://repo1.maven.org/maven2/org/teavm/teavm-jso-apis/0.17.1/teavm-jso-apis-0.17.1.jar
+ac27263840abed0828a6de4849f30e5a878231b9ab4e956ee621b56133e41f77  https://repo1.maven.org/maven2/org/teavm/teavm-jso-impl/0.17.1/teavm-jso-impl-0.17.1.jar
+00f053ad35ff78312e48eebbf4e1c6cf5f7a1e759b2432ba0b60d6f111bb3bdd  https://repo1.maven.org/maven2/org/teavm/teavm-metaprogramming-api/0.17.1/teavm-metaprogramming-api-0.17.1.jar
+6d2467f92848fb77891a4990e90bdab3e821a08cb5384065eb4a72f9cad22ec9  https://repo1.maven.org/maven2/org/teavm/teavm-metaprogramming-impl/0.17.1/teavm-metaprogramming-impl-0.17.1.jar
+9e867f3760b1c8d86cdb18ec70e429c23fd933021c8c3bb0cc0b727eac3202c0  https://repo1.maven.org/maven2/org/teavm/teavm-extension-apis/0.17.1/teavm-extension-apis-0.17.1.jar
+257c8fd341f9eb93052b9eec17c0bb9136bb3d2b1a70f3c4f60061bb203e5260  https://repo1.maven.org/maven2/org/teavm/teavm-extension-spi/0.17.1/teavm-extension-spi-0.17.1.jar
+d94e8d4478c4186d18b657cb67654851d38b9f51d372dc7e7e54e0f3a24347c9  https://repo1.maven.org/maven2/org/teavm/teavm-extension-spi-util/0.17.1/teavm-extension-spi-util-0.17.1.jar
+59deba713805038fb9ceb76f002e3ae0e9660ec9815875917f08e0a235b7b1a2  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm/0.17.1/teavm-relocated-libs-asm-0.17.1.jar
+8ce092f26dc44cffbfd6a23067b0ae43e32f9ddb29efd6e4eed93095a454b04a  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-analysis/0.17.1/teavm-relocated-libs-asm-analysis-0.17.1.jar
+b877abd3af4f9ae2650aa0cb3577fcbdd66a9a1a1181d545d5f1f20070ea5924  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-commons/0.17.1/teavm-relocated-libs-asm-commons-0.17.1.jar
+e0bd21e6734b1f060c0553c66fe20292f49d146858aec1f1ecfe21f6417885f6  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-tree/0.17.1/teavm-relocated-libs-asm-tree-0.17.1.jar
+c69ce1813eaa66643361b70b3f07c13ca924185280c237c832774a2f85eaf431  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-asm-util/0.17.1/teavm-relocated-libs-asm-util-0.17.1.jar
+7b82fedf747e0bf5d7a50acece86a8a684901e469165a3c5621c653128df4cd6  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-hppc/0.17.1/teavm-relocated-libs-hppc-0.17.1.jar
+ea776a11f0233ba9e3fd12faf81cca2101b42443d0d22084e2627898fd7ee76e  https://repo1.maven.org/maven2/org/teavm/teavm-relocated-libs-rhino/0.17.1/teavm-relocated-libs-rhino-0.17.1.jar
 035f145e2f7a47e6eee02e4ff488c1a9a28c0d61dadd69861662039b9e88ca2a  https://repo1.maven.org/maven2/joda-time/joda-time/2.15.1/joda-time-2.15.1.jar
 89b1360f407381bf61fde411019d8cbd009ebb10cff715f3669017a031027560  https://repo1.maven.org/maven2/com/jcraft/jzlib/1.1.3/jzlib-1.1.3.jar
-687cabf23e0d17a15be30fbc070809c2931714340aca224120fe31579f95519b  https://repo1.maven.org/maven2/org/teavm/teavm-core/0.16.0/teavm-core-0.16.0-sources.jar
-da6f83c1436c87a9ad683b6143aaa9c172b08c3974c9a7d5741a479d0d60092e  https://repo1.maven.org/maven2/org/teavm/teavm-classlib/0.16.0/teavm-classlib-0.16.0-sources.jar
+d7d5bb457e967bb08699db02f23ef33dd0d1cb61d3d8c285b353b0cb5b04e2a5  https://repo1.maven.org/maven2/org/teavm/teavm-core/0.17.1/teavm-core-0.17.1-sources.jar
+2f06728b463815293f6500c9cde5dee784a230c7b2ac471c0109920c5078b65f  https://repo1.maven.org/maven2/org/teavm/teavm-classlib/0.17.1/teavm-classlib-0.17.1-sources.jar
 
 # make lwjgl
 46eeca5471833c3cf5da3c1da015b41e3bb3eb16dd3da03f366886da10096751  https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3.jar
