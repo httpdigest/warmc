@@ -104,6 +104,29 @@ def get(kind, k):
         return None
 
 
+def _windows():
+    """Windows, also under MSYS2's Python, a POSIX one by os.name"""
+    import platform
+    return os.name == "nt" or "NT" in platform.system()
+
+
+def _keep(tmp, p):
+    """tmp, written whole, becomes what is kept at p.  Windows refuses the
+    rename while another process has p open -- a row reading the same
+    result, or one that has just put it there -- and what is at p then is
+    this: a key is of everything its result is made of.  Not kept at all,
+    it is made again the next time; a row does not fail for it."""
+    try:
+        os.replace(tmp, p)
+    except PermissionError:
+        if not _windows():
+            raise
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def put(kind, k, value):
     if _skip(kind):
         return
@@ -112,7 +135,7 @@ def put(kind, k, value):
     tmp = "%s.%d.%d" % (p, os.getpid(), threading.get_ident())
     with open(tmp, "w") as f:
         json.dump(value, f)
-    os.replace(tmp, p)
+    _keep(tmp, p)
 
 
 def tree(path):
@@ -155,7 +178,7 @@ def put_file(kind, k, src):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = "%s.%d.%d" % (p, os.getpid(), threading.get_ident())
     shutil.copyfile(src, tmp)
-    os.replace(tmp, p)
+    _keep(tmp, p)
 
 
 def put_bytes(kind, k, data):
@@ -166,7 +189,7 @@ def put_bytes(kind, k, data):
     tmp = "%s.%d.%d" % (p, os.getpid(), threading.get_ident())
     with open(tmp, "wb") as f:
         f.write(data)
-    os.replace(tmp, p)
+    _keep(tmp, p)
 
 
 def get_bytes(kind, k):
@@ -364,14 +387,62 @@ def selftest():
         if kept != ["ref"]:
             bad.append("with WARMC_TESTCACHE_REFS_ONLY kept %s, not ref alone" % (kept or "nothing"))
         bad += selftest_buildcache(d)
+        bad += selftest_keep(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     for b in bad:
         print("FAIL[testcache]: " + b)
     if not bad:
         print("testcache: the trim weighs blocks on disk; refs-only keeps references alone; "
-              "a package's build is kept by what is in it, runnable")
+              "a package's build is kept by what is in it, runnable; a rename Windows "
+              "refuses loses a result, not a row")
     return 1 if bad else 0
+
+
+def selftest_keep(d):
+    """_keep where the rename is refused, as Windows refuses one onto a file
+    another process has open: on Windows nothing is raised, the temporary
+    file is gone and what was kept is kept; elsewhere the error is the
+    caller's.  Unrefused, the new result is what is kept."""
+    bad = []
+    p = os.path.join(d, "kept")
+    tmp = p + ".tmp"
+    with open(p, "w") as f:
+        f.write("old")
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Permission denied")
+
+    real = os.replace, globals()["_windows"]
+    try:
+        os.replace = refuse
+        for windows in (True, False):
+            globals()["_windows"] = lambda: windows
+            with open(tmp, "w") as f:
+                f.write("new")
+            try:
+                _keep(tmp, p)
+                raised = False
+            except PermissionError:
+                raised = True
+            if windows and raised:
+                bad.append("a rename Windows refused was raised to the row")
+            if windows and os.path.exists(tmp):
+                bad.append("a rename Windows refused left its temporary file")
+            if not windows and not raised:
+                bad.append("a refused rename was let pass off Windows")
+    finally:
+        os.replace, globals()["_windows"] = real
+    with open(p) as f:
+        if f.read() != "old":
+            bad.append("a refused rename changed what was kept")
+    with open(tmp, "w") as f:
+        f.write("new")
+    _keep(tmp, p)
+    with open(p) as f:
+        if f.read() != "new" or os.path.exists(tmp):
+            bad.append("a rename did not keep the new result")
+    return bad
 
 
 def selftest_buildcache(d):
@@ -406,8 +477,10 @@ def selftest_buildcache(d):
             got = f.read()
         if got != want:
             bad.append("go build . through the shim gave %r where the package is %r" % (got, want))
-        # (Windows keeps no such bit: a file is a program there by its name)
-        if os.name != "nt" and not os.stat(out).st_mode & stat.S_IXUSR:
+        # (Windows keeps no such bit: a file is a program there by its name
+        # or its first bytes, which is all MSYS2's Python, a POSIX one by
+        # os.name, makes a mode of)
+        if not _windows() and not os.stat(out).st_mode & stat.S_IXUSR:
             bad.append("go build . through the shim gave a program that does not run")
     return bad
 
