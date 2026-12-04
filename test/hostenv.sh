@@ -128,10 +128,11 @@ wbuild() {
   local out="$1" d
   shift
   d=$(mktemp -d "${out%/*}/.build.XXXXXX") || return 1
-  # (where OUT is already the same file, a hard link of warmc's cache,
-  # mv leaves the new name in place: the directory goes whole)
+  # (where OUT is already the same file, a hard link of warmc's cache, there
+  # is nothing to move, and GNU's mv says so as an error: the directory goes
+  # whole)
   if wtimeout "$@" -o "$d/${out##*/}"; then
-    mv -f "$d/${out##*/}" "$out"
+    [ "$d/${out##*/}" -ef "$out" ] || mv -f "$d/${out##*/}" "$out"
     rm -rf "$d"
   else
     rm -rf "$d"
