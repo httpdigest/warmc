@@ -54,6 +54,8 @@ A64=1
 FTAG=$(wftag)
 
 pass=0; fail=0
+# a check that could not be judged here (pause_check): no answer to keep
+unjudged=0
 # what a check runs: the program and, in the one of several modules below,
 # which module
 BIN=()
@@ -121,16 +123,42 @@ log_run() {
 
 # While the collector waits for the program to answer mark end, it takes
 # what the program publishes, so the pause has little left to drain.  That
-# needs the collector to have a core to run on: with every core taken, the
-# program reaches its safepoint first and drains the mark itself, which is
-# correct and what this check reports as a failure.  Darwin's runtime asks
-# for user-interactive QoS and gets the core anyway; Linux gives its thread
-# nothing over the rest of a loaded machine.  So run_all.sh, which loads it
-# with every row at once, sets GC_PAUSE_CHECK=0 for the rows and runs this
-# alone at the end with GC_PAUSE_CHECK=only.
+# needs the collector on a core beside the program's.  On one core its mark
+# is over before the program runs again, nothing is left for the program to
+# publish, and the program drains the rest itself where it next allocates --
+# correct, and what this check reports as a failure.  No setting makes that
+# one core's: the program answers only where it allocates, so only the
+# scheduler puts the collector between two of its publications.  So a run
+# is judged only where it shows the core: the CPU time it had past its time
+# on the clock is time the collector ran beside the program, and under a
+# tenth of the clock is no verdict.  On two cores of the Linux image
+# (taskset -c 0,1), one of them 30 to 70 percent busy with another program:
+# 22 to 38 percent beside it, over two million taken while it waited; busy
+# throughout, -1 to 5 percent and from none to 650 thousand; on one core, -1
+# and none.  Sixty turns of the walk were 15 ms, which one gap in the
+# collector's turns decides (CI's Linux nightly of 2026-12-09, run alone);
+# six hundred are 130 ms.  Where no CPU time is read the run is judged
+# without it.
+# run_all.sh runs this alone at the end (GC_PAUSE_CHECK=only), where the
+# machine has cores to give; its rows set GC_PAUSE_CHECK=0.
 pause_check() {
-  local out took
-  out=$(log_run walk_no_alloc "60 20000")
+  local out took ms real cpu TIMEFORMAT='%R %U %S'
+  local times="$WORK/pause$FTAG.$$.time"
+  out=$( { time log_run walk_no_alloc "600 20000"; } 2>"$times")
+  # bash writes the locale's decimal point
+  ms=$(tail -n 1 "$times" | tr , . |
+       awk 'NF == 3 { printf "%d %d", $1 * 1000, ($2 + $3) * 1000 }')
+  rm -f "$times"
+  real=${ms% *} cpu=${ms#* }
+  if [ -n "$ms" ] && [ "$cpu" -gt 0 ]; then
+    echo "gc: the mark end walk took $real ms, $cpu ms of CPU"
+    if [ $(((cpu - real) * 10)) -lt "$real" ]; then
+      echo "gc: the mark end pause not judged: the collector was beside the program" \
+           "for under a tenth of the walk"
+      unjudged=1
+      return
+    fi
+  fi
   took=$(printf '%s' "$out" | sed -n 's/.*mark end, \([0-9]*\) taken waiting for it.*/\1/p')
   case "$out" in
     *"on a thread"*)
@@ -167,34 +195,9 @@ expect() {
   fi
 }
 
-# What the program's barrier shades it shows the collector 32 at a time
-# (warmc_gc_load_stub, gc_mark_ref), so the collector takes most of it while
-# it marks rather than at the mark's end -- given a core of its own, which is
-# why this runs where pause_check does.  Shown only at the end, 220 thousand
-# waited for the pause in a concurrent walk, two thirds of what was shaded;
-# shown as it goes, hundreds, and under a loaded machine a quarter at most.
-publish_check() {
-  local out shaded atend
-  out=$(log_run walk_no_alloc "60 20000")
-  shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
-  atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
-  case "$out" in
-    *"on a thread"*)
-      if [ -n "$shaded" ] && [ -n "$atend" ] && [ "$shaded" -gt 1000 ] &&
-         [ $((atend * 2)) -lt "$shaded" ]; then
-        pass=$((pass+1))
-      else
-        echo "FAIL[gc] what the program shaded waited for the mark's end: $out"
-        fail=$((fail+1))
-      fi
-      ;;
-  esac
-}
-
 if [ "${GC_PAUSE_CHECK:-1}" = only ]; then
   build_one gccollect
   pause_check
-  publish_check
   echo "gc: $pass passed, $fail failed (the mark end pause alone)"
   [ "$fail" -eq 0 ]
   exit
@@ -854,9 +857,8 @@ esac
 # turn loads every reference of it stale, and nearly all take the fast path:
 # the chain's nodes come from allocation buffers on medium pages, most past
 # their head granule, whose mark epoch the granule map leads it to.  Half is
-# the floor, which an object on a later granule sent to C would break.  (What
-# it shades it shows the collector as it goes: publish_check.)  It writes
-# what it heals back to
+# the floor, which an object on a later granule sent to C would break.  It
+# writes what it heals back to
 # the slot, so a second walk of a chain between the same two flips heals
 # nothing more: stopped-the-world, the count is a number, and without the
 # write it doubled.  And a cycle that relocates nothing leaves the mark's
@@ -870,6 +872,12 @@ esac
 # collector sleeps a millisecond into each mark (WARMC_GC_MARK_STALL) and
 # the program, allocating meanwhile, does not stop to wait for it
 # (WARMC_GC_ASSIST=0); and where taskset is, the walk runs on one core too.
+# What the program shades it shows the collector 32 at a time
+# (warmc_gc_load_stub, gc_mark_ref), so the collector takes most of it while
+# it marks, not at the mark's end -- in the stub or in C, so on every target.
+# Under the settings above, a tenth to a fifth of a percent waited for the
+# mark's end, on one core and on all of them; shown nothing before it, all
+# of it on one core and 85 to 98 percent on all of them.
 case "${WARMC_GC_STRESS:-}${WARMC_GC_VERIFY:-}${WARMC_GC_RELOC:-}\
 ${WARMC_GC_CONC:-}${WARMC_GC_ROUNDS:-}${WARMC_GC_JITTER:-}${WARMC_GC_MIN_KB:-}\
 ${WARMC_GC_GROWTH:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_LAB:-}\
@@ -884,6 +892,14 @@ ${WARMC_GC_RELEASE:-}${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC
       hfast=$(printf '%s' "$out" | sed -n 's/.*loads healed (\([0-9]*\) by the fast path).*/\1/p')
       shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
       sfast=$(printf '%s' "$out" | sed -n 's/.*objects shaded (\([0-9]*\) by the fast path).*/\1/p')
+      atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
+      if [ -n "$shaded" ] && [ -n "$atend" ] && [ "$shaded" -gt 1000 ] &&
+         [ $((atend * 2)) -lt "$shaded" ]; then
+        pass=$((pass+1))
+      else
+        echo "FAIL[gc] what the program shaded waited for the mark's end${pin:+ ($pin)}: $out"
+        fail=$((fail+1))
+      fi
       if [ "$A64" = 0 ]; then
         :
       elif [ -n "$healed" ] && [ -n "$hfast" ] && [ -n "$shaded" ] && [ -n "$sfast" ] && \
@@ -996,7 +1012,6 @@ fi
 
 if [ "${WARMC_GC_STRESS:-0}" = 0 ] && [ "${GC_PAUSE_CHECK:-1}" = 1 ]; then
   pause_check
-  publish_check
 fi
 
 oom_err="$WORK/oom.$FTAG.$$"
@@ -1052,5 +1067,6 @@ rm -f "$oom_err"
 
 echo "gc: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1
+[ "$unjudged" = 0 ] || exit 0
 echo "gc: $pass passed, $fail failed (as when nothing it depends on was as now)" |
   python3 test/testcache.py put row "$ROWKEY"
