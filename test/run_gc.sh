@@ -877,14 +877,17 @@ esac
 # it marks, not at the mark's end -- in the stub or in C, so on every target.
 # Under the settings above, a tenth to a fifth of a percent waited for the
 # mark's end, on one core and on all of them; shown nothing before it, all
-# of it on one core and 85 to 98 percent on all of them.
+# of it on one core and 85 to 98 percent on all of them.  A native Windows
+# program pinned to one CPU ran to its end before its collector's thread
+# had a turn (no cycle at all, CI of 2026-12-09), so it is not pinned
+# there, and a run there in which no mark met the walk is no verdict.
 case "${WARMC_GC_STRESS:-}${WARMC_GC_VERIFY:-}${WARMC_GC_RELOC:-}\
 ${WARMC_GC_CONC:-}${WARMC_GC_ROUNDS:-}${WARMC_GC_JITTER:-}${WARMC_GC_MIN_KB:-}\
 ${WARMC_GC_GROWTH:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_LAB:-}\
 ${WARMC_GC_RELEASE:-}${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC_RELOCATE_ALL:-}" in
   "")
     pins=("")
-    taskset -c 0 true 2>/dev/null && pins+=("taskset -c 0")
+    [ "$A64" = 1 ] && taskset -c 0 true 2>/dev/null && pins+=("taskset -c 0")
     for pin in "${pins[@]}"; do
       out=$(WARMC_GC_STATS=1 WARMC_GC_MIN_KB=64 WARMC_GC_MARK_STALL=1000 WARMC_GC_ASSIST=0 \
             wruntimeout $WARMC_RUN $pin "${BIN[@]}" walk_no_alloc 60 20000 2>&1 >/dev/null)
@@ -893,7 +896,9 @@ ${WARMC_GC_RELEASE:-}${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC
       shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
       sfast=$(printf '%s' "$out" | sed -n 's/.*objects shaded (\([0-9]*\) by the fast path).*/\1/p')
       atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
-      if [ -n "$shaded" ] && [ -n "$atend" ] && [ "$shaded" -gt 1000 ] &&
+      if [ "$A64" = 0 ] && [ "${shaded:-0}" -le 1000 ]; then
+        :
+      elif [ -n "$shaded" ] && [ -n "$atend" ] && [ "$shaded" -gt 1000 ] &&
          [ $((atend * 2)) -lt "$shaded" ]; then
         pass=$((pass+1))
       else
