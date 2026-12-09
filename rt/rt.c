@@ -5123,6 +5123,19 @@ static long cg_read_file(const char *path, char *buf, long cap) {
   buf[n] = 0;
   return n;
 }
+
+/* S, or V in decimal, after the N bytes of a line in B of CAP */
+static usz ln_cat(char *b, usz n, usz cap, const char *s) {
+  while (*s && n < cap) b[n++] = *s++;
+  return n;
+}
+static usz ln_cat_u64(char *b, usz n, usz cap, u64 v) {
+  char t[20];
+  int i = 20;
+  do t[--i] = (char)('0' + v % 10); while (v /= 10);
+  while (i < 20 && n < cap) b[n++] = t[i++];
+  return n;
+}
 #endif
 
 /* The heap a store reserves where WARMC_GC_HEAP_KB does not say: a
@@ -5146,11 +5159,16 @@ static void gc_heap_from_cgroup(void) {
     if (h < gc_opt_heap_bytes) gc_opt_heap_bytes = h;
   }
   if (rt_getenv("WARMC_LIMITS_DEBUG")) {
-    eputs("warmc-rt: heap ");
-    put_u64_e(gc_opt_heap_bytes);
-    eputs(" bytes (cgroup memory ");
-    put_u64_e(lim.mem);
-    eputs(")\n");
+    /* in one write: what a container says first reaches podman a line at a
+       time, and these pieces came back as two lines under make check's
+       load (test/run_limits.sh, 2026-12-09) */
+    char line[96];
+    usz n = ln_cat(line, 0, sizeof line, "warmc-rt: heap ");
+    n = ln_cat_u64(line, n, sizeof line, gc_opt_heap_bytes);
+    n = ln_cat(line, n, sizeof line, " bytes (cgroup memory ");
+    n = ln_cat_u64(line, n, sizeof line, lim.mem);
+    n = ln_cat(line, n, sizeof line, ")\n");
+    sys_write(2, line, n);
   }
 #endif
 }
