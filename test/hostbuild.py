@@ -233,6 +233,23 @@ if __name__ == "__main__":
 # take on the clock, in communicate_limited.
 WALL_FACTOR = 10
 
+def wall_limit(limit):
+    """The clock's limit, in communicate_limited, of a process given LIMIT
+    seconds of CPU: WALL_FACTOR times LIMIT or the suite's compile limit
+    (WARMC_TIMEOUT, test/hostenv.sh), whichever is longer.  A caller's LIMIT
+    may be what its compile should cost -- test/run_pools.py's six seconds,
+    where hashing every tail from its start took forty -- but the clock is
+    there for a process that blocks, and one that only waits its turn waits
+    as long as any of the suite's compiles may: CI raises WARMC_TIMEOUT to
+    120 s, so 1200 s of the clock, where the pools' compile of a twentieth of
+    a second was stopped after 60 s and 0.4 s of CPU in the heaviest minutes
+    of a macOS nightly (2026-12-08)."""
+    try:
+        suite = float(os.environ.get("WARMC_TIMEOUT") or 0)
+    except ValueError:
+        suite = 0.0
+    return WALL_FACTOR * max(limit, suite)
+
 def cpu_seconds(pid):
     """The CPU time a running process has had, from ps, or None where there is
     no reading it: a Windows program, which MSYS2's ps does not see, or one
@@ -262,8 +279,8 @@ def communicate_limited(p, limit):
     three macOS cores a compile of half a second of CPU (test/cases/vector.wat)
     waited past two minutes in nine rows at once.  So when LIMIT is up and
     the process has had less CPU than that, it is let go on, until it has
-    had LIMIT or the clock reaches WALL_FACTOR times it.  Where the CPU time
-    cannot be read (Windows) the clock alone decides, as before.  Raises
+    had LIMIT or the clock reaches wall_limit(LIMIT).  Where the CPU time
+    cannot be read (Windows) the clock alone decides, at LIMIT.  Raises
     subprocess.TimeoutExpired as communicate does, with the process running
     still; its `cpu` attribute is the CPU time it had, or None.
 
@@ -273,13 +290,14 @@ def communicate_limited(p, limit):
     at all.  The next communicate has the first's answer at once, and the
     clock still ends the second."""
     start = time.monotonic()
+    wall = wall_limit(limit)
     while True:
         try:
             return p.communicate(timeout=limit)
         except subprocess.TimeoutExpired as e:
             cpu = cpu_seconds(p.pid)
             e.cpu = cpu
-            late = time.monotonic() - start >= WALL_FACTOR * limit
+            late = time.monotonic() - start >= wall
             if cpu is None and not WINDOWS and not late:
                 continue
             if cpu is None or cpu >= limit or late:

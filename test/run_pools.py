@@ -144,7 +144,7 @@ def compile_limited(args, env=None):
         cpu = getattr(e, "cpu", None)
         if cpu is not None and cpu < CPU_LIMIT:
             return ("the compile was not done after %g s of the clock, %.1f s of them on a CPU"
-                    % (CPU_LIMIT * hostbuild.WALL_FACTOR, cpu)), ""
+                    % (hostbuild.wall_limit(CPU_LIMIT), cpu)), ""
         return "the compile ran past %g s of CPU" % CPU_LIMIT, ""
     return (("warmc: " + err.strip()[:300]) if p.returncode else None), err
 

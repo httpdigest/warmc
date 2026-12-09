@@ -170,7 +170,7 @@ def compile_case(idx, name, wasm, outdir):
         p.communicate()
         spent = ("after %gs of CPU" % TIMEOUT if e.cpu is not None and e.cpu >= TIMEOUT
                  else "after %gs" % TIMEOUT if e.cpu is None
-                 else "after %gs, %.1fs of them on a CPU" % (TIMEOUT * hostbuild.WALL_FACTOR, e.cpu))
+                 else "after %gs, %.1fs of them on a CPU" % (hostbuild.wall_limit(TIMEOUT), e.cpu))
         return None, "FAIL[%s]: warmc timed out %s%s" % (name, spent, where)
     if p.returncode != 0:
         return None, "FAIL[%s]: warmc: %s" % (name, err.strip()[:200])
