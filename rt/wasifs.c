@@ -164,6 +164,41 @@ void wasifs_str_copy(char *d, const char *s, usz n) {
   d[i] = 0;
 }
 
+int wasifs_advise(int fd, u64 off, u64 len, u32 advice) {
+#if defined(WARMC_DARWIN)
+  if (advice != WASIFS_ADVICE_WILL_NEED) return 0;
+  if (off > 0x7fffffffffffffffull || len > 0x7fffffffull) return 0;
+  struct { long long off; int count; } ra = { (long long)off, (int)len };
+  return fcntl(fd, 44 /* F_RDADVISE */, &ra);
+#elif defined(WARMC_WINDOWS)
+  (void)fd; (void)off; (void)len; (void)advice;
+  return 0;
+#else
+  static const u8 posix[WASIFS_ADVICE_LAST + 1] = { 0, 2, 1, 3, 4, 5 };
+  return posix_fadvise(fd, (long long)off, (long long)len, posix[advice]);
+#endif
+}
+
+int wasifs_utf8_ok(const u8 *s, usz n) {
+  for (usz i = 0; i < n;) {
+    u8 c = s[i];
+    u32 more, min, cp;
+    if (c < 0x80) { i++; continue; }
+    if ((c & 0xe0) == 0xc0) { more = 1; min = 0x80; cp = c & 0x1f; }
+    else if ((c & 0xf0) == 0xe0) { more = 2; min = 0x800; cp = c & 0x0f; }
+    else if ((c & 0xf8) == 0xf0) { more = 3; min = 0x10000; cp = c & 0x07; }
+    else return 0;
+    if (n - i <= more) return 0;
+    for (u32 k = 1; k <= more; k++) {
+      if ((s[i + k] & 0xc0) != 0x80) return 0;
+      cp = cp << 6 | (s[i + k] & 0x3f);
+    }
+    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000)) return 0;
+    i += more + 1;
+  }
+  return 1;
+}
+
 int wasifs_str_eq(const char *a, const char *b) {
   while (*a && *a == *b) { a++; b++; }
   return *a == *b;
@@ -225,17 +260,24 @@ static int reopen(int root, const char *names, const u16 *at, u32 depth, u32 *rc
   return cur;
 }
 
-u32 wasifs_walk(int root, const char *path, int *out_dir, char *leaf) {
+/* One pass over the path: a link on the way has its text put in the
+   name's place and the walk goes on from there, and with `follow` so has a
+   link the path ends in -- so each link followed is followed, and counted,
+   once, wherever in the path it stands. */
+static u32 walk_path(int root, const char *path, int *out_dir, char *leaf,
+                     int follow) {
   /* the names gone down through, for ".." to go back by */
   char names[PATHMAX * 2];
   u16 at[MAXDEPTH];
   usz nlen = 0;
   u32 depth = 0;
+  int links = 0;
   int cur = root;
   char work[PATHMAX * 2];
-  int links = 0;
   u32 rc = 0;
 
+  /* the empty name is no name for the directory: nothing is found by it */
+  if (!path[0]) return 44;
   if (path[0] == '/') return 63;
   wasifs_str_copy(work, path, PATHMAX * 2 - 1);
   leaf[0] = 0;
@@ -262,19 +304,24 @@ u32 wasifs_walk(int root, const char *path, int *out_dir, char *leaf) {
       *p = save;
       continue;
     }
+    int fd = -1, e = 0;
     if (last) {
-      wasifs_str_copy(leaf, c, PATHMAX - 1);
-      *p = save;
-      break;
+      u8 st[ST_SIZE];
+      if (!follow || fstatat(cur, c, st, H_AT_NOFOLLOW) < 0 ||
+          wasifs_filetype(st) != FT_SYMLINK) {
+        wasifs_str_copy(leaf, c, PATHMAX - 1);
+        *p = save;
+        break;
+      }
+    } else {
+      fd = open_through(cur, c);
+      e = h_errno;
     }
-
-    int fd = open_through(cur, c);
     if (fd < 0) {
-      int e = h_errno;
-      if (e != H_ELOOP && e != H_ENOTDIR) { rc = wasifs_errno(e); goto done; }
+      if (!last && e != H_ELOOP && e != H_ENOTDIR) { rc = wasifs_errno(e); goto done; }
       char link[PATHMAX];
       long n = readlinkat(cur, c, link, PATHMAX - 1);
-      if (n < 0) { rc = wasifs_errno(e); goto done; }
+      if (n < 0) { rc = wasifs_errno(last ? h_errno : e); goto done; }
       link[n] = 0;
       if (link[0] == '/') { rc = 63; goto done; }
       if (++links > MAXLINKS) { rc = 32; goto done; }
@@ -317,43 +364,133 @@ int wasifs_trim_slash(char *path) {
   return any;
 }
 
-u32 wasifs_splice_leaf(char *path, const char *link) {
-  usz cut = 0;
-  for (usz i = 0; path[i]; i++) if (path[i] == '/') cut = i + 1;
-  char next[PATHMAX];
-  if (cut >= PATHMAX) return 37;
-  for (usz i = 0; i < cut; i++) next[i] = path[i];
-  usz j = cut;
-  for (usz i = 0; link[i]; i++) {
-    if (j >= PATHMAX - 1) return 37;
-    next[j++] = link[i];
-  }
-  next[j] = 0;
-  wasifs_str_copy(path, next, PATHMAX - 1);
-  return 0;
+u32 wasifs_walk(int root, const char *path, int *out_dir, char *leaf) {
+  return walk_path(root, path, out_dir, leaf, 0);
 }
 
-u32 wasifs_walk_leaf(int root, char *path, int *out_dir, char *leaf,
+u32 wasifs_walk_leaf(int root, const char *path, int *out_dir, char *leaf,
                      int follow) {
-  int links = 0;
-  for (;;) {
-    u32 rc = wasifs_walk(root, path, out_dir, leaf);
-    if (rc) return rc;
-    if (!follow) return 0;
+  return walk_path(root, path, out_dir, leaf, follow);
+}
 
-    const char *name = leaf[0] ? leaf : ".";
-    u8 st[ST_SIZE];
-    if (fstatat(*out_dir, name, st, H_AT_NOFOLLOW) < 0) return 0;
-    if (wasifs_filetype(st) != FT_SYMLINK) return 0;
-
-    char link[PATHMAX];
-    long n = readlinkat(*out_dir, name, link, PATHMAX - 1);
-    wasifs_walk_done(root, *out_dir);
-    if (n < 0) return wasifs_errno(h_errno);
-    link[n] = 0;
-    if (link[0] == '/') return 63;
-    if (++links > MAXLINKS) return 32;
-    rc = wasifs_splice_leaf(path, link);
-    if (rc) return rc;
+u32 wasifs_two(int ra, const char *pa, int rb, const char *pb, int link,
+               int follow) {
+  char sa[PATHMAX], sb[PATHMAX], la[PATHMAX], lb[PATHMAX];
+  wasifs_str_copy(sa, pa, PATHMAX - 1);
+  wasifs_str_copy(sb, pb, PATHMAX - 1);
+  /* a rename by a name that ends in a slash moves the entry itself, which
+     must be a directory */
+  int trailed = 0;
+  if (!link) {
+    trailed |= wasifs_trim_slash(sa);
+    trailed |= wasifs_trim_slash(sb);
   }
+  int da, db;
+  u32 rc = walk_path(ra, sa, &da, la, link && follow);
+  if (rc) return rc;
+  rc = walk_path(rb, sb, &db, lb, 0);
+  if (rc) { wasifs_walk_done(ra, da); return rc; }
+  if (!la[0]) la[0] = '.', la[1] = 0;
+  if (!lb[0]) lb[0] = '.', lb[1] = 0;
+#if !defined(WARMC_DARWIN)
+  /* Linux refuses a name that ends in the directory itself before it looks
+     at what is renamed: that is the kernel's to say, below */
+  if ((la[0] == '.' && !la[1]) || (lb[0] == '.' && !lb[1])) trailed = 0;
+#endif
+  if (trailed) {
+    u8 st[ST_SIZE];
+    if (fstatat(da, la, st, H_AT_NOFOLLOW) < 0) rc = wasifs_errno(h_errno);
+    else if (wasifs_filetype(st) != FT_DIR) rc = 54;
+    if (rc) {
+      wasifs_walk_done(ra, da);
+      wasifs_walk_done(rb, db);
+      return rc;
+    }
+  }
+  /* the walk followed what was to be followed: the leaf it hands back is
+     linked to as it stands, so a link put there since is not gone through */
+  int r = link ? linkat(da, la, db, lb, 0) : renameat(da, la, db, lb);
+  int e = h_errno;
+  wasifs_walk_done(ra, da);
+  wasifs_walk_done(rb, db);
+  return r < 0 ? wasifs_errno(e) : 0;
+}
+
+u32 wasifs_open(int root, const char *path, int follow, u32 oflags, int hf,
+                int *out_fd) {
+  int dir;
+  char leaf[PATHMAX];
+  /* a directory is opened: it is not made by an open, nor made anew, nor
+     cut short */
+  if ((oflags & WASIFS_O_DIRECTORY) &&
+      (oflags & (WASIFS_O_CREAT | WASIFS_O_EXCL | WASIFS_O_TRUNC)))
+    return 28;
+  /* a file is not made by a name that says it is a directory, and the
+     errno is the host's open(2) as wasmtime passes it on: EISDIR on Linux,
+     which answers it for any O_CREAT path that ends in a slash, EINVAL on
+     macOS; Windows takes Linux's, as rt/winposix.c does throughout.  What
+     is wrong with the way to the name is said first: a name from the root,
+     one that climbs out, a directory on the way that is none. */
+  if (oflags & WASIFS_O_CREAT) {
+    char trimmed[PATHMAX];
+    wasifs_str_copy(trimmed, path, PATHMAX - 1);
+    if (trimmed[0] && wasifs_trim_slash(trimmed)) {
+      u32 rc = walk_path(root, trimmed, &dir, leaf, 0);
+      if (rc) return rc;
+      wasifs_walk_done(root, dir);
+#if defined(WARMC_DARWIN)
+      return 28;
+#else
+      return 31;
+#endif
+    }
+  }
+  /* a file that must be made is made where the name is, and not where a
+     link of that name leads: the link is what exists */
+  int anew = (oflags & (WASIFS_O_CREAT | WASIFS_O_EXCL)) ==
+             (WASIFS_O_CREAT | WASIFS_O_EXCL);
+  u32 rc = walk_path(root, path, &dir, leaf, follow && !anew);
+  if (rc) return rc;
+  if (!leaf[0]) leaf[0] = '.', leaf[1] = 0;
+#if defined(WARMC_DARWIN)
+  /* the directory itself, by a name that ends in it, is no file to make
+     anew: EISDIR, as wasmtime answers on macOS, where it walks the name
+     itself; on Linux both leave it to the kernel, which says that it
+     exists */
+  if (anew && leaf[0] == '.' && !leaf[1]) {
+    wasifs_walk_done(root, dir);
+    return 31;
+  }
+#endif
+  if (oflags & WASIFS_O_CREAT) hf |= H_CREAT;
+  if (oflags & WASIFS_O_DIRECTORY) hf |= H_DIRECTORY;
+  if (oflags & WASIFS_O_EXCL) hf |= H_EXCL;
+  if (oflags & WASIFS_O_TRUNC) hf |= H_TRUNC;
+  /* the walk followed what was to be followed; a link put at the leaf
+     since is not opened through */
+  int fd = openat(dir, leaf, hf | H_NOFOLLOW, 0666);
+  int e = h_errno;
+  /* a link that is not followed is a loop, asked for as a directory or
+     not: of the first the host says that it is no directory, which a file
+     is told too -- so that stays what it is where the leaf is no link */
+  if (fd < 0 && (oflags & WASIFS_O_DIRECTORY) && e == H_ENOTDIR) {
+    u8 st[ST_SIZE];
+    if (fstatat(dir, leaf, st, H_AT_NOFOLLOW) == 0 &&
+        wasifs_filetype(st) == FT_SYMLINK)
+      e = H_ELOOP;
+  }
+  wasifs_walk_done(root, dir);
+  if (fd < 0) return wasifs_errno(e);
+  /* what is to be made where it is not there is a file, and a directory
+     that is there is none: EISDIR, which Linux says of every such open and
+     macOS of those that are to write */
+  if (oflags & WASIFS_O_CREAT) {
+    u8 st[ST_SIZE];
+    if (fstat(fd, st) == 0 && wasifs_filetype(st) == FT_DIR) {
+      close(fd);
+      return 31;
+    }
+  }
+  *out_fd = fd;
+  return 0;
 }

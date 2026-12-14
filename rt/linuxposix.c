@@ -66,6 +66,7 @@ void free(void *p);
 #define NR_shutdown     210
 #define NR_munmap       215
 #define NR_mmap         222
+#define NR_fadvise64    223
 #define NR_renameat2    276
 
 static long sc(long n, long a, long b, long c, long d, long e, long f) {
@@ -199,6 +200,10 @@ int utimensat(int dir, const char *path, const void *ts, int flags) {
 /* futimens is utimensat on the descriptor itself, which a null path asks for */
 int futimens(int fd, const void *ts) {
   return (int)SC4(NR_utimensat, fd, 0, ts, 0);
+}
+
+int posix_fadvise(int fd, long long off, long long len, int advice) {
+  return (int)SC4(NR_fadvise64, fd, off, len, advice);
 }
 
 #define H_TCGETS 0x5401

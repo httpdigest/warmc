@@ -1,0 +1,24 @@
+open-at f5: flags 5
+open-at f11: flags 11
+open-at f18: flags 18
+open-at f29: flags 29
+link-at, following, f: ok
+    left: dang->absent ed[] f:5x2 ld->sd lf->f lin->sd/in llf->lf loop->loop lself->. lup->.. new:5x2 sd[in:11]
+link-at, following, lf: ok
+    left: dang->absent ed[] f:5x2 ld->sd lf->f lin->sd/in llf->lf loop->loop lself->. lup->.. new:5x2 sd[in:11]
+link-at, following, llf: ok
+    left: dang->absent ed[] f:5x2 ld->sd lf->f lin->sd/in llf->lf loop->loop lself->. lup->.. new:5x2 sd[in:11]
+link-at, following, lin: ok
+    left: dang->absent ed[] f:5 ld->sd lf->f lin->sd/in llf->lf loop->loop lself->. lup->.. new:11x2 sd[in:11x2]
+link-at, following, dang: error-code 20
+link-at, following, lup: error-code 31
+link-at, following, loop: error-code 15
+link-at, following, ld: error-code 31
+link-at, following, sd: error-code 31
+link-at, following, lself/lf: ok
+    left: dang->absent ed[] f:5x2 ld->sd lf->f lin->sd/in llf->lf loop->loop lself->. lup->.. new:5x2 sd[in:11]
+link-at, following, nope: error-code 20
+a name of 4094 bytes: type 6
+a name of 4095 bytes: type 6
+a name of 4096 bytes: error-code 18
+a name of 4097 bytes: error-code 18

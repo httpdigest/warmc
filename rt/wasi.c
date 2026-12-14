@@ -6,6 +6,7 @@ extern const ModuleDesc warmc_wasi_stub_module;
 #define WASI_ESUCCESS 0
 #define WASI_EBADF    8
 #define WASI_EFAULT   21
+#define WASI_EILSEQ   25
 #define WASI_EINVAL   28
 #define WASI_ENOSYS   52
 #define WASI_ENOTSUP  58
@@ -70,22 +71,48 @@ static int ok(WarmInstance *vm, u64 off, u64 len) {
   return off + len <= vm->mem_size;
 }
 
-static int put32(WarmInstance *vm, u64 addr, u32 v) {
-  if (!ok(vm, addr, 4)) return 0;
+/* What preview 1 says of a pointer (its witx): one that is outside the
+   memory, where the call has to dereference it, or that is not aligned as
+   what it points to is, traps -- errno.fault is not the answer.  So a call
+   that fails before it comes to a pointer does not look at it, a result
+   is written, and its pointer looked at, once the call has succeeded, and
+   nothing is dereferenced for a buffer of no bytes. */
+__attribute__((noreturn)) static void contract(const char *why) {
+  err("warmc-wasi: ");
+  err(why);
+  err("\n");
+  warmc_trap(TRAP_UNREACHABLE);
+  __builtin_unreachable();
+}
+
+static int fits(WarmInstance *vm, u64 addr, u64 len, u32 align) {
+  return ok(vm, addr, len) && !(addr & (align - 1));
+}
+
+static void need(WarmInstance *vm, u64 addr, u64 len, u32 align) {
+  if (!ok(vm, addr, len)) warmc_trap(TRAP_MEM_OOB);
+  if (addr & (align - 1)) contract("a pointer that is not aligned");
+}
+
+static void need_bytes(WarmInstance *vm, u64 addr, u64 len) {
+  if (len) need(vm, addr, len, 1);
+}
+
+static void put32(WarmInstance *vm, u64 addr, u32 v) {
+  need(vm, addr, 4, 4);
   __builtin_memcpy(vm->mem_base + addr, &v, 4);
-  return 1;
 }
 
-static int put64(WarmInstance *vm, u64 addr, u64 v) {
-  if (!ok(vm, addr, 8)) return 0;
+static void put64(WarmInstance *vm, u64 addr, u64 v) {
+  need(vm, addr, 8, 8);
   __builtin_memcpy(vm->mem_base + addr, &v, 8);
-  return 1;
 }
 
-static int get32(WarmInstance *vm, u64 addr, u32 *out) {
-  if (!ok(vm, addr, 4)) return 0;
-  __builtin_memcpy(out, vm->mem_base + addr, 4);
-  return 1;
+static u32 get32(WarmInstance *vm, u64 addr) {
+  u32 v;
+  need(vm, addr, 4, 4);
+  __builtin_memcpy(&v, vm->mem_base + addr, 4);
+  return v;
 }
 
 static u32 to_wasi_errno(int e);
@@ -111,9 +138,8 @@ static u64 iov_walk_fd(WarmInstance *vm, int hostfd, int writing, u64 iovs_,
   u64 total = 0;
   for (u32 i = 0; i < niov; i++) {
     u64 rec = (u64)iovs + 8ull * i;
-    u32 buf, len;
-    if (!get32(vm, rec, &buf) || !get32(vm, rec + 4, &len)) return WASI_EFAULT;
-    if (!ok(vm, buf, len)) return WASI_EFAULT;
+    u32 buf = get32(vm, rec), len = get32(vm, rec + 4);
+    need_bytes(vm, buf, len);
     if (!len) continue;
     /* the count comes back in 32 bits: no more than they can say moves */
     if (len > IOV_MAX_TOTAL - total) len = (u32)(IOV_MAX_TOTAL - total);
@@ -130,7 +156,7 @@ static u64 iov_walk_fd(WarmInstance *vm, int hostfd, int writing, u64 iovs_,
 
     if ((usz)r < len) break;
   }
-  if (!put32(vm, pn, (u32)total)) return WASI_EFAULT;
+  put32(vm, pn, (u32)total);
   return WASI_ESUCCESS;
 }
 
@@ -189,7 +215,7 @@ static void seed_init(void) {
 
 static u64 wasi_random_get(WarmInstance *vm, u64 buf_, u64 len_) {
   u32 buf = (u32)buf_, len = (u32)len_;
-  if (!ok(vm, buf, len)) return WASI_EFAULT;
+  need_bytes(vm, buf, len);
   if (WS->g_seed_fixed) {
     for (u32 i = 0; i < len;) {
       u64 w = splitmix64(&WS->g_seed_state);
@@ -209,7 +235,7 @@ static u64 wasi_clock_time_get(WarmInstance *vm, u64 id_, u64 prec_, u64 pt_) {
   u64 v;
   u64 rc = clock_query(0, (u32)id_, &v);
   if (rc) return rc;
-  if (!put64(vm, (u32)pt_, v)) return WASI_EFAULT;
+  put64(vm, (u32)pt_, v);
   return WASI_ESUCCESS;
 }
 
@@ -219,15 +245,15 @@ static u64 wasi_clock_res_get(WarmInstance *vm, u64 id_, u64 pr_) {
   if (rc) return rc;
 
   if (!v) v = 1;
-  if (!put64(vm, (u32)pr_, v)) return WASI_EFAULT;
+  put64(vm, (u32)pr_, v);
   return WASI_ESUCCESS;
 }
 
 static u64 sizes_get(WarmInstance *vm, char **v, int n, u64 pcount, u64 psize) {
   u64 bytes = 0;
   for (int i = 0; i < n; i++) bytes += cstrlen(v[i]) + 1;
-  if (!put32(vm, (u32)pcount, (u32)n)) return WASI_EFAULT;
-  if (!put32(vm, (u32)psize, (u32)bytes)) return WASI_EFAULT;
+  put32(vm, (u32)pcount, (u32)n);
+  put32(vm, (u32)psize, (u32)bytes);
   return WASI_ESUCCESS;
 }
 
@@ -236,8 +262,8 @@ static u64 vec_get(WarmInstance *vm, char **v, int n, u64 ptrs_, u64 blob_) {
   u64 at = blob;
   for (int i = 0; i < n; i++) {
     usz len = cstrlen(v[i]) + 1;
-    if (!ok(vm, at, len)) return WASI_EFAULT;
-    if (!put32(vm, (u64)ptrs + 4ull * (u32)i, (u32)at)) return WASI_EFAULT;
+    need_bytes(vm, at, len);
+    put32(vm, (u64)ptrs + 4ull * (u32)i, (u32)at);
     for (usz j = 0; j < len; j++) vm->mem_base[at + j] = (u8)v[i][j];
     at += len;
   }
@@ -367,6 +393,12 @@ static u64 clock_query(int want_res, u32 id, u64 *out) {
 #define FDFLAG_RSYNC    0x08u
 #define FDFLAG_SYNC     0x10u
 #define FDFLAG_ALL      0x1fu
+/* Every flag the other kinds have: lookupflags' one, oflags' and fstflags'
+   four.  A bit that is none of a kind's is EINVAL, as an enumeration's
+   value that is none is. */
+#define LOOKUP_ALL      1u
+#define OFLAG_ALL       15u
+#define FSTFLAG_ALL     15u
 
 struct Fd {
   int host;
@@ -491,7 +523,9 @@ static int host_fdflags(u32 fdflags) {
 
 static u32 copy_path(WarmInstance *vm, u64 p_, u64 len_, char *out) {
   u32 p = (u32)p_, len = (u32)len_;
-  if (!ok(vm, p, len)) return WASI_EFAULT;
+  need_bytes(vm, p, len);
+  /* a string is UTF-8: preview 1's are, as its witx has them */
+  if (!wasifs_utf8_ok(vm->mem_base + p, len)) return WASI_EILSEQ;
   if (len >= PATHMAX) return WASI_ENAMETOOLONG;
   for (u32 i = 0; i < len; i++) {
     char c = (char)vm->mem_base[p + i];
@@ -517,22 +551,37 @@ static u64 st_u64(const u8 *st, int off) { return wasifs_st_u64(st, off); }
 
 static u32 st_small(const u8 *st, int off) { return wasifs_st_small(st, off); }
 
-static u64 st_time(const u8 *st, int off) { return wasifs_st_time(st, off); }
+/* A time is nanoseconds since 1970 in 64 bits without a sign: one before
+   1970 is 0, as wasmtime has it, and one past what the bits hold is no
+   time the call can say -- EOVERFLOW, which is the answer then (0 here). */
+static int st_time(const u8 *st, int off, u64 *out) {
+  long long sec = (long long)wasifs_st_u64(st, off);
+  u64 ns = wasifs_st_u64(st, off + 8);
+  *out = 0;
+  if (sec < 0) return 1;
+  if ((u64)sec > (~0ull - ns) / 1000000000ull) return 0;
+  *out = (u64)sec * 1000000000ull + ns;
+  return 1;
+}
 
 static u8 st_filetype(const u8 *st) { return wasifs_filetype(st); }
 
 static u32 put_filestat(WarmInstance *vm, u64 buf_, const u8 *st) {
   u32 buf = (u32)buf_;
-  if (!ok(vm, buf, 64)) return WASI_EFAULT;
+  u64 atime, mtime, ctime;
+  if (!st_time(st, ST_OFF_ATIME, &atime) || !st_time(st, ST_OFF_MTIME, &mtime) ||
+      !st_time(st, ST_OFF_CTIME, &ctime))
+    return 61;
+  need(vm, buf, 64, 8);
   put64(vm, buf, 0);
   put64(vm, buf + 8, st_u64(st, ST_OFF_INO));
   vm->mem_base[buf + 16] = st_filetype(st);
   for (int i = 17; i < 24; i++) vm->mem_base[buf + i] = 0;
   put64(vm, buf + 24, st_small(st, ST_OFF_NLINK));
   put64(vm, buf + 32, st_u64(st, ST_OFF_FSIZE));
-  put64(vm, buf + 40, st_time(st, ST_OFF_ATIME));
-  put64(vm, buf + 48, st_time(st, ST_OFF_MTIME));
-  put64(vm, buf + 56, st_time(st, ST_OFF_CTIME));
+  put64(vm, buf + 40, atime);
+  put64(vm, buf + 48, mtime);
+  put64(vm, buf + 56, ctime);
   return WASI_ESUCCESS;
 }
 
@@ -548,7 +597,7 @@ typedef u64 wide_arg;
 typedef unsigned __int128 wide_arg;
 #endif
 
-static u32 walk_leaf(int root, char *path, int *out_dir, char *leaf,
+static u32 walk_leaf(int root, const char *path, int *out_dir, char *leaf,
                      int follow) {
   return wasifs_walk_leaf(root, path, out_dir, leaf, follow);
 }
@@ -561,24 +610,17 @@ static u32 wasi_path_open(WarmInstance *vm, u64 dirfd_, u64 dirflags_,
   if (!d) return WASI_EBADF;
   if (d->type != FT_DIR) return WASI_ENOTDIR;
   if (!(d->rights & R_PATH_OPEN)) return WASI_ENOTCAPABLE;
+  if (((u32)dirflags_ & ~LOOKUP_ALL) || ((u32)oflags_ & ~OFLAG_ALL) ||
+      ((u32)fdflags_ & ~FDFLAG_ALL))
+    return WASI_EINVAL;
   if (((u32)oflags_ & 1) && !(d->rights & R_PATH_CREATE_FILE))
     return WASI_ENOTCAPABLE;
   if (((u32)oflags_ & 8) && !(d->rights & R_PATH_FILESTAT_SET_SIZE))
     return WASI_ENOTCAPABLE;
 
-  char path[PATHMAX], leaf[PATHMAX];
+  char path[PATHMAX];
   u32 rc = copy_path(vm, path_, plen_, path);
   if (rc) return rc;
-  /* a file is not made by a name that says it is a directory.  The errno is
-     the host's open(2), as wasmtime passes it on: Linux answers EISDIR for any
-     O_CREAT path that ends in a slash, macOS EINVAL; Windows takes Linux's,
-     as rt/winposix.c does throughout */
-  if (((u32)oflags_ & 1) && plen_ && path[(u32)plen_ - 1] == '/')
-#if defined(WARMC_DARWIN)
-    return WASI_EINVAL;
-#else
-    return WASI_EISDIR;
-#endif
 
   u32 oflags = (u32)oflags_, fdflags = (u32)fdflags_;
   u64 rights = rights_ & d->rights_inh;
@@ -588,39 +630,11 @@ static u32 wasi_path_open(WarmInstance *vm, u64 dirfd_, u64 dirflags_,
   if ((rights & R_FD_READ) && (rights & R_FD_WRITE)) hf = H_RDWR;
   else if (rights & R_FD_WRITE) hf = H_WRONLY;
   else hf = H_RDONLY;
-  if (oflags & 1) hf |= H_CREAT;
-  if (oflags & 2) hf |= H_DIRECTORY;
-  if (oflags & 4) hf |= H_EXCL;
-  if (oflags & 8) hf |= H_TRUNC;
   hf |= host_fdflags(fdflags);
 
-  int follow = ((u32)dirflags_ & 1) != 0;
-  int links = 0;
   int hostfd = -1;
-  for (;;) {
-    int dir;
-    rc = walk(d->host, path, &dir, leaf);
-    if (rc) return rc;
-
-    const char *name = leaf[0] ? leaf : ".";
-    hostfd = openat(dir, name, hf | H_NOFOLLOW, 0666);
-    if (hostfd >= 0) { walk_done(d->host, dir); break; }
-    int e = h_errno;
-    /* a link opened without following it: ELOOP, or on Linux ENOTDIR when
-       a directory is asked for, which a file answers too -- so ENOTDIR from
-       what is no link stays ENOTDIR */
-    if (!follow || (e != H_ELOOP && e != H_ENOTDIR)) { walk_done(d->host, dir); return to_wasi_errno(e); }
-
-    char link[PATHMAX];
-    long n = readlinkat(dir, name, link, PATHMAX - 1);
-    walk_done(d->host, dir);
-    if (n < 0) return to_wasi_errno(e == H_ENOTDIR ? e : h_errno);
-    link[n] = 0;
-    if (link[0] == '/') return WASI_EPERM;
-    if (++links > MAXLINKS) return WASI_ELOOP;
-    rc = wasifs_splice_leaf(path, link);
-    if (rc) return rc;
-  }
+  rc = wasifs_open(d->host, path, ((u32)dirflags_ & 1) != 0, oflags, hf, &hostfd);
+  if (rc) return rc;
 
   u8 st[ST_SIZE];
   if (fstat(hostfd, st) < 0) { int e = h_errno; close(hostfd); return to_wasi_errno(e); }
@@ -632,11 +646,12 @@ static u32 wasi_path_open(WarmInstance *vm, u64 dirfd_, u64 dirflags_,
   fd_clear(&WS->g_fds[slot]);
   WS->g_fds[slot].host = hostfd;
   WS->g_fds[slot].type = ft;
-  WS->g_fds[slot].fdflags = (u16)(fdflags & FDFLAG_ALL);
+  WS->g_fds[slot].fdflags = (u16)fdflags;
 
   WS->g_fds[slot].rights = rights & (ft == FT_DIR ? RIGHTS_DIR : RIGHTS_FILE);
   WS->g_fds[slot].rights_inh = rights_inh;
-  if (!put32(vm, (u32)pfd_, (u32)slot)) { close(hostfd); WS->g_fds[slot].host = -1; return WASI_EFAULT; }
+  if (!fits(vm, (u32)pfd_, 4, 4)) { close(hostfd); fd_clear(&WS->g_fds[slot]); }
+  put32(vm, (u32)pfd_, (u32)slot);
   return WASI_ESUCCESS;
 }
 
@@ -644,10 +659,9 @@ static u64 wasi_fd_prestat_get2(WarmInstance *vm, u64 fd_, u64 buf_) {
   Fd *f = fd_get((u32)fd_);
   if (!f || !f->preopen) return WASI_EBADF;
   u32 buf = (u32)buf_;
-  if (!ok(vm, buf, 8)) return WASI_EFAULT;
-
-  if (!put32(vm, buf, 0)) return WASI_EFAULT;
-  if (!put32(vm, buf + 4, (u32)cstrlen(f->pre_name))) return WASI_EFAULT;
+  need(vm, buf, 8, 4);
+  put32(vm, buf, 0);
+  put32(vm, buf + 4, (u32)cstrlen(f->pre_name));
   return WASI_ESUCCESS;
 }
 
@@ -660,7 +674,7 @@ static u64 wasi_fd_prestat_dir_name(WarmInstance *vm, u64 fd_, u64 p_, u64 n_) {
   u32 p = (u32)p_, n = (u32)n_;
   usz len = cstrlen(f->pre_name);
   if (n < len) return 37 /* ENAMETOOLONG */;
-  if (!ok(vm, p, len)) return WASI_EFAULT;
+  need_bytes(vm, p, len);
   for (usz i = 0; i < len; i++) vm->mem_base[p + i] = (u8)f->pre_name[i];
   return WASI_ESUCCESS;
 }
@@ -681,13 +695,13 @@ static u64 wasi_fd_fdstat_get2(WarmInstance *vm, u64 fd_, u64 buf_) {
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   u32 buf = (u32)buf_;
-  if (!ok(vm, buf, 24)) return WASI_EFAULT;
+  need(vm, buf, 24, 8);
   for (int i = 0; i < 24; i++) vm->mem_base[buf + i] = 0;
   vm->mem_base[buf] = f->type;
 
   __builtin_memcpy(vm->mem_base + buf + 2, &f->fdflags, 2);
-  if (!put64(vm, (u64)buf + 8, f->rights)) return WASI_EFAULT;
-  if (!put64(vm, (u64)buf + 16, f->rights_inh)) return WASI_EFAULT;
+  put64(vm, (u64)buf + 8, f->rights);
+  put64(vm, (u64)buf + 16, f->rights_inh);
   return WASI_ESUCCESS;
 }
 
@@ -696,7 +710,8 @@ static u64 wasi_fd_fdstat_set_flags(WarmInstance *vm, u64 fd_, u64 flags_) {
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   if (!(f->rights & R_FD_FDSTAT_SET_FLAGS)) return WASI_ENOTCAPABLE;
-  u16 want = (u16)((u32)flags_ & FDFLAG_ALL);
+  if ((u32)flags_ & ~FDFLAG_ALL) return WASI_EINVAL;
+  u16 want = (u16)flags_;
 
   /* stdin, stdout and stderr are open files of the parent's, whose flags it
      shares with the program, and whatever else it runs, and which outlive
@@ -737,6 +752,16 @@ static u64 wasi_fd_filestat_get(WarmInstance *vm, u64 fd_, u64 buf_) {
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   if (!(f->rights & R_FD_FILESTAT_GET)) return WASI_ENOTCAPABLE;
+  /* a standard stream is the parent's file, which the program was given
+     to read or to write and not to learn of: its filestat is the type its
+     fdstat says, a terminal's or none, and nothing else -- as wasmtime's */
+  if (f->keep_host) {
+    u32 buf = (u32)buf_;
+    need(vm, buf, 64, 8);
+    for (int i = 0; i < 64; i++) vm->mem_base[buf + i] = 0;
+    vm->mem_base[buf + 16] = f->type;
+    return WASI_ESUCCESS;
+  }
   u8 st[ST_SIZE];
   if (fstat(f->host, st) < 0) return to_wasi_errno(h_errno);
   u32 rc = put_filestat(vm, buf_, st);
@@ -752,6 +777,7 @@ static u64 wasi_path_filestat_get(WarmInstance *vm, u64 fd_, u64 flags_,
   if (!d) return WASI_EBADF;
   if (d->type != FT_DIR) return WASI_ENOTDIR;
   if (!(d->rights & R_PATH_FILESTAT_GET)) return WASI_ENOTCAPABLE;
+  if ((u32)flags_ & ~LOOKUP_ALL) return WASI_EINVAL;
   char path[PATHMAX], leaf[PATHMAX];
   u32 rc = copy_path(vm, p_, n_, path);
   if (rc) return rc;
@@ -803,21 +829,41 @@ static u64 fs_io(WarmInstance *vm, u64 fd_, u64 iovs, u64 niov, u64 pn,
   return rc;
 }
 
+/* The three standard streams and a socket have no offset to ask after or
+   to move, whatever the host's files behind the streams are: ESPIPE, which
+   is what a program asks a stream for to learn that, and not a right the
+   descriptor lacks. */
+static int unseekable(const Fd *f) {
+  return f->keep_host || f->type == FT_SOCK_STREAM || f->type == FT_SOCK_DGRAM;
+}
+
 static u64 fs_pio(WarmInstance *vm, u64 fd_, u64 iovs_, u64 niov_, u64 off_,
                   u64 pn_, int writing) {
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   if (!(f->rights & (writing ? R_FD_WRITE : R_FD_READ))) return WASI_ENOTCAPABLE;
+  if (unseekable(f)) return WASI_ESPIPE;
   if (!(f->rights & R_FD_SEEK)) return WASI_ENOTCAPABLE;
   if (f->type == FT_DIR) return WASI_EISDIR;
   u32 iovs = (u32)iovs_, niov = (u32)niov_, pn = (u32)pn_;
   long long off = (long long)off_;
+  /* a write through a descriptor that appends is at the file's end,
+     whatever offset it names -- Linux's pwrite, which the call is modelled
+     on and wasmtime gives every host -- and leaves the descriptor's own
+     offset where it was */
+  if (writing && (f->fdflags & FDFLAG_APPEND)) {
+    long long keep = lseek(f->host, 0, 1);
+    long long end = lseek(f->host, 0, 2);
+    int e = h_errno;
+    if (keep >= 0) lseek(f->host, keep, 0);
+    if (end < 0) return to_wasi_errno(e);
+    off = end;
+  }
   u64 total = 0;
   for (u32 i = 0; i < niov; i++) {
     u64 rec = (u64)iovs + 8ull * i;
-    u32 buf, len;
-    if (!get32(vm, rec, &buf) || !get32(vm, rec + 4, &len)) return WASI_EFAULT;
-    if (!ok(vm, buf, len)) return WASI_EFAULT;
+    u32 buf = get32(vm, rec), len = get32(vm, rec + 4);
+    need_bytes(vm, buf, len);
     if (!len) continue;
     /* the count comes back in 32 bits: no more than they can say moves */
     if (len > IOV_MAX_TOTAL - total) len = (u32)(IOV_MAX_TOTAL - total);
@@ -832,7 +878,7 @@ static u64 fs_pio(WarmInstance *vm, u64 fd_, u64 iovs_, u64 niov_, u64 off_,
     off += r;
     if ((usz)r < len) break;
   }
-  if (!put32(vm, pn, (u32)total)) return WASI_EFAULT;
+  put32(vm, pn, (u32)total);
   return WASI_ESUCCESS;
 }
 
@@ -850,22 +896,24 @@ static u64 wasi_fd_seek2(WarmInstance *vm, u64 fd_, u64 off_, u64 whence_, u64 p
   static const int whence[3] = { 0 , 1 , 2  };
   u32 w = (u32)whence_;
   if (w > 2) return 28 ;
+  if (unseekable(f)) return WASI_ESPIPE;
   /* a seek that leaves the offset where it is asks only for fd_tell */
   u64 need = (off_ == 0 && w == 1) ? R_FD_SEEK | R_FD_TELL : R_FD_SEEK;
   if (!(f->rights & need)) return WASI_ENOTCAPABLE;
   long long r = lseek(f->host, (long long)off_, whence[w]);
   if (r < 0) return to_wasi_errno(h_errno);
-  if (!put64(vm, (u32)pn_, (u64)r)) return WASI_EFAULT;
+  put64(vm, (u32)pn_, (u64)r);
   return WASI_ESUCCESS;
 }
 
 static u64 wasi_fd_tell(WarmInstance *vm, u64 fd_, u64 pn_) {
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
+  if (unseekable(f)) return WASI_ESPIPE;
   if (!(f->rights & R_FD_TELL)) return WASI_ENOTCAPABLE;
   long long r = lseek(f->host, 0, 1 );
   if (r < 0) return to_wasi_errno(h_errno);
-  if (!put64(vm, (u32)pn_, (u64)r)) return WASI_EFAULT;
+  put64(vm, (u32)pn_, (u64)r);
   return WASI_ESUCCESS;
 }
 
@@ -978,11 +1026,13 @@ static u64 wasi_path_readlink(WarmInstance *vm, u64 fd_, u64 p_, u64 n_,
   long r = readlinkat(dir, leaf[0] ? leaf : ".", link, PATHMAX - 1);
   walk_done(d->host, dir);
   if (r < 0) return to_wasi_errno(h_errno);
+  /* a link's text that is not UTF-8 is no string to hand out */
+  if (!wasifs_utf8_ok((const u8 *)link, (usz)r)) return WASI_EILSEQ;
   u32 buf = (u32)buf_, buflen = (u32)buflen_;
   u32 take = (u32)r < buflen ? (u32)r : buflen;
-  if (!ok(vm, buf, take)) return WASI_EFAULT;
+  need_bytes(vm, buf, take);
   for (u32 i = 0; i < take; i++) vm->mem_base[buf + i] = (u8)link[i];
-  if (!put32(vm, (u32)pn_, take)) return WASI_EFAULT;
+  put32(vm, (u32)pn_, take);
   return WASI_ESUCCESS;
 }
 
@@ -993,36 +1043,12 @@ static u64 two_place(WarmInstance *vm, u64 sfd_, u64 sp_, u64 sn_, u64 dfd_,
   if (!s || !t) return WASI_EBADF;
   if (s->type != FT_DIR || t->type != FT_DIR) return WASI_ENOTDIR;
   if (!(s->rights & sright) || !(t->rights & dright)) return WASI_ENOTCAPABLE;
-  char sp[PATHMAX], sl[PATHMAX], dp[PATHMAX], dl[PATHMAX];
+  char sp[PATHMAX], dp[PATHMAX];
   u32 rc = copy_path(vm, sp_, sn_, sp);
   if (rc) return rc;
   rc = copy_path(vm, dp_, dn_, dp);
   if (rc) return rc;
-  /* a rename by a name that ends in a slash moves the entry itself, which
-     must be a directory */
-  int trailed = 0;
-  if (!hard) {
-    trailed |= wasifs_trim_slash(sp);
-    trailed |= wasifs_trim_slash(dp);
-  }
-  int sdir, ddir;
-  rc = walk(s->host, sp, &sdir, sl);
-  if (rc) return rc;
-  rc = walk(t->host, dp, &ddir, dl);
-  if (rc) { walk_done(s->host, sdir); return rc; }
-  if (trailed) {
-    u8 st[ST_SIZE];
-    rc = 0;
-    if (fstatat(sdir, sl[0] ? sl : ".", st, H_AT_NOFOLLOW) < 0) rc = to_wasi_errno(h_errno);
-    else if (st_filetype(st) != FT_DIR) rc = WASI_ENOTDIR;
-    if (rc) { walk_done(s->host, sdir); walk_done(t->host, ddir); return rc; }
-  }
-  int r = hard ? linkat(sdir, sl[0] ? sl : ".", ddir, dl[0] ? dl : ".",
-                        follow ? H_AT_SYMLINK_FOLLOW : 0)
-               : renameat(sdir, sl[0] ? sl : ".", ddir, dl[0] ? dl : ".");
-  walk_done(s->host, sdir);
-  walk_done(t->host, ddir);
-  return r < 0 ? to_wasi_errno(h_errno) : WASI_ESUCCESS;
+  return wasifs_two(s->host, sp, t->host, dp, hard, follow);
 }
 
 static u64 wasi_path_rename(WarmInstance *vm, u64 a, u64 b, u64 c, u64 d,
@@ -1036,8 +1062,9 @@ static u64 wasi_path_link(WarmInstance *vm, u64 sfd, u64 flags, u64 sp, u64 sn,
   /* Following a symlink at the source is refused, as wasmtime refuses it:
      two_place resolves every component but the leaf, and linkat with
      AT_SYMLINK_FOLLOW would follow a leaf link the guest made to anywhere
-     -- out of the preopen included -- and hard-link what it names. */
-  if ((u32)flags & 1) return WASI_EINVAL;
+     -- out of the preopen included -- and hard-link what it names.  A flag
+     that is none is EINVAL as it is everywhere. */
+  if ((u32)flags) return WASI_EINVAL;
   return two_place(vm, sfd, sp, sn, dfd, dp, dn, R_PATH_LINK_SOURCE,
                    R_PATH_LINK_TARGET, 1, 0);
 }
@@ -1053,7 +1080,6 @@ static u64 wasi_fd_readdir(WarmInstance *vm, u64 fd_, u64 buf_, u64 buflen_,
   if (f->type != FT_DIR) return WASI_ENOTDIR;
   if (!(f->rights & R_FD_READDIR)) return WASI_ENOTCAPABLE;
   u32 buf = (u32)buf_, buflen = (u32)buflen_;
-  if (!ok(vm, buf, buflen)) return WASI_EFAULT;
 
   if (!f->dir) {
 
@@ -1063,9 +1089,13 @@ static u64 wasi_fd_readdir(WarmInstance *vm, u64 fd_, u64 buf_, u64 buflen_,
     if (!f->dir) { int e = h_errno; close(hd); return to_wasi_errno(e); }
     rewinddir(f->dir);
     f->dir_cookie = 0;
+  } else if (!cookie_ || cookie_ < f->dir_cookie) {
+    /* from the start is the directory as it is now, which the host's
+       stream shows once it is rewound and not before: macOS's keeps what
+       it read when it is only sought back to its first entry */
+    rewinddir(f->dir);
+    f->dir_cookie = 0;
   }
-
-  if (cookie_ < f->dir_cookie) { rewinddir(f->dir); f->dir_cookie = 0; }
 
   u64 seen = f->dir_cookie, written = 0;
   while (seen < cookie_) {
@@ -1080,6 +1110,12 @@ static u64 wasi_fd_readdir(WarmInstance *vm, u64 fd_, u64 buf_, u64 buflen_,
     u8 *de = (u8 *)readdir(f->dir);
     if (!de) break;
     u32 namlen = de_namlen(de);
+    /* nor is a name: the directory is not listed past it, and the call
+       says why */
+    if (!wasifs_utf8_ok(de + DE_NAME, namlen)) {
+      seekdir(f->dir, loc);
+      return WASI_EILSEQ;
+    }
 
     u8 hdr[24];
     u64 next = seen + 1;
@@ -1092,6 +1128,8 @@ static u64 wasi_fd_readdir(WarmInstance *vm, u64 fd_, u64 buf_, u64 buflen_,
     hdr[21] = hdr[22] = hdr[23] = 0;
 
     int cut = (u64)namlen + 24 > (u64)buflen - written;
+    need_bytes(vm, (u64)buf + written,
+               cut ? (u64)buflen - written : (u64)namlen + 24);
     for (u32 i = 0; i < 24 && written < buflen; i++)
       vm->mem_base[buf + written++] = hdr[i];
     for (u32 i = 0; i < namlen && written < buflen; i++)
@@ -1102,7 +1140,7 @@ static u64 wasi_fd_readdir(WarmInstance *vm, u64 fd_, u64 buf_, u64 buflen_,
     f->dir_cookie = seen;
     if (written >= buflen) break;
   }
-  if (!put32(vm, (u32)pn_, (u32)written)) return WASI_EFAULT;
+  put32(vm, (u32)pn_, (u32)written);
   return WASI_ESUCCESS;
 }
 
@@ -1124,13 +1162,17 @@ static u64 wasi_fd_datasync(WarmInstance *vm, u64 fd_) {
 }
 
 static u64 wasi_fd_advise(WarmInstance *vm, u64 fd_, u64 off, u64 len, u64 adv) {
-  (void)vm; (void)off; (void)len;
+  (void)vm;
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   if (!(f->rights & R_FD_ADVISE)) return WASI_ENOTCAPABLE;
 
-  if ((u32)adv > 5) return WASI_EINVAL;
-
+  if ((u32)adv > WASIFS_ADVICE_LAST) return WASI_EINVAL;
+  /* the advice goes to the host where it has a call to take it, and says
+     what the host says of the range (wasifs_advise); a directory has no
+     bytes to advise about */
+  if (f->type == FT_DIR) return WASI_ESUCCESS;
+  if (wasifs_advise(f->host, off, len, (u32)adv) < 0) return to_wasi_errno(h_errno);
   return WASI_ESUCCESS;
 }
 
@@ -1183,6 +1225,7 @@ static u64 wasi_fd_filestat_set_times(WarmInstance *vm, u64 fd_, u64 at, u64 mt,
   Fd *f = fd_get((u32)fd_);
   if (!f) return WASI_EBADF;
   if (!(f->rights & R_FD_FILESTAT_SET_TIMES)) return WASI_ENOTCAPABLE;
+  if ((u32)flags_ & ~FSTFLAG_ALL) return WASI_EINVAL;
   if (((u32)flags_ & 3) == 3 || ((u32)flags_ & 12) == 12) return 28 ;
   long long ts[4];
   fill_times(ts, at, mt, (u32)flags_);
@@ -1196,6 +1239,7 @@ static u64 wasi_path_filestat_set_times(WarmInstance *vm, u64 fd_, u64 lf_,
   if (!d) return WASI_EBADF;
   if (d->type != FT_DIR) return WASI_ENOTDIR;
   if (!(d->rights & R_PATH_FILESTAT_SET_TIMES)) return WASI_ENOTCAPABLE;
+  if (((u32)lf_ & ~LOOKUP_ALL) || ((u32)flags_ & ~FSTFLAG_ALL)) return WASI_EINVAL;
   if (((u32)flags_ & 3) == 3 || ((u32)flags_ & 12) == 12) return 28 ;
   char path[PATHMAX], leaf[PATHMAX];
   u32 rc = copy_path(vm, p_, n_, path);
@@ -1257,8 +1301,8 @@ static void poll_emit(WarmInstance *vm, u32 out, u32 nout, const u8 *sub,
 static u64 wasi_poll_oneoff(WarmInstance *vm, u64 in_, u64 out_, u64 n_, u64 pn_) {
   u32 in = (u32)in_, out = (u32)out_, n = (u32)n_;
   if (!n) return 28 ;
-  if (!ok(vm, in, (u64)n * SUB_SIZE) || !ok(vm, out, (u64)n * EV_SIZE))
-    return WASI_EFAULT;
+  need(vm, in, (u64)n * SUB_SIZE, 8);
+  need(vm, out, (u64)n * EV_SIZE, 8);
 
   HPollFd small_p[POLL_SMALL];
   ClockSub small_c[POLL_SMALL];
@@ -1276,6 +1320,7 @@ static u64 wasi_poll_oneoff(WarmInstance *vm, u64 in_, u64 out_, u64 n_, u64 pn_
   }
 
   u32 npfd = 0, ncl = 0, nout = 0;
+  int counted = 0;
   u64 rc = WASI_ESUCCESS;
   u64 min_rel = 0;
   int have_rel = 0;
@@ -1376,10 +1421,11 @@ static u64 wasi_poll_oneoff(WarmInstance *vm, u64 in_, u64 out_, u64 n_, u64 pn_
     nout++;
   }
 
-  if (!put32(vm, (u32)pn_, nout)) rc = WASI_EFAULT;
+  counted = 1;
 
 done:
   if (heap) free(heap);
+  if (counted) put32(vm, (u32)pn_, nout);
   return rc;
 }
 
@@ -1424,13 +1470,14 @@ static u64 wasi_sock_accept(WarmInstance *vm, u64 fd_, u64 flags_, u64 pfd_) {
   u64 err;
   Fd *f = sock_get(fd_, R_SOCK_ACCEPT, &err);
   if (!f) return err;
+  if ((u32)flags_ & ~FDFLAG_ALL) return WASI_EINVAL;
 
   int hostfd = accept(f->host, 0, 0);
   if (hostfd < 0) return to_wasi_errno(h_errno);
 
   /* blocking as asked, either way: on macOS a connection takes its
      listener's O_NONBLOCK, which --tcplisten's has */
-  u16 fdflags = (u16)((u32)flags_ & FDFLAG_ALL);
+  u16 fdflags = (u16)flags_;
   int cur = fcntl(hostfd, 3 , 0);
   if (cur >= 0)
     fcntl(hostfd, 4 , (fdflags & FDFLAG_NONBLOCK) ? cur | H_NONBLOCK
@@ -1443,11 +1490,11 @@ static u64 wasi_sock_accept(WarmInstance *vm, u64 fd_, u64 flags_, u64 pfd_) {
   WS->g_fds[slot].type = FT_SOCK_STREAM;
   WS->g_fds[slot].fdflags = fdflags;
   WS->g_fds[slot].rights = RIGHTS_SOCKET;
-  if (!put32(vm, (u32)pfd_, (u32)slot)) {
+  if (!fits(vm, (u32)pfd_, 4, 4)) {
     close(hostfd);
     fd_clear(&WS->g_fds[slot]);
-    return WASI_EFAULT;
   }
+  put32(vm, (u32)pfd_, (u32)slot);
   return WASI_ESUCCESS;
 }
 
@@ -1457,9 +1504,8 @@ static u64 sock_io(WarmInstance *vm, Fd *f, u64 iovs_, u64 niov_, int mflags,
   u64 total = 0;
   for (u32 i = 0; i < niov; i++) {
     u64 rec = (u64)iovs + 8ull * i;
-    u32 buf, len;
-    if (!get32(vm, rec, &buf) || !get32(vm, rec + 4, &len)) return WASI_EFAULT;
-    if (!ok(vm, buf, len)) return WASI_EFAULT;
+    u32 buf = get32(vm, rec), len = get32(vm, rec + 4);
+    need_bytes(vm, buf, len);
     if (!len) continue;
     /* the count comes back in 32 bits: no more than they can say moves */
     if (len > IOV_MAX_TOTAL - total) len = (u32)(IOV_MAX_TOTAL - total);
@@ -1475,7 +1521,7 @@ static u64 sock_io(WarmInstance *vm, Fd *f, u64 iovs_, u64 niov_, int mflags,
 
     if ((usz)r < len) break;
   }
-  if (!put32(vm, (u32)pn_, (u32)total)) return WASI_EFAULT;
+  put32(vm, (u32)pn_, (u32)total);
   return WASI_ESUCCESS;
 }
 
@@ -1494,7 +1540,7 @@ static u64 wasi_sock_recv(WarmInstance *vm, u64 fd_, u64 iovs_, u64 niov_,
   u64 rc = sock_io(vm, f, iovs_, niov_, mf, pn_, 0);
   if (rc) return rc;
 
-  if (!ok(vm, (u32)pflags_, 2)) return WASI_EFAULT;
+  need(vm, (u32)pflags_, 2, 2);
   u16 ro = 0;
   __builtin_memcpy(vm->mem_base + (u32)pflags_, &ro, 2);
   return WASI_ESUCCESS;

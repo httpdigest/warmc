@@ -7,6 +7,10 @@
 # a run returns, and stdin as a wasi:io stream were all uncovered.  These
 # three cases are wasip2-only for that reason, and each is still differential --
 # wasmtime answers all of them.
+#
+# The cases in C are built by wasi-sdk's clang (`make wasi-sdk`): its C
+# library reaches the host by calls TinyGo's and Rust's never make, and its
+# bindings (<wasi/wasip2.h>) make the rest of them by name.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -31,6 +35,8 @@ if ! command -v wasmtime >/dev/null 2>&1; then
 fi
 
 WASMTIME=$(command -v wasmtime)
+WASM_TOOLS="$BUILD/tools/bin/wasm-tools"
+WASI_CC="$BUILD/tools/wasi-sdk/bin/clang"
 
 WORK="$BUILD/wasip2run"
 rm -rf "$WORK"; mkdir -p "$WORK"
@@ -67,34 +73,108 @@ snapshot() {
     done ) 2>/dev/null
 }
 
+# A case's component and warmc's program of it: by TinyGo, or by wasi-sdk's
+# clang with the flags that follow the source.
+build_case() {
+  local name="$1" src="$2"; shift 2
+  local wasm="$WORK/$name.wasm"
+  case "$src" in
+    *.c)
+      if [ ! -x "$WASI_CC" ]; then
+        echo "FAIL[wasip2/$name]: $WASI_CC not found (run \`make wasi-sdk\`)"
+        return 1
+      fi
+      if ! "$WASI_CC" --target=wasm32-wasip2 -O2 "$@" -o "$wasm" "$src" \
+           2>"$WORK/$name.cc.err"; then
+        echo "FAIL[wasip2/$name]: wasi-sdk's clang could not build it"
+        sed 's/^/    /' "$WORK/$name.cc.err"
+        return 1
+      fi ;;
+    *)
+      if ! tinygo build -o "$wasm" -target=wasip2 "$src" \
+           2>"$WORK/$name.tinygo.err"; then
+        echo "FAIL[wasip2/$name]: tinygo could not build it"
+        sed 's/^/    /' "$WORK/$name.tinygo.err"
+        return 1
+      fi ;;
+  esac
+  if ! ./$BUILD/warmc --wasi $WARMC_TARGET_FLAGS ${WARMC_FLAGS:-} \
+        -o "$WORK/$name" "$wasm" 2>"$WORK/$name.link.err"; then
+    echo "FAIL[wasip2/$name]: warmc could not build it"
+    sed 's/^/    /' "$WORK/$name.link.err"
+    return 1
+  fi
+}
+
+# Two directories that are the roots of two file systems and have one inode
+# number, where this host has such a pair: what two descriptors of one
+# object are told apart from by their devices alone.  direct.c is given
+# them as /v1 and /v2, and only looks at them.
+TWINS=()
+while read -r d; do TWINS+=("$d"); done < <(python3 - <<'PY'
+import glob
+import os
+# the mounted file systems: Linux lists them, macOS has its volumes here
+roots = ["/"] + sorted(glob.glob("/System/Volumes/*"))
+try:
+    with open("/proc/self/mounts") as f:
+        roots += [line.split()[1] for line in f if line.startswith(("proc ", "sysfs ", "tmpfs "))]
+except OSError:
+    pass
+seen = {}
+for d in roots:
+    try:
+        st = os.stat(d)
+        os.listdir(d)
+    except (OSError, ValueError):
+        continue
+    for dev, other in seen.get(st.st_ino, []):
+        if dev != st.st_dev:
+            print(other)
+            print(d)
+            raise SystemExit
+    seen.setdefault(st.st_ino, []).append((st.st_dev, d))
+PY
+)
+if [ "${#TWINS[@]}" != 2 ]; then
+  echo "wasip2: no two file systems' roots of one inode number on this host:" \
+       "is-same-object is not asked about two devices"
+fi
+
 run_case() {
-  local name="$1"
-  local src="test/wasip2/$name.go"
+  local src="$1"
+  local name; name=$(basename "${src%.*}")
   local wasm="$WORK/$name.wasm"
   local exe="$WORK/$name"
 
-  if ! tinygo build -o "$wasm" -target=wasip2 "$src" \
-       2>"$WORK/$name.tinygo.err"; then
-    echo "FAIL[wasip2/$name]: tinygo could not build it"
-    sed 's/^/    /' "$WORK/$name.tinygo.err"
-    fail=1; return
-  fi
-  if ! ./$BUILD/warmc --wasi $WARMC_TARGET_FLAGS ${WARMC_FLAGS:-} \
-        -o "$exe" "$wasm" 2>"$WORK/$name.link.err"; then
-    echo "FAIL[wasip2/$name]: warmc could not build it"
-    sed 's/^/    /' "$WORK/$name.link.err"
-    fail=1; return
-  fi
+  build_case "$name" "$src" || { fail=1; return; }
 
   local dw="$WORK/$name.dir" dr="$WORK/$name.dir.ref"
   local stdin="$WORK/stdin.txt"
   [ "$name" = iomax ] && stdin="$WORK/stdin-long.txt"
+  local more=() more_ref=()
+  if [ "$name" = direct ] && [ "${#TWINS[@]}" = 2 ]; then
+    more=(--dir="${TWINS[0]}::/v1" --dir="${TWINS[1]}::/v2")
+    more_ref=(--dir "${TWINS[0]}::/v1" --dir "${TWINS[1]}::/v2")
+  fi
   seed_dir "$dw"; seed_dir "$dr"
-  env -i "$exe" --dir="$dw::/d" "${ENVS[@]}" -- "${ARGS[@]}" \
+  if [ "$name" = sweep ]; then
+    # a file from before 1970, and names that are not UTF-8 where the host
+    # has such names: macOS has none
+    local d
+    for d in "$dw" "$dr"; do
+      printf 'old\n' > "$d/old.txt"
+      touch -t 196001010000 "$d/old.txt"
+      mkdir "$d/odd" && : > "$d/odd/plain" &&
+        { : > "$d/odd/$(printf 'b\377d')"; } 2>/dev/null
+      ln -s "$(printf 't\377')" "$d/badlink" 2>/dev/null
+    done
+  fi
+  env -i "$exe" --dir="$dw::/d" ${more[@]+"${more[@]}"} "${ENVS[@]}" -- "${ARGS[@]}" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" <"$stdin"
   local rc=$?
-  env -i "$WASMTIME" run --dir "$dr::/d" "${ENVS[@]}" "$wasm" "${ARGS[@]}" \
-    >"$WORK/$name.ref.out" 2>"$WORK/$name.ref.err" <"$stdin"
+  env -i "$WASMTIME" run --dir "$dr::/d" ${more_ref[@]+"${more_ref[@]}"} "${ENVS[@]}" \
+    "$wasm" "${ARGS[@]}" >"$WORK/$name.ref.out" 2>"$WORK/$name.ref.err" <"$stdin"
   local rc_ref=$?
   snapshot "$dw" > "$WORK/$name.tree"
   snapshot "$dr" > "$WORK/$name.ref.tree"
@@ -134,12 +214,301 @@ run_case() {
       fi
     done
   fi
+  # What direct.c is there to ask, asked: a pass in which a section did not
+  # run, or the two roots were not found by their names, is none
+  if [ "$name" = direct ]; then
+    local line
+    for line in "is-same-object a file opened twice: 1" \
+                "set-times carried: ok" "blocking-skip 3: 3" \
+                "blocking-splice 4: 4" "write-zeroes 5: ok" \
+                "a read from past any offset: failed, error-code 12, described: 1" \
+                "a write to a file opened to read: failed, error-code 3, described: 1" \
+                "get-random-bytes of 64 MiB: 67108864 bytes, the last of them random: 1" \
+                "insecure-seed, twice, is one seed: 1, and not nought: 1"; do
+      if ! grep -qxF "$line" "$WORK/$name.ref.out"; then
+        echo "FAIL[wasip2/$name]: wasmtime does not say \"$line\""
+        bad=1
+      fi
+    done
+    if [ "${#TWINS[@]}" = 2 ] &&
+       ! grep -qxF "is-same-object two file systems' roots: 0" "$WORK/$name.ref.out"; then
+      echo "FAIL[wasip2/$name]: wasmtime does not tell ${TWINS[0]} from ${TWINS[1]}"
+      bad=1
+    fi
+    # What is the host's own to say, and not wasmtime's: an error's text,
+    # which here is the error-code's name, and the resolution of the clock
+    # this host reads, which is none of the clocks wasmtime reads on macOS
+    seed_dir "$dw"
+    env -i "$exe" --dir="$dw::/d" -- describe >"$WORK/$name.described" 2>/dev/null </dev/null
+    local said
+    said=$(sed -n 's/^  described as //p' "$WORK/$name.described" | LC_ALL=C sort -u |
+           tr '\n' ' ')
+    if [ "$said" != "[bad-descriptor] [invalid] " ]; then
+      echo "FAIL[wasip2/$name]: the errors are described as $said"
+      bad=1
+    fi
+    if ! grep -qxF "  monotonic resolution borne out by the clock's steps: 1" \
+           "$WORK/$name.described"; then
+      echo "FAIL[wasip2/$name]: the monotonic clock steps by less than its resolution"
+      bad=1
+    fi
+  fi
+  # What sweep.c does that this host does and wasmtime refuses, held to
+  # what it is to say (test/wasip2/sweep.own): descriptors that synchronise,
+  # a hard link to what a link leads to, the one bound on a name's length
+  if [ "$name" = sweep ]; then
+    if [ "$(grep -c . "$WORK/$name.ref.out")" -lt 19000 ] ||
+       ! grep -qx "39 links on the way and 1 at the end: type 6" "$WORK/$name.ref.out" ||
+       ! grep -qx "41 links at the end: error-code 15" "$WORK/$name.ref.out"; then
+      echo "FAIL[wasip2/$name]: wasmtime does not print the table, or follows" \
+           "other than forty links"
+      bad=1
+    fi
+    seed_dir "$dw"
+    env -i "$exe" --dir="$dw::/d" -- own >"$WORK/$name.own" 2>&1 </dev/null
+    if ! cmp -s "$WORK/$name.own" test/wasip2/sweep.own; then
+      echo "FAIL[wasip2/$name]: what the host does of its own is not test/wasip2/sweep.own:"
+      diff test/wasip2/sweep.own "$WORK/$name.own" | head -10 | sed 's/^/    /'
+      bad=1
+    fi
+  fi
   if [ "$bad" = 0 ]; then pass=$((pass + 1)); else fail=1; fi
 }
 
-for src in test/wasip2/*.go; do
-  run_case "$(basename "$src" .go)"
+for src in test/wasip2/*.go test/wasip2/*.c; do
+  case "$src" in
+    test/wasip2/traps.c|test/wasip2/closed.c) ;;   # run below, their own way
+    *) run_case "$src" ;;
+  esac
 done
+
+# An argument, or a variable given by --env, that is not UTF-8 is no string a
+# component could be given: the run is refused, with the usage's exit status.
+# One the host's own environment holds is left out, and the rest inherited.
+if [ -x "$WORK/args" ]; then
+  bad=0
+  env -i "$WORK/args" -- "$(printf 'b\377d')" >"$WORK/args.bad.out" 2>"$WORK/args.bad.err" </dev/null
+  rc=$?
+  if [ "$rc" != 74 ] || [ -s "$WORK/args.bad.out" ] ||
+     ! grep -qx "warmc-wasip2: an argument that is not UTF-8" "$WORK/args.bad.err"; then
+    echo "FAIL[wasip2/args]: an argument that is not UTF-8 is not refused (exit $rc)"
+    bad=1
+  fi
+  env -i "$WORK/args" --env "$(printf 'B=\300\257')" -- x \
+    >"$WORK/args.bad.out" 2>"$WORK/args.bad.err" </dev/null
+  rc=$?
+  if [ "$rc" != 74 ] || [ -s "$WORK/args.bad.out" ] ||
+     ! grep -qx "warmc-wasip2: an --env that is not UTF-8" "$WORK/args.bad.err"; then
+    echo "FAIL[wasip2/args]: an --env that is not UTF-8 is not refused (exit $rc)"
+    bad=1
+  fi
+  env -i "$(printf 'BAD=\355\240\200')" GOOD=yes "$(printf 'FINE=\303\251')" \
+    "$WORK/args" --inherit-env -- x >"$WORK/args.inh.out" 2>"$WORK/args.inh.err" </dev/null
+  rc=$?
+  if [ "$rc" != 0 ] ||
+     ! grep -qx "$(printf 'env \\[FINE=\303\251 GOOD=yes\\]')" "$WORK/args.inh.out"; then
+    echo "FAIL[wasip2/args]: of an inherited environment, the variable that is not" \
+         "UTF-8 is to be left out and the others passed on (exit $rc):"
+    head -5 "$WORK/args.inh.out" "$WORK/args.inh.err" | sed 's/^/    /'
+    bad=1
+  fi
+  if [ "$bad" = 0 ]; then pass=$((pass + 1)); else fail=1; fi
+fi
+
+# A standard output whose reader is gone (test/wasip2/closed.c): every write
+# to it says the stream is closed, on both hosts, and the program goes on.
+# Zeroes are warmc's to answer alone -- wasmtime buffers bytes that end no
+# line and calls the write done.
+broken_pipe() {
+  python3 -c 'import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+sys.exit(subprocess.call(sys.argv[1:], stdout=w, env={}))' "$@"
+}
+if build_case closed test/wasip2/closed.c; then
+  broken_pipe "$WORK/closed" 2>"$WORK/closed.err" </dev/null
+  rcw=$?
+  broken_pipe "$WASMTIME" run "$WORK/closed.wasm" 2>"$WORK/closed.ref.err" </dev/null
+  rcr=$?
+  broken_pipe "$WORK/closed" -- zeroes 2>"$WORK/closed.zeroes.err" </dev/null
+  rcz=$?
+  want='blocking-write-and-flush: closed|write: closed|blocking-write-and-flush again: closed|'
+  if [ "$rcr" != 0 ] || [ "$(tr '\n' '|' < "$WORK/closed.ref.err")" != "${want}done|" ]; then
+    echo "FAIL[wasip2/closed]: wasmtime (exit $rcr) says"
+    sed 's/^/    /' "$WORK/closed.ref.err"
+    fail=1
+  elif [ "$rcw" != 0 ] || ! cmp -s "$WORK/closed.err" "$WORK/closed.ref.err"; then
+    echo "FAIL[wasip2/closed]: exit $rcw, and stderr differs from wasmtime"
+    diff "$WORK/closed.ref.err" "$WORK/closed.err" | head -10 | sed 's/^/    /'
+    fail=1
+  elif [ "$rcz" != 0 ] || [ "$(tr '\n' '|' < "$WORK/closed.zeroes.err")" != \
+       "${want}write-zeroes: closed|blocking-write-zeroes-and-flush: closed|done|" ]; then
+    echo "FAIL[wasip2/closed]: zeroes to a closed stream (exit $rcz):"
+    sed 's/^/    /' "$WORK/closed.zeroes.err"
+    fail=1
+  else
+    pass=$((pass + 1))
+  fi
+else
+  fail=1
+fi
+
+# The calls that trap, one a run (test/wasip2/traps.c): on both hosts the
+# program says what it is about to do and is not heard from again.  The
+# calls it makes by hand name the interfaces at the version the C library
+# imports them at, which is read off a case built above.
+WASI_AT=
+[ -f "$WORK/direct.wasm" ] && [ -x "$WASM_TOOLS" ] &&
+  WASI_AT=$("$WASM_TOOLS" component wit "$WORK/direct.wasm" 2>/dev/null |
+            sed -n 's/^ *import wasi:filesystem\/types\(@[0-9.]*\);.*/\1/p' | head -1)
+if [ -z "$WASI_AT" ]; then
+  echo "FAIL[wasip2/traps]: no wasi:filesystem/types among direct.c's imports" \
+       "(or no $WASM_TOOLS: run \`make wasm-tools\`)"
+  fail=1
+elif build_case traps test/wasip2/traps.c "-DWASI_AT=\"$WASI_AT\""; then
+  for what in blocking-write-and-flush blocking-write-zeroes-and-flush \
+              write write-stdout write-zeroes write-zeroes-stdout list \
+              get-random-bytes get-insecure-random-bytes advice \
+              new-timestamp new-timestamp-first new-timestamp-at \
+              new-timestamp-at-first \
+              result-outside result-outside-list result-across-the-end \
+              result-across-the-end-error result-unaligned \
+              result-unaligned-error result-unaligned-datetime \
+              string-outside string-not-utf8 string-cut-short \
+              string-surrogate string-overlong string-past-the-last \
+              string-continuation string-no-continuation \
+              name-at-a-file-stat-at name-at-a-file-open-at \
+              name-at-a-file-metadata-hash-at \
+              name-at-a-file-create-directory-at name-at-a-file-readlink-at \
+              name-at-a-file-symlink-at-text name-at-a-file-symlink-at \
+              name-at-a-file-rename-at-old name-at-a-file-rename-at-new \
+              name-at-a-file-set-times-at \
+              name-with-flags-that-are-none name-after-a-name-that-is-none \
+              name-after-a-text-from-the-root new-timestamp-after-one-too-late \
+              new-timestamp-at-a-file write-list poll-list poll-list-unaligned \
+              poll-nothing exit-status handle-none handle-dropped \
+              handle-dropped-twice handle-of-another-kind \
+              stream-with-a-pollable; do
+    dw="$WORK/traps.dir"; dr="$WORK/traps.dir.ref"
+    seed_dir "$dw"; seed_dir "$dr"
+    env -i "$WORK/traps" --dir="$dw::/d" -- "$what" \
+      >"$WORK/traps.out" 2>"$WORK/traps.err" </dev/null
+    rcw=$?
+    env -i "$WASMTIME" run --dir "$dr::/d" "$WORK/traps.wasm" "$what" \
+      >"$WORK/traps.ref.out" 2>"$WORK/traps.ref.err" </dev/null
+    rcr=$?
+    if [ "$(cat "$WORK/traps.ref.out")" != "before $what" ] || [ "$rcr" = 0 ]; then
+      echo "FAIL[wasip2/traps/$what]: wasmtime does not trap (exit $rcr):"
+      head -3 "$WORK/traps.ref.out" | sed 's/^/    /'
+      fail=1
+    elif [ "$(cat "$WORK/traps.out")" != "before $what" ] || [ "$rcw" != 73 ] ||
+         ! grep -q '^warmc-wasip2: trap: ' "$WORK/traps.err"; then
+      echo "FAIL[wasip2/traps/$what]: warmc does not trap (exit $rcw):"
+      head -3 "$WORK/traps.out" | sed 's/^/    /'
+      head -3 "$WORK/traps.err" | sed 's/^/    /'
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+  done
+  # the calls whose last arguments go on the stack, which do not trap: both
+  # hosts say the same of them, and that is that each did what it was asked
+  seed_dir "$WORK/traps.dir"; seed_dir "$WORK/traps.dir.ref"
+  env -i "$WORK/traps" --dir="$WORK/traps.dir::/d" -- stack \
+    >"$WORK/traps.out" 2>"$WORK/traps.err" </dev/null
+  rcw=$?
+  env -i "$WASMTIME" run --dir "$WORK/traps.dir.ref::/d" "$WORK/traps.wasm" stack \
+    >"$WORK/traps.ref.out" 2>"$WORK/traps.ref.err" </dev/null
+  rcr=$?
+  want='before stack|link-at: result 0|set-times: result 0|'
+  want="${want}set-times: accessed 100.000000005, modified 200.000000006|"
+  want="${want}set-times-at: result 0|"
+  want="${want}set-times-at: accessed 300.000000007, modified 400.000000008|after stack|"
+  if [ "$rcr" != 0 ] || [ "$(tr '\n' '|' < "$WORK/traps.ref.out")" != "$want" ]; then
+    echo "FAIL[wasip2/traps/stack]: wasmtime (exit $rcr) says"
+    sed 's/^/    /' "$WORK/traps.ref.out"
+    fail=1
+  elif [ "$rcw" != 0 ] || ! cmp -s "$WORK/traps.out" "$WORK/traps.ref.out" ||
+       ! cmp -s "$WORK/traps.dir/seed.txt" "$WORK/traps.dir/hard.txt"; then
+    echo "FAIL[wasip2/traps/stack]: exit $rcw, and of the arguments on the stack:"
+    diff "$WORK/traps.ref.out" "$WORK/traps.out" | head -8 | sed 's/^/    /'
+    head -3 "$WORK/traps.err" | sed 's/^/    /'
+    fail=1
+  else
+    pass=$((pass + 1))
+  fi
+  # and a run that does none of them comes back, on both: what the cases
+  # above would look like if they did not trap
+  env -i "$WORK/traps" --dir="$WORK/traps.dir::/d" -- none \
+    >"$WORK/traps.out" 2>"$WORK/traps.err" </dev/null
+  rcw=$?
+  env -i "$WASMTIME" run --dir "$WORK/traps.dir.ref::/d" "$WORK/traps.wasm" none \
+    >"$WORK/traps.ref.out" 2>"$WORK/traps.ref.err" </dev/null
+  rcr=$?
+  if [ "$rcw$rcr" != 00 ] || ! cmp -s "$WORK/traps.out" "$WORK/traps.ref.out" ||
+     ! grep -qx "no such case" "$WORK/traps.out"; then
+    echo "FAIL[wasip2/traps/none]: a run that makes no call does not come back" \
+         "(exit $rcw, wasmtime $rcr)"
+    fail=1
+  else
+    pass=$((pass + 1))
+  fi
+else
+  fail=1
+fi
+
+# A pointer past the end of a memory that has no guard region behind it:
+# test/wasip2/unguarded.wat, a component written out by hand, whose second
+# memory -- the one its calls are lowered with -- is such a one when the
+# component is compiled below -O2, which it is here whatever WARMC_FLAGS
+# says.  The host's own look at a result's, a list's and a string's pointer
+# is then all there is, and each of the three traps, out of bounds, as under
+# wasmtime; the run that hands every call a pointer inside comes back.
+if [ ! -x "$WASM_TOOLS" ]; then
+  echo "FAIL[wasip2/unguarded]: no $WASM_TOOLS (run \`make wasm-tools\`)"
+  fail=1
+elif ! "$WASM_TOOLS" parse test/wasip2/unguarded.wat -o "$WORK/unguarded.wasm" \
+       2>"$WORK/unguarded.parse.err" ||
+     ! ./$BUILD/warmc --wasi $WARMC_TARGET_FLAGS ${WARMC_FLAGS:-} -O1 \
+       -o "$WORK/unguarded" "$WORK/unguarded.wasm" 2>"$WORK/unguarded.link.err"; then
+  echo "FAIL[wasip2/unguarded]: the component could not be built"
+  sed 's/^/    /' "$WORK/unguarded.parse.err" "$WORK/unguarded.link.err" 2>/dev/null
+  fail=1
+else
+  for what in none result list string; do
+    dw="$WORK/unguarded.dir"; dr="$WORK/unguarded.dir.ref"
+    seed_dir "$dw"; seed_dir "$dr"
+    env -i "$WORK/unguarded" --dir="$dw::/d" -- "$what" \
+      >"$WORK/unguarded.out" 2>"$WORK/unguarded.err" </dev/null
+    rcw=$?
+    env -i "$WASMTIME" run --dir "$dr::/d" "$WORK/unguarded.wasm" "$what" \
+      >"$WORK/unguarded.ref.out" 2>"$WORK/unguarded.ref.err" </dev/null
+    rcr=$?
+    if [ -s "$WORK/unguarded.out" ] || [ -s "$WORK/unguarded.ref.out" ]; then
+      echo "FAIL[wasip2/unguarded/$what]: the component prints nothing, and something was"
+      fail=1
+    elif [ "$what" = none ]; then
+      if [ "$rcw$rcr" != 00 ]; then
+        echo "FAIL[wasip2/unguarded/none]: the run with every pointer inside does not" \
+             "come back (exit $rcw, wasmtime $rcr)"
+        head -3 "$WORK/unguarded.err" | sed 's/^/    /'
+        fail=1
+      else
+        pass=$((pass + 1))
+      fi
+    elif [ "$rcr" = 0 ] || ! grep -q 'out of bounds' "$WORK/unguarded.ref.err"; then
+      echo "FAIL[wasip2/unguarded/$what]: wasmtime does not trap out of bounds (exit $rcr)"
+      fail=1
+    elif [ "$rcw" != 73 ] ||
+         [ "$(cat "$WORK/unguarded.err")" != "warmc-wasip2: trap: out of bounds memory access" ]; then
+      echo "FAIL[wasip2/unguarded/$what]: warmc does not trap out of bounds (exit $rcw):"
+      head -3 "$WORK/unguarded.err" | sed 's/^/    /'
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+  done
+fi
 
 # The hand-written probe.  warmc's text format assembles core wasm and not
 # component text, so this goes through the pinned wasm-tools the same way
@@ -149,7 +518,6 @@ done
 # at 0.2.0, and the version the tree's wasi:cli has is written in its place.
 # A tinygo that keeps its WIT elsewhere is a failure and not a probe left
 # out: the probe is the only case that makes the calls it makes.
-WASM_TOOLS="$BUILD/tools/bin/wasm-tools"
 WIT_DIR="$(tinygo env TINYGOROOT 2>/dev/null)/lib/wasi-libc/wasi/p2/wit"
 WIT_VERSION=
 for dep in "$WIT_DIR"/deps/wasi-cli-*; do
@@ -358,6 +726,24 @@ if [ -n "$unasked" ]; then
   fail=1
 else
   pass=$((pass + 1))
+fi
+
+# The bindings against the interfaces' WIT, read off the source
+# (test/wasip2_layout.py): how many arguments each takes, which of them are
+# on the stack, and the size and alignment of every result returned through
+# a pointer.  The WIT is the one TinyGo's C library is built from.
+WIT_DIR="$(tinygo env TINYGOROOT 2>/dev/null)/lib/wasi-libc/wasi/p2/wit"
+if [ ! -x "$WASM_TOOLS" ] ||
+   ! "$WASM_TOOLS" component wit "$WIT_DIR" --json >"$WORK/wit.json" 2>"$WORK/wit.err"; then
+  echo "FAIL[wasip2/layout]: no WIT of the interfaces from $WIT_DIR" \
+       "(or no $WASM_TOOLS: run \`make wasm-tools\`)"
+  head -3 "$WORK/wit.err" | sed 's/^/    /'
+  fail=1
+elif python3 test/wasip2_layout.py "$WORK/wit.json" rt/wasip2.c >"$WORK/layout.out" 2>&1; then
+  pass=$((pass + 1))
+else
+  cat "$WORK/layout.out"
+  fail=1
 fi
 
 if [ "$fail" = 0 ]; then

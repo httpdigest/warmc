@@ -17,6 +17,7 @@ extern int isatty(int);
 #define EC_ACCESS        0
 #define EC_BADF          3
 #define EC_EXIST         7
+#define EC_ILSEQ         9
 #define EC_INVALID      12
 #define EC_IO           13
 #define EC_ISDIR        14
@@ -105,23 +106,48 @@ static int ok(WarmInstance *vm, u64 off, u64 len) {
   return vm && off + len >= off && off + len <= vm->mem_size;
 }
 
+/* What is written is written into the memory or the call traps: a result
+   that went nowhere would be a call that came back with nothing said. */
 static int put8(WarmInstance *vm, u64 a, u8 v) {
-  if (!ok(vm, a, 1)) return 0;
+  if (!ok(vm, a, 1)) warmc_trap(TRAP_MEM_OOB);
   vm->mem_base[a] = (char)v;
   return 1;
 }
 
 static int put32(WarmInstance *vm, u64 a, u32 v) {
-  if (!ok(vm, a, 4)) return 0;
+  if (!ok(vm, a, 4)) warmc_trap(TRAP_MEM_OOB);
   __builtin_memcpy(vm->mem_base + a, &v, 4);
   return 1;
 }
 
 static int put64(WarmInstance *vm, u64 a, u64 v) {
-  if (!ok(vm, a, 8)) return 0;
+  if (!ok(vm, a, 8)) warmc_trap(TRAP_MEM_OOB);
   __builtin_memcpy(vm->mem_base + a, &v, 8);
   return 1;
 }
+
+/* What the interfaces say traps: a call that breaks their contract. */
+__attribute__((noreturn)) static void contract(const char *why) {
+  err("warmc-wasi: ");
+  err(why);
+  err("\n");
+  warmc_trap(TRAP_UNREACHABLE);
+  __builtin_unreachable();
+}
+
+/* Where a call's result goes: the pointer the canonical ABI passes for a
+   result that is more than one value, which holds the whole of it within
+   the memory, aligned as the result's type is, or the call traps.  The
+   size and the alignment are the type's as the canonical ABI lays it out;
+   test/wasip2_layout.py holds each call here to its interface's. */
+static u64 result_at(WarmInstance *vm, u64 ret, u32 size, u32 align) {
+  if (!ok(vm, ret, size)) warmc_trap(TRAP_MEM_OOB);
+  if (ret & (align - 1)) contract("a result's pointer that is not aligned");
+  return ret;
+}
+
+/* A string is UTF-8, to the guest and from it (wasifs_utf8_ok). */
+static int utf8_ok(const u8 *s, u64 n) { return wasifs_utf8_ok(s, (usz)n); }
 
 static WarmInstance *g_alloc_vm;
 static FuncRef g_alloc_fn;
@@ -189,21 +215,29 @@ static u64 stdio_handle(int fd, u8 input) {
                              (u64)(uptr)stream_make(fd, input, 1, 0, 0, 0));
 }
 
+static u32 ec_of_host(int e);
+
+/* A result<T, stream-error> has its payload at `at`: 4 where T is nothing
+   or a list, 8 where it is a u64.  An error resource is the
+   wasi:filesystem error-code of the operation that failed -- every stream
+   of this host is a descriptor's -- which filesystem-error-code hands back
+   and error.to-debug-string names. */
 static void stream_ok(WarmInstance *vm, u64 ret) { put8(vm, ret, 0); }
 
-static void stream_closed(WarmInstance *vm, u64 ret) {
+static void stream_closed(WarmInstance *vm, u64 ret, u32 at) {
   put8(vm, ret, 1);
-  put8(vm, ret + 4, 1);
+  put8(vm, ret + at, 1);
 }
 
-static void stream_failed(WarmInstance *vm, u64 ret, int e) {
+static void stream_failed(WarmInstance *vm, u64 ret, u32 at, u32 ec) {
   put8(vm, ret, 1);
-  put8(vm, ret + 4, 0);
-  put32(vm, ret + 8, warmc_res_lower_own(RT_ERROR, (u64)(unsigned)e));
+  put8(vm, ret + at, 0);
+  put32(vm, ret + at + 4, warmc_res_lower_own(RT_ERROR, ec));
 }
 
 static u64 p2_exit(WarmInstance *vm, u64 status) {
-  warmc_rt_exit((status & 1) ? 1 : 0);
+  if ((u32)status > 1) contract("an exit status that is neither ok nor error");
+  warmc_rt_exit((int)(status & 1));
   return 0;
 }
 
@@ -248,33 +282,117 @@ static u64 p2_drop_error(WarmInstance *vm, u64 h) {
   return 0;
 }
 
-static u64 p2_write_and_flush(WarmInstance *vm, u64 self, u64 ptr, u64 len,
-                              u64 ret) {
-  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
-  ptr &= 0xffffffffu;
-  len &= 0xffffffffu;
-  if (!ok(vm, ptr, len)) { stream_failed(vm, ret, EC_INVALID); return 0; }
+static u32 error_code_of(u64 h) {
+  u32 ec = (u32)warmc_res_lift_borrow(RT_ERROR, (u32)h);
+  warmc_res_release(RT_ERROR, (u32)h);
+  return ec;
+}
 
+/* wasi:filesystem/types.filesystem-error-code: some, always -- there is no
+   error here that is not a descriptor's. */
+static u64 p2_filesystem_error_code(WarmInstance *vm, u64 h, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
+  u32 ec = error_code_of(h);
+  put8(vm, ret, 1);
+  put8(vm, ret + 1, (u8)ec);
+  return 0;
+}
+
+/* error.to-debug-string: the error-code by the name wasi:filesystem gives
+   it, which is for a person to read and for no program to take apart. */
+static const char *const EC_NAMES[37] = {
+  "access", "would-block", "already", "bad-descriptor", "busy", "deadlock",
+  "quota", "exist", "file-too-large", "illegal-byte-sequence", "in-progress",
+  "interrupted", "invalid", "io", "is-directory", "loop", "too-many-links",
+  "message-size", "name-too-long", "no-device", "no-entry", "no-lock",
+  "insufficient-memory", "insufficient-space", "not-directory", "not-empty",
+  "not-recoverable", "unsupported", "no-tty", "no-such-device", "overflow",
+  "not-permitted", "pipe", "read-only", "invalid-seek", "text-file-busy",
+  "cross-device",
+};
+
+static u64 p2_error_debug_string(WarmInstance *vm, u64 h, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
+  const char *name = EC_NAMES[error_code_of(h)];
+  put_string(vm, ret, name, cstrlen(name));
+  return 0;
+}
+
+/* Bytes to the end of a file, wherever that is when they are written: the
+   file may have grown, or been cut, since the stream was made, by another
+   stream, a descriptor or another program.  The host appends for as long
+   as the write takes -- the descriptor is a dup of the guest's, whose
+   writes at an offset an appending descriptor would send to the end as
+   well on Linux -- and where the bytes go is the kernel's to say, in one
+   step with writing them.  The count, or the error negated. */
+static long append_bytes(int fd, const char *p, usz n) {
+  int fl = fcntl(fd, 3 /* F_GETFL */, 0);
+  if (fl < 0) return -(long)h_errno;
+  if (fcntl(fd, 4 /* F_SETFL */, fl | H_APPEND) < 0) return -(long)h_errno;
+  long r = warmc_rt_write(fd, p, n);
+  fcntl(fd, 4, fl);
+  return r;
+}
+
+/* All of n bytes to an output stream, at its position where it has one.
+   0, or -1 with *ec the error-code of the write that failed: a pipe's,
+   where the other end is gone, is the stream closed and not an operation
+   that failed. */
+static int stream_put(Stream *s, const void *src, u64 n, u32 *ec) {
+  const char *p = src;
   u64 done = 0;
-  while (done < len) {
+  int bad = 0;
+  while (done < n) {
     long r;
-    if (s->seekable && !s->append)
-      r = pwrite(s->fd, vm->mem_base + ptr + done, (usz)(len - done),
-                 (long long)(s->pos + done));
-    else
-      r = warmc_rt_write(s->fd, vm->mem_base + ptr + done,
-                         (usz)(len - done));
-    if (r < 0) {
-      if (-r == 32) stream_closed(vm, ret);
-      else stream_failed(vm, ret, (int)-r);
-      return 0;
+    int e;
+    if (s->append) {
+      r = append_bytes(s->fd, p + done, (usz)(n - done));
+      e = (int)-r;
+    } else if (s->seekable) {
+      r = pwrite(s->fd, p + done, (usz)(n - done), (long long)(s->pos + done));
+      e = h_errno;
+    } else {
+      r = warmc_rt_write(s->fd, p + done, (usz)(n - done));
+      e = (int)-r;
     }
+    if (r < 0) { *ec = ec_of_host(e); bad = -1; break; }
     if (!r) break;
     done += (u64)r;
   }
   s->pos += done;
-  stream_ok(vm, ret);
+  return bad;
+}
+
+static void stream_put_failed(WarmInstance *vm, u64 ret, u32 at, u32 ec) {
+  if (ec == EC_PIPE) stream_closed(vm, ret, at);
+  else stream_failed(vm, ret, at, ec);
+}
+
+static u64 stream_write(WarmInstance *vm, Stream *s, u64 ptr, u64 len,
+                        u64 ret) {
+  /* a list that is not in the memory is no list: the canonical ABI traps */
+  if (!ok(vm, ptr, len)) warmc_trap(TRAP_MEM_OOB);
+  u32 ec = 0;
+  if (stream_put(s, vm->mem_base + ptr, len, &ec) < 0)
+    stream_put_failed(vm, ret, 4, ec);
+  else
+    stream_ok(vm, ret);
   return 0;
+}
+
+/* blocking-write-and-flush is a write of at most 4096 bytes, and a longer
+   one traps, as the interface has it and as wasmtime does. */
+#define BLOCKING_WRITE_MAX 4096
+
+static u64 p2_write_and_flush(WarmInstance *vm, u64 self, u64 ptr, u64 len,
+                              u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  ptr &= 0xffffffffu;
+  len &= 0xffffffffu;
+  if (len > BLOCKING_WRITE_MAX)
+    contract("blocking-write-and-flush of more than 4096 bytes");
+  return stream_write(vm, s, ptr, len, ret);
 }
 
 /* The non-blocking half of the same path.  A guest that writes through
@@ -283,13 +401,53 @@ static u64 p2_write_and_flush(WarmInstance *vm, u64 self, u64 ptr, u64 len,
    permit is a bound the guest must not exceed, not a promise about what one
    write will take: this host's writes go straight to a descriptor and are
    whole whatever their length, so the bound is io_max's and not one of its
-   own. */
+   own, and a write of more than it traps. */
 static u64 p2_stream_write(WarmInstance *vm, u64 self, u64 ptr, u64 len,
                            u64 ret) {
-  return p2_write_and_flush(vm, self, ptr, len, ret);
+  ret = result_at(vm, ret, 12, 4);
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  ptr &= 0xffffffffu;
+  len &= 0xffffffffu;
+  if (len > io_max(s)) contract("a write of more than check-write permits");
+  return stream_write(vm, s, ptr, len, ret);
+}
+
+/* Zeroes are written as bytes are, under the bounds of the write of the
+   same kind. */
+static const char g_zeroes[4096];
+
+static u64 stream_write_zeroes(WarmInstance *vm, Stream *s, u64 len, u64 ret) {
+  u32 ec = 0;
+  while (len) {
+    u64 n = len < sizeof g_zeroes ? len : sizeof g_zeroes;
+    if (stream_put(s, g_zeroes, n, &ec) < 0) {
+      stream_put_failed(vm, ret, 4, ec);
+      return 0;
+    }
+    len -= n;
+  }
+  stream_ok(vm, ret);
+  return 0;
+}
+
+static u64 p2_write_zeroes(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  if (len > io_max(s)) contract("more zeroes than check-write permits");
+  return stream_write_zeroes(vm, s, len, ret);
+}
+
+static u64 p2_blocking_write_zeroes(WarmInstance *vm, u64 self, u64 len,
+                                    u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  if (len > BLOCKING_WRITE_MAX)
+    contract("blocking-write-zeroes-and-flush of more than 4096 bytes");
+  return stream_write_zeroes(vm, s, len, ret);
 }
 
 static u64 p2_check_write(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
   Stream *s = stream_of(RT_OUTPUT_STREAM, self);
   put8(vm, ret, 0);
   put64(vm, ret + 8, io_max(s));
@@ -304,12 +462,15 @@ static u64 p2_get_terminal(WarmInstance *vm, u64 ret, int fd, u32 rt) {
 }
 
 static u64 p2_terminal_stdin(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return p2_get_terminal(vm, ret, 0, RT_TERM_INPUT);
 }
 static u64 p2_terminal_stdout(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return p2_get_terminal(vm, ret, 1, RT_TERM_OUTPUT);
 }
 static u64 p2_terminal_stderr(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return p2_get_terminal(vm, ret, 2, RT_TERM_OUTPUT);
 }
 
@@ -326,27 +487,45 @@ static u64 p2_drop_term_out(WarmInstance *vm, u64 h) {
 }
 
 static u64 p2_flush(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
   stream_of(RT_OUTPUT_STREAM, self);
   stream_ok(vm, ret);
   return 0;
 }
 
-static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
-  Stream *s = stream_of(RT_INPUT_STREAM, self);
+/* What one read of an input stream gives: at most len bytes and at most
+   what one call moves, in a buffer that is the caller's to free.  The
+   count -- nought, where any were asked for, is the stream's end -- or -1
+   with *ec the error-code. */
+static long stream_take(Stream *s, u64 len, char **out, u32 *ec) {
+  *out = 0;
   if (len > io_max(s)) len = io_max(s);
-
-  char *buf = len ? malloc((usz)len) : 0;
-  if (len && !buf) { stream_failed(vm, ret, EC_NOMEM); return 0; }
-  long r = 0;
-  if (len) {
-    if (s->seekable)
-      r = pread(s->fd, buf, (usz)len, (long long)s->pos);
-    else
-      r = warmc_rt_read(s->fd, buf, (usz)len);
+  if (!len) return 0;
+  char *buf = malloc((usz)len);
+  if (!buf) { *ec = EC_NOMEM; return -1; }
+  long r;
+  int e;
+  if (s->seekable) {
+    r = pread(s->fd, buf, (usz)len, (long long)s->pos);
+    e = h_errno;
+  } else {
+    r = warmc_rt_read(s->fd, buf, (usz)len);
+    e = (int)-r;
   }
-  if (r < 0) { free(buf); stream_failed(vm, ret, (int)-r); return 0; }
-  if (!r && len) { free(buf); stream_closed(vm, ret); return 0; }
+  if (r < 0) { free(buf); *ec = ec_of_host(e); return -1; }
   s->pos += (u64)r;
+  *out = buf;
+  return r;
+}
+
+static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  Stream *s = stream_of(RT_INPUT_STREAM, self);
+  char *buf;
+  u32 ec = 0;
+  long r = stream_take(s, len, &buf, &ec);
+  if (r < 0) { stream_failed(vm, ret, 4, ec); return 0; }
+  if (!r && len) { free(buf); stream_closed(vm, ret, 4); return 0; }
 
   put8(vm, ret, 0);
   u64 p = put_bytes(vm, buf, (u64)r);
@@ -356,18 +535,78 @@ static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
   return 0;
 }
 
+/* skip and blocking-skip: a read whose bytes nobody wants. */
+static u64 p2_skip(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  Stream *s = stream_of(RT_INPUT_STREAM, self);
+  char *buf;
+  u32 ec = 0;
+  long r = stream_take(s, len, &buf, &ec);
+  free(buf);
+  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }
+  if (!r && len) { stream_closed(vm, ret, 8); return 0; }
+  put8(vm, ret, 0);
+  put64(vm, ret + 8, (u64)r);
+  return 0;
+}
+
+/* splice and blocking-splice: one read of the source, of no more than was
+   asked for and no more than the destination's check-write permits, written
+   to the destination whole.  The source's end is the call's, as wasmtime has
+   it: the error is `closed` though the destination is open. */
+static u64 p2_splice(WarmInstance *vm, u64 self, u64 src, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  Stream *d = stream_of(RT_OUTPUT_STREAM, self);
+  Stream *s = stream_of(RT_INPUT_STREAM, src);
+  if (len > io_max(d)) len = io_max(d);
+  char *buf;
+  u32 ec = 0;
+  long r = stream_take(s, len, &buf, &ec);
+  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }
+  if (!r && len) { free(buf); stream_closed(vm, ret, 8); return 0; }
+  int bad = stream_put(d, buf, (u64)r, &ec);
+  free(buf);
+  if (bad) { stream_put_failed(vm, ret, 8, ec); return 0; }
+  put8(vm, ret, 0);
+  put64(vm, ret + 8, (u64)r);
+  return 0;
+}
+
 static u64 p2_random_u64(WarmInstance *vm) {
   u64 v = 0;
   warmc_rt_random(&v, sizeof v);
   return v;
 }
 
+/* As many bytes as were asked for, or none: a list shorter than its length
+   would be taken for the whole of it.  The most one call gives is
+   wasmtime's (-S max-random-size, 64 MiB), and a longer one traps there
+   too.  The insecure interface is answered by the same generator, which
+   is as good as it asks for and better. */
+#define RANDOM_MAX ((u64)64 << 20)
+
 static u64 p2_random_bytes(WarmInstance *vm, u64 len, u64 ret) {
-  if (len > (1u << 20)) len = 1u << 20;
+  ret = result_at(vm, ret, 8, 4);
+  if (len > RANDOM_MAX) contract("more random bytes than 64 MiB in one call");
   u64 p = guest_alloc(vm, 1, (u32)len);
   if (len) warmc_rt_random(vm->mem_base + p, (usz)len);
   put32(vm, ret, (u32)p);
   put32(vm, ret + 4, (u32)len);
+  return 0;
+}
+
+/* insecure-seed is one value for the life of the program, as its interface
+   says: a hash map's seed, asked for again, is the same seed. */
+static u64 p2_insecure_seed(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  static u64 seed[2];
+  static u8 made;
+  if (!made) {
+    warmc_rt_random(seed, sizeof seed);
+    made = 1;
+  }
+  put64(vm, ret, seed[0]);
+  put64(vm, ret + 8, seed[1]);
   return 0;
 }
 
@@ -486,6 +725,7 @@ static u64 p2_drop_pollable(WarmInstance *vm, u64 h) {
    round from the clock as it is then.  An empty list is a trap, as
    wasi:io/poll says, there being nothing it could wait for. */
 static u64 p2_poll(WarmInstance *vm, u64 ptr, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   ptr &= 0xffffffffu;
   len &= 0xffffffffu;
   if (!len) {
@@ -493,6 +733,7 @@ static u64 p2_poll(WarmInstance *vm, u64 ptr, u64 len, u64 ret) {
     warmc_trap(TRAP_UNREACHABLE);
   }
   if (!ok(vm, ptr, len * 4)) warmc_trap(TRAP_MEM_OOB);
+  if (ptr & 3) contract("a list's pointer that is not aligned");
 
   Pollable **ps = malloc(sizeof(Pollable *) * (usz)len);
   u32 *hit = malloc(sizeof(u32) * (usz)len);
@@ -562,7 +803,36 @@ static u64 p2_poll(WarmInstance *vm, u64 ptr, u64 len, u64 ret) {
 
 static u64 p2_monotonic_now(WarmInstance *vm) { return warmc_rt_nanos(0); }
 
+/* The resolution of the two clocks warmc_rt_nanos reads, as the system
+   states it. */
+extern int clock_getres(int, void *);
+#if defined(WARMC_DARWIN)
+#define H_CLOCK_MONOTONIC 8   /* CLOCK_UPTIME_RAW */
+#else
+#define H_CLOCK_MONOTONIC 1
+#endif
+#define H_CLOCK_REALTIME 0
+
+static u64 clock_resolution(int id) {
+  long ts[2] = { 0, 0 };
+  clock_getres(id, ts);
+  return (u64)ts[0] * 1000000000ull + (u64)ts[1];
+}
+
+static u64 p2_monotonic_resolution(WarmInstance *vm) {
+  return clock_resolution(H_CLOCK_MONOTONIC);
+}
+
+static u64 p2_wall_resolution(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  u64 ns = clock_resolution(H_CLOCK_REALTIME);
+  put64(vm, ret, ns / 1000000000ull);
+  put32(vm, ret + 8, (u32)(ns % 1000000000ull));
+  return 0;
+}
+
 static u64 p2_wall_now(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
   u64 ns = warmc_rt_nanos(1);
   put64(vm, ret, ns / 1000000000ull);
   put32(vm, ret + 8, (u32)(ns % 1000000000ull));
@@ -570,6 +840,7 @@ static u64 p2_wall_now(WarmInstance *vm, u64 ret) {
 }
 
 static u64 p2_get_arguments(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   u32 n = (u32)g_argc;
   u64 arr = guest_alloc(vm, 4, n * 8);
   for (u32 i = 0; i < n; i++)
@@ -580,19 +851,26 @@ static u64 p2_get_arguments(WarmInstance *vm, u64 ret) {
 }
 
 static u64 p2_get_environment(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   char **src = g_env_inherit ? warmc_rt_environ() : g_env;
-  u32 n = 0;
-  if (g_env_inherit) { while (src && src[n]) n++; }
-  else n = g_nenv;
+  u32 all = 0, n = 0;
+  if (g_env_inherit) { while (src && src[all]) all++; }
+  else all = g_nenv;
+  /* the host's own variables are inherited where they are strings: one
+     that is not UTF-8 is none the guest could be given */
+  for (u32 i = 0; i < all; i++)
+    n += (u32)utf8_ok((const u8 *)src[i], cstrlen(src[i]));
 
   u64 arr = guest_alloc(vm, 4, n * 16);
-  for (u32 i = 0; i < n; i++) {
+  for (u32 i = 0, at = 0; i < all; i++) {
     const char *e = src[i];
+    if (!utf8_ok((const u8 *)e, cstrlen(e))) continue;
     usz k = 0;
     while (e[k] && e[k] != '=') k++;
-    put_string(vm, arr + (u64)i * 16, e, k);
+    put_string(vm, arr + (u64)at * 16, e, k);
     const char *v = e[k] ? e + k + 1 : e + k;
-    put_string(vm, arr + (u64)i * 16 + 8, v, cstrlen(v));
+    put_string(vm, arr + (u64)at * 16 + 8, v, cstrlen(v));
+    at++;
   }
   put32(vm, ret, (u32)arr);
   put32(vm, ret + 4, n);
@@ -600,9 +878,16 @@ static u64 p2_get_environment(WarmInstance *vm, u64 ret) {
 }
 
 static u64 p2_initial_cwd(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
   put8(vm, ret, 0);
   return 0;
 }
+
+/* open-flags */
+#define OF_CREATE    1
+#define OF_DIRECTORY 2
+#define OF_EXCL      4
+#define OF_TRUNC     8
 
 /* descriptor-flags, the ones this host answers with */
 #define DF_READ   1
@@ -614,8 +899,19 @@ typedef struct {
   int fd;
   u8 preopen;
   u8 flags;   /* what get-flags answers: see p2_get_flags */
+  u8 dir;     /* a directory's: the only kind a name is looked up under */
   const char *guest;
 } Desc;
+
+/* warmc passes the arguments past the eighth in 16-byte slots, so a
+   parameter there is declared as something that fills one (as path_open's
+   are in rt/wasi.c): a u64 would be read from the half of a slot the caller
+   did not write.  An i32 there is the slot's low four bytes and no more --
+   the caller writes those alone, and the rest are what an earlier call
+   left. */
+typedef unsigned __int128 wide_arg;
+
+static u64 arg32(wide_arg a) { return (u64)a & 0xffffffffu; }
 
 typedef struct {
   void *dir;
@@ -691,10 +987,37 @@ static void res_err(WarmInstance *vm, u64 ret, u32 payload_off, u32 ec) {
   put8(vm, ret + payload_off, (u8)ec);
 }
 
+/* The descriptor a name is looked up under, which is a directory's: under
+   a file's there is nothing, whatever the name and whatever else the call
+   was given, and that is said before any of it is looked at.  NULL, with
+   not-directory written, for one that is not. */
+static Desc *dir_of(WarmInstance *vm, u64 h, u64 ret, u32 payload_off) {
+  Desc *d = desc_of(h);
+  if (d->dir) return d;
+  res_err(vm, ret, payload_off, EC_NOTDIR);
+  return 0;
+}
+
+static int is_dir(int fd) {
+  u8 st[ST_SIZE];
+  return fstat(fd, st) == 0 && wasifs_filetype(st) == FT_DIR;
+}
+
+/* A string that is not in the memory, or is not UTF-8, is no string: the
+   canonical ABI traps, and before the call is made -- so a call that takes
+   a string lifts it before it answers anything, of its descriptor too. */
+static void lift_string(WarmInstance *vm, u64 p, u64 n) {
+  p &= 0xffffffffu;
+  n &= 0xffffffffu;
+  if (!ok(vm, p, n)) warmc_trap(TRAP_MEM_OOB);
+  if (!utf8_ok((const u8 *)vm->mem_base + p, n))
+    contract("a string that is not UTF-8");
+}
+
 static u32 read_path(WarmInstance *vm, u64 p, u64 n, char *out) {
   p &= 0xffffffffu;
   n &= 0xffffffffu;
-  if (!ok(vm, p, n)) return EC_INVALID;
+  lift_string(vm, p, n);
   if (n >= PATHMAX) return EC_NAMETOOLONG;
   for (u64 i = 0; i < n; i++) {
     char c = vm->mem_base[p + i];
@@ -720,6 +1043,7 @@ static u32 at_leaf(Desc *d, WarmInstance *vm, u64 p, u64 n, int follow,
 }
 
 static u64 p2_get_directories(WarmInstance *vm, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   u64 arr = guest_alloc(vm, 4, g_npre * 12);
   for (u32 i = 0; i < g_npre; i++) {
     Desc *d = (Desc *)(uptr)warmc_res_rep(RT_DESCRIPTOR, g_pre[i]);
@@ -739,14 +1063,20 @@ static void put_stat(WarmInstance *vm, u64 at, const u8 *st) {
   static const int off[3] = { ST_OFF_ATIME, ST_OFF_MTIME, ST_OFF_CTIME };
   for (int i = 0; i < 3; i++) {
     u64 slot = at + 24 + (u64)i * 24;
-    u64 ns = wasifs_st_time(st, off[i]);
+    /* the host's seconds and nanoseconds as they are, which a datetime
+       holds up to the last of them; a time before 1970 is one a datetime
+       cannot say, and the time is none */
+    long long sec = (long long)wasifs_st_u64(st, off[i]);
+    u64 nsec = wasifs_st_u64(st, off[i] + 8);
+    if (sec < 0) { put8(vm, slot, 0); continue; }
     put8(vm, slot, 1);
-    put64(vm, slot + 8, ns / 1000000000ull);
-    put32(vm, slot + 16, (u32)(ns % 1000000000ull));
+    put64(vm, slot + 8, (u64)sec);
+    put32(vm, slot + 16, (u32)nsec);
   }
 }
 
 static u64 p2_stat(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 104, 8);
   Desc *d = desc_of(self);
   u8 st[ST_SIZE];
   if (fstat(d->fd, st) < 0) { res_err(vm, ret, 8, ec_of_host(h_errno)); return 0; }
@@ -757,7 +1087,10 @@ static u64 p2_stat(WarmInstance *vm, u64 self, u64 ret) {
 
 static u64 p2_stat_at(WarmInstance *vm, u64 self, u64 flags, u64 p, u64 n,
                       u64 ret) {
-  Desc *d = desc_of(self);
+  ret = result_at(vm, ret, 104, 8);
+  lift_string(vm, p, n);
+  Desc *d = dir_of(vm, self, ret, 8);
+  if (!d) return 0;
   int dir = -1;
   char leaf[PATHMAX];
   u32 ec = at_leaf(d, vm, p, n, (int)(flags & 1), &dir, leaf, 0);
@@ -777,52 +1110,35 @@ static u64 p2_stat_at(WarmInstance *vm, u64 self, u64 flags, u64 p, u64 n,
 
 static u64 p2_open_at(WarmInstance *vm, u64 self, u64 pflags, u64 p, u64 n,
                       u64 oflags, u64 dflags, u64 ret) {
-  Desc *d = desc_of(self);
-  int dir = -1;
-  char leaf[PATHMAX];
-  /* a file is not made by a name that says it is a directory, and the
-     error-code is the host's open(2) as wasmtime passes it on: is-directory
-     on Linux, which answers EISDIR for any O_CREAT path that ends in a slash,
-     invalid on macOS, which answers EINVAL */
-  if ((oflags & 1) && (n & 0xffffffffu) && ok(vm, p, n & 0xffffffffu) &&
-      vm->mem_base[p + (n & 0xffffffffu) - 1] == '/') {
-#if defined(WARMC_DARWIN)
-    res_err(vm, ret, 4, EC_INVALID);
-#else
-    res_err(vm, ret, 4, EC_ISDIR);
-#endif
-    return 0;
-  }
-  u32 ec = at_leaf(d, vm, p, n, (int)(pflags & 1), &dir, leaf, 0);
+  ret = result_at(vm, ret, 8, 4);
+  lift_string(vm, p, n);
+  Desc *d = dir_of(vm, self, ret, 4);
+  if (!d) return 0;
+  char path[PATHMAX];
+  u32 ec = read_path(vm, p, n, path);
   if (ec) { res_err(vm, ret, 4, ec); return 0; }
 
-  /* what is not opened to be written is opened to be read, asked or not */
+  /* what is not opened to be written is opened to be read, asked or not;
+     and what is made, or cut short, is opened to be written, asked or not */
   u8 df = (u8)(dflags & DF_SYNCS);
-  if (dflags & DF_WRITE) df |= (u8)(dflags & DF_READ) | DF_WRITE;
-  else df |= DF_READ;
+  if ((dflags & DF_WRITE) || (oflags & (OF_CREATE | OF_TRUNC))) df |= DF_WRITE;
+  if ((dflags & DF_READ) || !(dflags & DF_WRITE)) df |= DF_READ;
   int hf = 0;
   if ((df & 3) == 3) hf |= H_RDWR;
   else if (df & DF_WRITE) hf |= H_WRONLY;
   else hf |= H_RDONLY;
   if (df & DF_SYNCS) hf |= H_SYNC;
-  if (oflags & 1) hf |= H_CREAT;
-  if (oflags & 2) hf |= H_DIRECTORY;
-  if (oflags & 4) hf |= H_EXCL;
-  if (oflags & 8) hf |= H_TRUNC;
-  /* at_leaf followed what was to be followed; a link put at the leaf
-     since is not opened through */
-  hf |= H_NOFOLLOW;
 
-  int fd = openat(dir, leaf, hf, 0666);
-  int e = h_errno;
-  wasifs_walk_done(d->fd, dir);
-  if (fd < 0) { res_err(vm, ret, 4, ec_of_host(e)); return 0; }
+  int fd = -1;
+  u32 rc = wasifs_open(d->fd, path, (pflags & 1) != 0, (u32)oflags & 15, hf, &fd);
+  if (rc) { res_err(vm, ret, 4, ec_of_p1(rc)); return 0; }
 
   Desc *nd = malloc(sizeof *nd);
   if (!nd) { close(fd); res_err(vm, ret, 4, EC_NOMEM); return 0; }
   nd->fd = fd;
   nd->preopen = 0;
   nd->flags = df;
+  nd->dir = (u8)is_dir(fd);
   nd->guest = 0;
   put8(vm, ret, 0);
   put32(vm, ret + 4, warmc_res_lower_own(RT_DESCRIPTOR, (u64)(uptr)nd));
@@ -830,11 +1146,15 @@ static u64 p2_open_at(WarmInstance *vm, u64 self, u64 pflags, u64 p, u64 n,
 }
 
 static u64 p2_read(WarmInstance *vm, u64 self, u64 len, u64 off, u64 ret) {
+  ret = result_at(vm, ret, 16, 4);
   Desc *d = desc_of(self);
   if (len > IO_FILE_MAX) len = IO_FILE_MAX;
-  char *buf = len ? malloc((usz)len) : 0;
-  if (len && !buf) { res_err(vm, ret, 4, EC_NOMEM); return 0; }
-  long r = len ? pread(d->fd, buf, (usz)len, (long long)off) : 0;
+  /* a read of nothing is a read: the host says what it says of the
+     descriptor and the offset -- of a directory, that it is one, whatever
+     the length -- and that nothing came is the file's end */
+  char *buf = malloc(len ? (usz)len : 1);
+  if (!buf) { res_err(vm, ret, 4, EC_NOMEM); return 0; }
+  long r = pread(d->fd, buf, (usz)len, (long long)off);
   if (r < 0) {
     u32 ec = ec_of_host(h_errno);
     free(buf);
@@ -847,30 +1167,26 @@ static u64 p2_read(WarmInstance *vm, u64 self, u64 len, u64 off, u64 ret) {
   free(buf);
   put32(vm, ret + 4, (u32)q);
   put32(vm, ret + 8, (u32)r);
-  put8(vm, ret + 12, (u8)(r == 0 && len != 0));
+  put8(vm, ret + 12, (u8)(r == 0));
   return 0;
 }
 
 static u64 p2_write(WarmInstance *vm, u64 self, u64 p, u64 n, u64 off,
                     u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
   Desc *d = desc_of(self);
   p &= 0xffffffffu;
   n &= 0xffffffffu;
-  if (!ok(vm, p, n)) { res_err(vm, ret, 8, EC_INVALID); return 0; }
-  u64 done = 0;
-  while (done < n) {
-    long r = pwrite(d->fd, vm->mem_base + p + done, (usz)(n - done),
-                    (long long)(off + done));
-    if (r < 0) {
-      u32 ec = ec_of_host(h_errno);
-      res_err(vm, ret, 8, ec == EC_ISDIR ? EC_BADF : ec);
-      return 0;
-    }
-    if (!r) break;
-    done += (u64)r;
-  }
+  /* a list that is not in the memory is no list: the canonical ABI traps */
+  if (!ok(vm, p, n)) warmc_trap(TRAP_MEM_OOB);
+  /* one call of the host's, as wasmtime's is, and what it took is the
+     answer.  A write of nothing is made too: the host says what it says of
+     the descriptor and the offset, as of one of something -- of a
+     directory's that it is not open to write, which none ever is */
+  long r = pwrite(d->fd, vm->mem_base + p, (usz)n, (long long)off);
+  if (r < 0) { res_err(vm, ret, 8, ec_of_host(h_errno)); return 0; }
   put8(vm, ret, 0);
-  put64(vm, ret + 8, done);
+  put64(vm, ret + 8, (u64)r);
   return 0;
 }
 
@@ -884,11 +1200,12 @@ static u64 via_stream(WarmInstance *vm, u64 self, u64 offset, u64 ret,
   Desc *d = desc_of(self);
   /* A directory has no stream, and wasmtime says so here rather than at the
      first read: the difference is visible to a guest, which gets a stream it
-     can only fail on instead of an error it can branch on.  The code is
-     is-directory, what the kernel says for a read of one and what wasmtime
-     answers since 49 (before that it said bad-descriptor); rustc's std turns
-     it into ErrorKind::IsADirectory.  descriptor.read keeps bad-descriptor,
-     which is still wasmtime's answer there. */
+     can only fail on instead of an error it can branch on.  For a stream to
+     read the code is is-directory, what the kernel says for a read of one
+     and what wasmtime answers since 49 (before that it said bad-descriptor);
+     rustc's std turns it into ErrorKind::IsADirectory.  For a stream to
+     write it is bad-descriptor, as it is for descriptor.read and
+     descriptor.write, which is wasmtime's answer there. */
   {
     u8 st[ST_SIZE];
     if (fstat(d->fd, st) < 0) {
@@ -896,28 +1213,15 @@ static u64 via_stream(WarmInstance *vm, u64 self, u64 offset, u64 ret,
       return 0;
     }
     if (wasifs_filetype(st) == FT_DIR) {
-      res_err(vm, ret, 4, EC_ISDIR);
+      res_err(vm, ret, 4, input ? EC_ISDIR : EC_BADF);
       return 0;
     }
   }
   int fd = dup(d->fd);
   if (fd < 0) { res_err(vm, ret, 4, ec_of_host(h_errno)); return 0; }
-  /* An appending stream starts at the end rather than at nought.  A dup
-     shares its file offset with the descriptor it came from, so writing
-     through one without saying where would land wherever the other had left
-     it -- which for a freshly opened file is the beginning, on top of what is
-     already there. */
-  if (append) {
-    u8 st[ST_SIZE];
-    if (fstat(fd, st) < 0) {
-      int e = h_errno;
-      close(fd);
-      res_err(vm, ret, 4, ec_of_host(e));
-      return 0;
-    }
-    offset = wasifs_st_u64(st, ST_OFF_FSIZE);
-  }
-  Stream *s = stream_make(fd, input, 0, 1, 0, offset);
+  /* An appending stream has no place of its own: each write of it goes to
+     the file's end as it is then (stream_put). */
+  Stream *s = stream_make(fd, input, 0, 1, append, offset);
   put8(vm, ret, 0);
   put32(vm, ret + 4,
         warmc_res_lower_own(input ? RT_INPUT_STREAM : RT_OUTPUT_STREAM,
@@ -926,14 +1230,17 @@ static u64 via_stream(WarmInstance *vm, u64 self, u64 offset, u64 ret,
 }
 
 static u64 p2_read_via_stream(WarmInstance *vm, u64 self, u64 off, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return via_stream(vm, self, off, ret, 1, 0);
 }
 
 static u64 p2_write_via_stream(WarmInstance *vm, u64 self, u64 off, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return via_stream(vm, self, off, ret, 0, 0);
 }
 
 static u64 p2_append_via_stream(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   return via_stream(vm, self, 0, ret, 0, 1);
 }
 
@@ -943,6 +1250,7 @@ static u64 p2_append_via_stream(WarmInstance *vm, u64 self, u64 ret) {
    the preopen a path is under for it before it answers W_OK.  A directory
    open-at opened answers read whatever was asked, as wasmtime's does. */
 static u64 p2_get_flags(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
   Desc *d = desc_of(self);
   put8(vm, ret, 0);
   put8(vm, ret + 1, d->flags);
@@ -959,6 +1267,7 @@ static void put_hash(WarmInstance *vm, u64 at, const u8 *st) {
 }
 
 static u64 p2_metadata_hash(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 24, 8);
   Desc *d = desc_of(self);
   u8 st[ST_SIZE];
   if (fstat(d->fd, st) < 0) { res_err(vm, ret, 8, ec_of_host(h_errno)); return 0; }
@@ -969,7 +1278,10 @@ static u64 p2_metadata_hash(WarmInstance *vm, u64 self, u64 ret) {
 
 static u64 p2_metadata_hash_at(WarmInstance *vm, u64 self, u64 flags, u64 p,
                                u64 n, u64 ret) {
-  Desc *d = desc_of(self);
+  ret = result_at(vm, ret, 24, 8);
+  lift_string(vm, p, n);
+  Desc *d = dir_of(vm, self, ret, 8);
+  if (!d) return 0;
   int dir = -1;
   char leaf[PATHMAX];
   u32 ec = at_leaf(d, vm, p, n, (int)(flags & 1), &dir, leaf, 0);
@@ -987,6 +1299,7 @@ static u64 p2_metadata_hash_at(WarmInstance *vm, u64 self, u64 flags, u64 p,
 }
 
 static u64 p2_read_directory(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 8, 4);
   Desc *d = desc_of(self);
   int fd = dup(d->fd);
   if (fd < 0) { res_err(vm, ret, 4, ec_of_host(h_errno)); return 0; }
@@ -1003,6 +1316,7 @@ static u64 p2_read_directory(WarmInstance *vm, u64 self, u64 ret) {
 }
 
 static u64 p2_read_directory_entry(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 20, 4);
   DirStream *ds =
       (DirStream *)(uptr)warmc_res_lift_borrow(RT_DIRSTREAM, (u32)self);
   warmc_res_release(RT_DIRSTREAM, (u32)self);
@@ -1012,6 +1326,11 @@ static u64 p2_read_directory_entry(WarmInstance *vm, u64 self, u64 ret) {
     if (!e) { put8(vm, ret, 0); put8(vm, ret + 4, 0); return 0; }
     const char *name = (const char *)(e + DE_NAME);
     if (wasifs_str_eq(name, ".") || wasifs_str_eq(name, "..")) continue;
+    /* a name that is no string is not handed on as one */
+    if (!utf8_ok((const u8 *)name, cstrlen(name))) {
+      res_err(vm, ret, 4, EC_ILSEQ);
+      return 0;
+    }
     put8(vm, ret, 0);
     put8(vm, ret + 4, 1);
     put8(vm, ret + 8, p2_filetype(wasifs_de_filetype(e[DE_TYPE])));
@@ -1021,7 +1340,9 @@ static u64 p2_read_directory_entry(WarmInstance *vm, u64 self, u64 ret) {
 }
 
 static u64 path_op(WarmInstance *vm, u64 self, u64 p, u64 n, u64 ret, int op) {
-  Desc *d = desc_of(self);
+  lift_string(vm, p, n);
+  Desc *d = dir_of(vm, self, ret, 1);
+  if (!d) return 0;
   int dir = -1;
   char leaf[PATHMAX];
   /* a directory is made, and one removed, by a name that ends in a slash
@@ -1042,17 +1363,23 @@ static u64 path_op(WarmInstance *vm, u64 self, u64 p, u64 n, u64 ret, int op) {
 }
 
 static u64 p2_create_directory_at(WarmInstance *vm, u64 s, u64 p, u64 n, u64 r) {
+  r = result_at(vm, r, 2, 1);
   return path_op(vm, s, p, n, r, 0);
 }
 static u64 p2_unlink_file_at(WarmInstance *vm, u64 s, u64 p, u64 n, u64 r) {
+  r = result_at(vm, r, 2, 1);
   return path_op(vm, s, p, n, r, 1);
 }
 static u64 p2_remove_directory_at(WarmInstance *vm, u64 s, u64 p, u64 n, u64 r) {
+  r = result_at(vm, r, 2, 1);
   return path_op(vm, s, p, n, r, 2);
 }
 
 static u64 p2_readlink_at(WarmInstance *vm, u64 self, u64 p, u64 n, u64 ret) {
-  Desc *d = desc_of(self);
+  ret = result_at(vm, ret, 12, 4);
+  lift_string(vm, p, n);
+  Desc *d = dir_of(vm, self, ret, 4);
+  if (!d) return 0;
   int dir = -1;
   char leaf[PATHMAX];
   u32 ec = at_leaf(d, vm, p, n, 0, &dir, leaf, 0);
@@ -1063,6 +1390,7 @@ static u64 p2_readlink_at(WarmInstance *vm, u64 self, u64 p, u64 n, u64 ret) {
   int e = h_errno;
   wasifs_walk_done(d->fd, dir);
   if (r < 0) { res_err(vm, ret, 4, ec_of_host(e)); return 0; }
+  if (!utf8_ok((const u8 *)link, (u64)r)) { res_err(vm, ret, 4, EC_ILSEQ); return 0; }
   put8(vm, ret, 0);
   put_string(vm, ret + 4, link, (u64)r);
   return 0;
@@ -1070,7 +1398,11 @@ static u64 p2_readlink_at(WarmInstance *vm, u64 self, u64 p, u64 n, u64 ret) {
 
 static u64 p2_symlink_at(WarmInstance *vm, u64 self, u64 op, u64 on, u64 np,
                          u64 nn, u64 ret) {
-  Desc *d = desc_of(self);
+  ret = result_at(vm, ret, 2, 1);
+  lift_string(vm, op, on);
+  lift_string(vm, np, nn);
+  Desc *d = dir_of(vm, self, ret, 1);
+  if (!d) return 0;
   char old[PATHMAX];
   u32 ec = read_path(vm, op, on, old);
   if (ec) { res_err(vm, ret, 1, ec); return 0; }
@@ -1093,47 +1425,31 @@ static u64 p2_symlink_at(WarmInstance *vm, u64 self, u64 op, u64 on, u64 np,
 
 static u64 two_place(WarmInstance *vm, u64 self, u64 p1, u64 n1, u64 other,
                      u64 p2, u64 n2, u64 ret, int link, u64 flags) {
-  Desc *a = desc_of(self);
-  Desc *b = desc_of(other);
-  int da = -1, db = -1;
-  char la[PATHMAX], lb[PATHMAX];
-  /* a rename by a name that ends in a slash moves the entry itself, which
-     must be a directory */
-  int ta = 0, tb = 0;
-  u32 ec = at_leaf(a, vm, p1, n1, link ? (int)(flags & 1) : 0, &da, la, link ? 0 : &ta);
+  lift_string(vm, p1, n1);
+  lift_string(vm, p2, n2);
+  Desc *a = dir_of(vm, self, ret, 1);
+  if (!a) return 0;
+  Desc *b = dir_of(vm, other, ret, 1);
+  if (!b) return 0;
+  char pa[PATHMAX], pb[PATHMAX];
+  u32 ec = read_path(vm, p1, n1, pa);
+  if (!ec) ec = read_path(vm, p2, n2, pb);
   if (ec) { res_err(vm, ret, 1, ec); return 0; }
-  ec = at_leaf(b, vm, p2, n2, 0, &db, lb, link ? 0 : &tb);
-  if (ec) { wasifs_walk_done(a->fd, da); res_err(vm, ret, 1, ec); return 0; }
-  if (ta || tb) {
-    u8 st[ST_SIZE];
-    ec = 0;
-    if (fstatat(da, la, st, H_AT_NOFOLLOW) < 0) ec = ec_of_host(h_errno);
-    else if (wasifs_filetype(st) != FT_DIR) ec = EC_NOTDIR;
-    if (ec) {
-      wasifs_walk_done(a->fd, da);
-      wasifs_walk_done(b->fd, db);
-      res_err(vm, ret, 1, ec);
-      return 0;
-    }
-  }
-
-  int r = link ? linkat(da, la, db, lb, (flags & 1) ? H_AT_SYMLINK_FOLLOW : 0)
-               : renameat(da, la, db, lb);
-  int e = h_errno;
-  wasifs_walk_done(a->fd, da);
-  wasifs_walk_done(b->fd, db);
-  if (r < 0) { res_err(vm, ret, 1, ec_of_host(e)); return 0; }
+  u32 rc = wasifs_two(a->fd, pa, b->fd, pb, link, link && (flags & 1));
+  if (rc) { res_err(vm, ret, 1, ec_of_p1(rc)); return 0; }
   put8(vm, ret, 0);
   return 0;
 }
 
 static u64 p2_rename_at(WarmInstance *vm, u64 s, u64 p1, u64 n1, u64 o, u64 p2,
                         u64 n2, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
   return two_place(vm, s, p1, n1, o, p2, n2, ret, 0, 0);
 }
 
 static u64 p2_link_at(WarmInstance *vm, u64 s, u64 fl, u64 p1, u64 n1, u64 o,
-                      u64 p2, u64 n2, u64 ret) {
+                      u64 p2, u64 n2, wide_arg ret_w) {
+  u64 ret = result_at(vm, arg32(ret_w), 2, 1);
   return two_place(vm, s, p1, n1, o, p2, n2, ret, 1, fl);
 }
 
@@ -1141,6 +1457,7 @@ static u64 p2_link_at(WarmInstance *vm, u64 s, u64 fl, u64 p1, u64 n1, u64 o,
    macOS has no other.  wasi-libc's fsync is the first and its fdatasync the
    second. */
 static u64 p2_sync(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
   Desc *d = desc_of(self);
   if (fsync(d->fd) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
   put8(vm, ret, 0);
@@ -1152,6 +1469,7 @@ static u64 p2_sync(WarmInstance *vm, u64 self, u64 ret) {
    wasmtime's, the kernel's being another on each host.  A length no signed
    offset holds is a negative one to the host, which refuses it as invalid. */
 static u64 p2_set_size(WarmInstance *vm, u64 self, u64 size, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
   Desc *d = desc_of(self);
   u8 st[ST_SIZE];
   if (fstat(d->fd, st) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
@@ -1162,6 +1480,120 @@ static u64 p2_set_size(WarmInstance *vm, u64 self, u64 size, u64 ret) {
   }
   put8(vm, ret, 0);
   return 0;
+}
+
+static u64 p2_get_type(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
+  Desc *d = desc_of(self);
+  u8 st[ST_SIZE];
+  if (fstat(d->fd, st) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
+  put8(vm, ret, 0);
+  put8(vm, ret + 1, p2_filetype(wasifs_filetype(st)));
+  return 0;
+}
+
+/* The advice goes to the host where it has a call to take it
+   (wasifs_advise).  A directory is not advised about: bad-descriptor, as
+   wasmtime answers. */
+
+static u64 p2_advise(WarmInstance *vm, u64 self, u64 off, u64 len, u64 advice,
+                     u64 ret) {
+  ret = result_at(vm, ret, 2, 1);
+  Desc *d = desc_of(self);
+  if ((u32)advice > WASIFS_ADVICE_LAST) contract("an advice that is none");
+  u8 st[ST_SIZE];
+  if (fstat(d->fd, st) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
+  if (wasifs_filetype(st) == FT_DIR) { res_err(vm, ret, 1, EC_BADF); return 0; }
+  if (wasifs_advise(d->fd, off, len, (u32)advice) < 0) {
+    res_err(vm, ret, 1, ec_of_host(h_errno));
+    return 0;
+  }
+  put8(vm, ret, 0);
+  return 0;
+}
+
+/* A new-timestamp as utimensat takes one: left as it is, the time the call
+   is made at, or a datetime -- whose nanoseconds past a second are carried
+   into its seconds, and which is `overflow` where the seconds then leave
+   what a time of the host holds, as wasmtime answers. */
+#if defined(WARMC_DARWIN)
+#define H_UTIME_NOW  (-1)
+#define H_UTIME_OMIT (-2)
+#else
+#define H_UTIME_NOW  ((1l << 30) - 1l)
+#define H_UTIME_OMIT ((1l << 30) - 2l)
+#endif
+
+/* a new-timestamp is one of its three cases, whatever else the call finds
+   wrong: lifted before anything is answered, as a string is */
+static void lift_new_timestamp(u64 kind) {
+  if (kind > 2) contract("a new-timestamp that is none");
+}
+
+static u32 new_timestamp(u64 kind, u64 sec, u64 nsec, long long *ts) {
+  if (kind == 0) { ts[0] = 0; ts[1] = H_UTIME_OMIT; return 0; }
+  if (kind == 1) { ts[0] = 0; ts[1] = H_UTIME_NOW; return 0; }
+  u64 carry = nsec / 1000000000ull;
+  if (sec > 0x7fffffffffffffffull - carry) return EC_OVERFLOW;
+  ts[0] = (long long)(sec + carry);
+  ts[1] = (long long)(nsec % 1000000000ull);
+  return 0;
+}
+
+static u64 p2_set_times(WarmInstance *vm, u64 self, u64 ak, u64 as, u64 an,
+                        u64 mk, u64 ms, u64 mn, wide_arg ret_w) {
+  u64 ret = result_at(vm, arg32(ret_w), 2, 1);
+  Desc *d = desc_of(self);
+  lift_new_timestamp(ak);
+  lift_new_timestamp(mk);
+  long long ts[4];
+  u32 ec = new_timestamp(ak, as, an, ts);
+  if (!ec) ec = new_timestamp(mk, ms, mn, ts + 2);
+  if (ec) { res_err(vm, ret, 1, ec); return 0; }
+  if (futimens(d->fd, ts) < 0) { res_err(vm, ret, 1, ec_of_host(h_errno)); return 0; }
+  put8(vm, ret, 0);
+  return 0;
+}
+
+static u64 p2_set_times_at(WarmInstance *vm, u64 self, u64 flags, u64 p, u64 n,
+                           u64 ak, u64 as, u64 an, wide_arg mk_w,
+                           wide_arg ms_w, wide_arg mn_w, wide_arg ret_w) {
+  u64 ret = result_at(vm, arg32(ret_w), 2, 1);
+  u64 mk = arg32(mk_w), ms = (u64)ms_w, mn = arg32(mn_w);
+  lift_string(vm, p, n);
+  lift_new_timestamp(ak);
+  lift_new_timestamp(mk);
+  Desc *d = dir_of(vm, self, ret, 1);
+  if (!d) return 0;
+  long long ts[4];
+  u32 ec = new_timestamp(ak, as, an, ts);
+  if (!ec) ec = new_timestamp(mk, ms, mn, ts + 2);
+  if (ec) { res_err(vm, ret, 1, ec); return 0; }
+  int dir = -1;
+  char leaf[PATHMAX];
+  ec = at_leaf(d, vm, p, n, (int)(flags & 1), &dir, leaf, 0);
+  if (ec) { res_err(vm, ret, 1, ec); return 0; }
+  /* at_leaf followed what was to be followed: the times are the leaf's as
+     it stands, a link's own where the link was not to be gone through */
+  int r = utimensat(dir, leaf, ts, H_AT_NOFOLLOW);
+  int e = h_errno;
+  wasifs_walk_done(d->fd, dir);
+  if (r < 0) { res_err(vm, ret, 1, ec_of_host(e)); return 0; }
+  put8(vm, ret, 0);
+  return 0;
+}
+
+/* Two descriptors are of one object when they are of one inode of one
+   device, whatever was done to it between the two being opened: unlike the
+   hashes above, which say whether it changed as well. */
+static u64 p2_is_same_object(WarmInstance *vm, u64 self, u64 other) {
+  Desc *a = desc_of(self);
+  Desc *b = desc_of(other);
+  u8 sa[ST_SIZE], sb[ST_SIZE];
+  if (fstat(a->fd, sa) < 0 || fstat(b->fd, sb) < 0) return 0;
+  for (int i = 0; i < ST_DEV_SIZE; i++)
+    if (sa[i] != sb[i]) return 0;
+  return wasifs_st_u64(sa, ST_OFF_INO) == wasifs_st_u64(sb, ST_OFF_INO);
 }
 
 static u64 p2_drop_descriptor(WarmInstance *vm, u64 h) {
@@ -1195,7 +1627,10 @@ static const Binding BINDINGS[] = {
     (void *)p2_subscribe_duration },
   { "wasi:clocks/monotonic-clock#subscribe-instant",
     (void *)p2_subscribe_instant },
+  { "wasi:clocks/monotonic-clock#resolution",
+    (void *)p2_monotonic_resolution },
   { "wasi:clocks/wall-clock#now", (void *)p2_wall_now },
+  { "wasi:clocks/wall-clock#resolution", (void *)p2_wall_resolution },
   { "wasi:io/poll#poll", (void *)p2_poll },
   { "wasi:io/poll#[method]pollable.block", (void *)p2_pollable_block },
   { "wasi:io/poll#[method]pollable.ready", (void *)p2_pollable_ready },
@@ -1205,6 +1640,20 @@ static const Binding BINDINGS[] = {
   { "wasi:io/streams#[method]output-stream.subscribe",
     (void *)p2_output_subscribe },
   { "wasi:io/error#[resource-drop]error", (void *)p2_drop_error },
+  { "wasi:io/error#[method]error.to-debug-string",
+    (void *)p2_error_debug_string },
+  { "wasi:filesystem/types#filesystem-error-code",
+    (void *)p2_filesystem_error_code },
+  { "wasi:io/streams#[method]input-stream.skip", (void *)p2_skip },
+  { "wasi:io/streams#[method]input-stream.blocking-skip", (void *)p2_skip },
+  { "wasi:io/streams#[method]output-stream.flush", (void *)p2_flush },
+  { "wasi:io/streams#[method]output-stream.write-zeroes",
+    (void *)p2_write_zeroes },
+  { "wasi:io/streams#[method]output-stream.blocking-write-zeroes-and-flush",
+    (void *)p2_blocking_write_zeroes },
+  { "wasi:io/streams#[method]output-stream.splice", (void *)p2_splice },
+  { "wasi:io/streams#[method]output-stream.blocking-splice",
+    (void *)p2_splice },
   { "wasi:io/streams#[method]input-stream.blocking-read",
     (void *)p2_blocking_read },
   { "wasi:io/streams#[method]input-stream.read", (void *)p2_blocking_read },
@@ -1236,6 +1685,10 @@ static const Binding BINDINGS[] = {
     (void *)p2_drop_term_out },
   { "wasi:random/random#get-random-bytes", (void *)p2_random_bytes },
   { "wasi:random/random#get-random-u64", (void *)p2_random_u64 },
+  { "wasi:random/insecure#get-insecure-random-bytes",
+    (void *)p2_random_bytes },
+  { "wasi:random/insecure#get-insecure-random-u64", (void *)p2_random_u64 },
+  { "wasi:random/insecure-seed#insecure-seed", (void *)p2_insecure_seed },
   { "wasi:filesystem/preopens#get-directories",
     (void *)p2_get_directories },
   { "wasi:filesystem/types#[method]descriptor.stat", (void *)p2_stat },
@@ -1267,6 +1720,15 @@ static const Binding BINDINGS[] = {
   { "wasi:filesystem/types#[method]descriptor.sync", (void *)p2_sync },
   { "wasi:filesystem/types#[method]descriptor.set-size",
     (void *)p2_set_size },
+  { "wasi:filesystem/types#[method]descriptor.get-type",
+    (void *)p2_get_type },
+  { "wasi:filesystem/types#[method]descriptor.advise", (void *)p2_advise },
+  { "wasi:filesystem/types#[method]descriptor.set-times",
+    (void *)p2_set_times },
+  { "wasi:filesystem/types#[method]descriptor.set-times-at",
+    (void *)p2_set_times_at },
+  { "wasi:filesystem/types#[method]descriptor.is-same-object",
+    (void *)p2_is_same_object },
   { "wasi:filesystem/types#[resource-drop]descriptor",
     (void *)p2_drop_descriptor },
   { "wasi:filesystem/types#[resource-drop]directory-entry-stream",
@@ -1342,6 +1804,7 @@ static int add_preopen(const char *spec) {
   d->fd = fd;
   d->preopen = 1;
   d->flags = DF_READ | DF_MUTATE;
+  d->dir = 1;
   d->guest = guest;
   if (g_npre == sizeof g_pre / sizeof g_pre[0]) { close(fd); free(d); return 0; }
   g_pre[g_npre++] = warmc_res_new(RT_DESCRIPTOR, (u64)(uptr)d);
@@ -1387,6 +1850,19 @@ static int drive(int argc, char **argv) {
   }
   g_argc = keep;
   g_argv = argv;
+  /* what the guest is given as strings are strings: an argument or a
+     variable of --env that is not UTF-8 is not passed on as one, and the
+     program is not run without it */
+  for (int i = 0; i < keep; i++)
+    if (!utf8_ok((const u8 *)argv[i], cstrlen(argv[i]))) {
+      err("warmc-wasip2: an argument that is not UTF-8\n");
+      return 74;
+    }
+  for (u32 i = 0; i < g_nenv; i++)
+    if (!utf8_ok((const u8 *)g_env[i], cstrlen(g_env[i]))) {
+      err("warmc-wasip2: an --env that is not UTF-8\n");
+      return 74;
+    }
 
   warmc_host_lookup = p2_lookup;
   /* as the preview1 host: a core instance that fails to link or to
