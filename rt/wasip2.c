@@ -153,8 +153,11 @@ static int utf8_ok(const u8 *s, u64 n) { return wasifs_utf8_ok(s, (usz)n); }
 static WarmInstance *g_alloc_vm;
 static FuncRef g_alloc_fn;
 
+/* Room in the guest's memory, by the guest's own cabi_realloc: asked for
+   whatever is lowered into the memory, a list of nothing among it -- whose
+   pointer is the allocator's to choose, as any other -- and held to what
+   the canonical ABI holds it to: aligned, and inside the memory. */
 static u64 guest_alloc(WarmInstance *vm, u32 align, u32 size) {
-  if (!size) return 0;
   if (vm != g_alloc_vm) {
     const ExportDesc *e = warmc_find_export(vm, "cabi_realloc");
     if (!e) {
@@ -173,6 +176,7 @@ static u64 guest_alloc(WarmInstance *vm, u32 align, u32 size) {
                                    iargs, fargs, ret);
   if (trap) warmc_trap(trap);
   u64 p = ret[0] & 0xffffffffu;
+  if (p & (align - 1)) contract("an allocation that cabi_realloc did not align");
   if (!ok(vm, p, size)) warmc_trap(TRAP_MEM_OOB);
   return p;
 }
