@@ -15,6 +15,12 @@
 # which says the same on every system.  Both are test/wasip2/sockets.c, built by the wasi-sdk
 # that `make check` fetches.  WASI_LINUX_ONLY=resolver runs the resolver's
 # case alone: what a mutant of it is tried on (test/mutants/wasip2dns.py).
+#
+# And what a rename by a name that ends in a slash answers, which on Linux
+# is the kernel's to say and not the same from every kernel: every pair of
+# test/wasi-driven/renames.py's names, renamed by the host and by the
+# container's kernel itself, pair by pair the same.  WASI_LINUX_ONLY=renames
+# runs that case alone (test/mutants/wasifs_linux.py).
 
 set -u
 BUILD=${BUILD:-build}
@@ -72,8 +78,23 @@ else
 fi
 
 sockets=0
+renames=0
 WASI_CC="$BUILD/tools/wasi-sdk/bin/clang"
-if [ -x "$WASI_CC" ]; then
+if [ "$ONLY" = resolver ]; then
+  :
+elif [ -x "$WASI_CC" ]; then
+  "$WASI_CC" --target=wasm32-wasip1 -O2 -o "$WORK/renames.wasm" \
+    test/wasi-driven/renames.c 2>"$WORK/renames.cc.err" || {
+    echo "FAIL[wasi-linux/renames]: wasi-sdk's clang could not build it"
+    sed 's/^/    /' "$WORK/renames.cc.err"; exit 1; }
+  link renames "$WORK/renames.wasm" -O2
+  renames=1
+else
+  echo "wasi-linux/renames: SKIPPED (no $WASI_CC: run \`make wasi-sdk\`)"
+fi
+if [ "$ONLY" = renames ]; then
+  :
+elif [ -x "$WASI_CC" ]; then
   # (the version of the interfaces is for the calls that trap, which this
   # row does not make)
   "$WASI_CC" --target=wasm32-wasip2 -O2 '-DWASI_AT="@0.2.0"' -o "$WORK/sockets.wasm" \
@@ -97,6 +118,9 @@ if [ -z "$ONLY" ] && [ -z "\$own" ]; then
 fi
 if [ $gohttp = 1 ] && [ -z "\$own" ]; then
   python3 /t/run_gohttp.py --exe /w/gohttp-O2 && echo "PASS gohttp" || rc=1
+fi
+if [ $renames = 1 ] && [ -z "\$own" ]; then
+  python3 /t/wasi-driven/renames.py /w/renames && echo "PASS renames" || rc=1
 fi
 if [ $sockets = 1 ]; then
   bash /t/wasip2/fakedns.sh /w/sockets >/w/fakedns\$own.out 2>&1

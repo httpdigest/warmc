@@ -7,11 +7,11 @@ the two sweeps (test/wasi/sweep.c, test/wasip2/sweep.c) against wasmtime,
 with what the rest of the two rows hold.  Runs on macOS: the runtimes it
 builds are macOS's.  Preview 1's own rules are test/mutants/wasip1.py's.
 
-Not here, because macOS compiles or reaches none of it, and held by the
-same two rows where they run on Linux: what Linux says of a name that ends
-in a slash or in the directory itself (the #else of WARMC_DARWIN), and a
-link that the host says is no directory when it is asked for as one (macOS
-says it is a loop)."""
+Not here, because macOS compiles or reaches none of it: the slash of a
+rename's name that Linux is handed with the name (test/mutants/
+wasifs_linux.py, in a container), and -- held by the same two rows where
+they run on Linux -- a link that the host says is no directory when it is
+asked for as one (macOS says it is a loop)."""
 F = 'rt/wasifs.c'
 H = 'rt/wasifs.h'
 def m(path, old, new): return (path, [(old, new)])
@@ -60,12 +60,12 @@ M = {
  'utf8_surr_after': m(F, '(cp >= 0xd800 && cp < 0xe000)', '(cp >= 0xd800 && cp <= 0xe000)'),
  # ---- a rename or a hard link
  # a name that ends in a slash not taken for the entry itself
- 'two_trim_old': m(F, '    trailed |= wasifs_trim_slash(sa);\n', ''),
- 'two_trim_new': m(F, '    trailed |= wasifs_trim_slash(sb);\n', ''),
+ 'two_trim_old': m(F, '    ta = wasifs_trim_slash(sa);\n', ''),
+ 'two_trim_new': m(F, '    tb = wasifs_trim_slash(sb);\n', ''),
  # ... nor for one that must be a directory
  'two_dir': m(F, '    else if (wasifs_filetype(st) != FT_DIR) rc = 54;\n', ''),
  # ... and a hard link's taken so
- 'two_link_trim': m(F, '  if (!link) {\n    trailed |= wasifs_trim_slash(sa);', '  if (1) {\n    trailed |= wasifs_trim_slash(sa);'),
+ 'two_link_trim': m(F, '  if (!link) {\n    ta = wasifs_trim_slash(sa);', '  if (1) {\n    ta = wasifs_trim_slash(sa);'),
  # a link linked to as what it leads to, unasked; and not, asked
  'two_follow_always': m(F, '  u32 rc = walk_path(ra, sa, &da, la, link && follow);', '  u32 rc = walk_path(ra, sa, &da, la, link);'),
  'two_follow_never': m(F, '  u32 rc = walk_path(ra, sa, &da, la, link && follow);', '  u32 rc = walk_path(ra, sa, &da, la, 0);'),

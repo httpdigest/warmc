@@ -466,7 +466,11 @@ Sandbox behaviour:
   directory, removing one or renaming by it acts on the entry itself, which
   must be one -- a link to a directory is not removed by it; creating a file
   by it is refused, with the host's errno (`EISDIR` on Linux and Windows,
-  `EINVAL` on macOS); anything else acts on what the name leads into.
+  `EINVAL` on macOS); anything else acts on what the name leads into. On
+  Linux a rename's slash goes to the kernel with the name, so which of a
+  rename's refusals comes first is the kernel's to say, as under wasmtime:
+  a file moved onto `d/`, the directory it lies in, is `ENOTDIR` from one
+  kernel and `ENOTEMPTY` from another.
 - A name is taken as it is spelled: on Windows too, `x.` and `x ` are names of
   their own and not `x`, and paths of any length up to 4095 bytes reach
   Win32 whole (by its `\\?\` prefix).
@@ -2587,7 +2591,7 @@ make conformance    # write CONFORMANCE.md: spec results grouped by proposal
 make fuzz           # random modules vs wasm-interp (FUZZ_SEED, FUZZ_COUNT)
 make check-combos   # the cases, traps and GC tests with every triple of passes turned off and on in all combinations, the language corpora with every pair
 make gc-jitter      # GC schedule sweep with randomised collector delays (gc-jitter-full: every mode under every seed)
-make check-linux    # run the GC tests, the WASI hosts' sockets, stdio flags and resolver (test/run_wasi_linux.sh, in containers with no network, the resolver against name servers of the test's own), and on a macOS host with tinygo the TinyGo WASI corpus, as real Linux binaries in a pinned Debian (podman/docker arm64; `test/linux_image.sh` pins it)
+make check-linux    # run the GC tests, the WASI hosts' sockets, stdio flags, renames and resolver (test/run_wasi_linux.sh, in containers with no network, the renames against the container's own kernel, the resolver against name servers of the test's own), and on a macOS host with tinygo the TinyGo WASI corpus, as real Linux binaries in a pinned Debian (podman/docker arm64; `test/linux_image.sh` pins it)
 make check-tools    # fetch the pinned tools make check uses, alone
 make check-mutants  # every mutant of the transforms under test/mutants killed by the tests (test/mutate.py)
 ```
