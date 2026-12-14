@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-WASMTIME_VERSION=51.0.0
+WASMTIME_VERSION=51.0.1
 WABT_VERSION=1.0.42
 CCACHE_VERSION=4.14.4
 # Must match the Makefile's WASM_TOOLS_VERSION; where it does not, make builds
@@ -22,7 +22,7 @@ WASM_TOOLS_VERSION=1.264.0
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-aarch64-macos.tar.xz
-    wasmtime_sha=61dd882b44bcf854b301518781f407b9f6db4c6bd157a55f8f44b1f1357f93dc
+    wasmtime_sha=6f6de2edcc20725a531ecd148e33e6ec548eb498d99aaf9040829e2c54738790
     wabt_asset=wabt-$WABT_VERSION-macos-arm64.tar.gz
     wabt_sha=3f654779b436c628db3ca4323c51538815f5fbc887a6d5f3bb1c18d36281e240
     ccache_asset=ccache-$CCACHE_VERSION-darwin.tar.gz
@@ -32,7 +32,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   Linux/aarch64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-aarch64-linux.tar.xz
-    wasmtime_sha=a263f34aefad1b24ba4d9ca635ddfea415f4acfe3f3f1bb6d4525c34fc6a7397
+    wasmtime_sha=84646ecd42823fb3cbec4479d0c0c629f0e99bf441a73e3bbee0366658ca729a
     wabt_asset=wabt-$WABT_VERSION-linux-arm64.tar.gz
     wabt_sha=a7632c1cc66f70886441842ecf5a2ffa91a98c79e026059458451234ad013ea8
     ccache_asset=ccache-$CCACHE_VERSION-linux-aarch64-glibc.tar.gz
@@ -42,7 +42,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   MINGW64_NT*/x86_64|CLANG64_NT*/x86_64|MSYS_NT*/x86_64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-x86_64-windows.zip
-    wasmtime_sha=d2f5853a1cded9b1256b45cd57686b6855e69049ef07fd4ad78feb78dfa3aada
+    wasmtime_sha=061da7dbbe4ddba72b531e9b7b151e43dfb9136a45e1da440843937f37e2fec5
     wabt_asset=wabt-$WABT_VERSION-windows-x64.tar.gz
     wabt_sha=62f1eb2b51aa57cf0f0b8ba333bf2c72a049930aa9c5de01dcad271c4fe48c88
     ccache_asset=ccache-$CCACHE_VERSION-windows-x86_64.zip

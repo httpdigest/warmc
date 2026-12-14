@@ -513,7 +513,7 @@ kotlin-stdlib: $(KOTLIN_STAMP)
 TEAVM_VERSION := 0.17.1
 # What teavm-classlib loads, at their newest releases (its pom names joda-time
 # 2.12.2).  The stamp names them, so that raising one fetches again.
-JODA_TIME_VERSION := 2.15.1
+JODA_TIME_VERSION := 2.15.2
 JZLIB_VERSION     := 1.1.3
 TEAVM_DIR     := $(BUILD)/tools/teavm-$(TEAVM_VERSION)
 TEAVM_STAMP   := $(TEAVM_DIR)/.complete-joda-$(JODA_TIME_VERSION)-jzlib-$(JZLIB_VERSION)
@@ -694,7 +694,7 @@ lwjgl: $(LWJGL_STAMP)
 # clang, wasm-ld and a WASI sysroot for test/cbench and test/cppbench.  The
 # release, not a distribution's packages: its C++ library comes built both with
 # and without exceptions, and the kernels that throw need the former.
-WASI_SDK_VERSION := 34
+WASI_SDK_VERSION := 35
 WASI_SDK_HOST    := $(strip \
   $(if $(filter Darwin-arm64,$(UNAME_S)-$(UNAME_M)),arm64-macos) \
   $(if $(filter Darwin-x86_64,$(UNAME_S)-$(UNAME_M)),x86_64-macos) \

@@ -22,7 +22,7 @@ KOTLIN_VERSION=2.5.0
 KOTLIN_SHA=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
 # ghc-wasm-meta's bootstrap.sh fetches whatever its master branch holds;
 # this pins one commit of it instead, and runs its setup.sh directly.
-GHC_WASM_META_COMMIT=4c5d059d1c5a00240a818704406ff79c003cdab2
+GHC_WASM_META_COMMIT=4890c0fd6025b961956f0371e25053c4d8500340
 GHC_WASM_FLAVOUR=9.14
 # Installed with npm ci from .github/asc, whose lockfile pins it and what it
 # loads (binaryen, long) by their sha512.
