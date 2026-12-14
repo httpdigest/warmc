@@ -373,17 +373,27 @@ u32 wasifs_walk_leaf(int root, const char *path, int *out_dir, char *leaf,
   return walk_path(root, path, out_dir, leaf, follow);
 }
 
+#if !defined(WARMC_DARWIN) && !defined(WARMC_WINDOWS)
+/* The slash a rename's name ended in, back behind the name the walk found
+   for it: the leaves have a byte more than a path's for it. */
+static void leaf_slash(char *leaf) {
+  usz n = str_len(leaf);
+  leaf[n] = '/';
+  leaf[n + 1] = 0;
+}
+#endif
+
 u32 wasifs_two(int ra, const char *pa, int rb, const char *pb, int link,
                int follow) {
-  char sa[PATHMAX], sb[PATHMAX], la[PATHMAX], lb[PATHMAX];
+  char sa[PATHMAX], sb[PATHMAX], la[PATHMAX + 1], lb[PATHMAX + 1];
   wasifs_str_copy(sa, pa, PATHMAX - 1);
   wasifs_str_copy(sb, pb, PATHMAX - 1);
   /* a rename by a name that ends in a slash moves the entry itself, which
      must be a directory */
-  int trailed = 0;
+  int ta = 0, tb = 0;
   if (!link) {
-    trailed |= wasifs_trim_slash(sa);
-    trailed |= wasifs_trim_slash(sb);
+    ta = wasifs_trim_slash(sa);
+    tb = wasifs_trim_slash(sb);
   }
   int da, db;
   u32 rc = walk_path(ra, sa, &da, la, link && follow);
@@ -392,10 +402,22 @@ u32 wasifs_two(int ra, const char *pa, int rb, const char *pb, int link,
   if (rc) { wasifs_walk_done(ra, da); return rc; }
   if (!la[0]) la[0] = '.', la[1] = 0;
   if (!lb[0]) lb[0] = '.', lb[1] = 0;
-#if !defined(WARMC_DARWIN)
+  int trailed = ta | tb;
+#if defined(WARMC_WINDOWS)
   /* Linux refuses a name that ends in the directory itself before it looks
-     at what is renamed: that is the kernel's to say, below */
+     at what is renamed, and so does this host for Windows: that is
+     renameat's to say, below */
   if ((la[0] == '.' && !la[1]) || (lb[0] == '.' && !lb[1])) trailed = 0;
+#elif !defined(WARMC_DARWIN)
+  /* Linux says itself that what such a name moves is no directory, and
+     when: before it has looked whether one of the two lies above the
+     other, or after, which its versions do not agree on.  So the slash
+     goes to the kernel with the name, as wasmtime's does, and the order is
+     the kernel's under both.  It follows no link for it: a rename's last
+     name is the entry, whatever ends it. */
+  if (ta) leaf_slash(la);
+  if (tb) leaf_slash(lb);
+  trailed = 0;
 #endif
   if (trailed) {
     u8 st[ST_SIZE];
