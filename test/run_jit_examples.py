@@ -33,16 +33,26 @@ WORK = os.path.join(BUILD, "jit-examples")
 GUEST = os.path.join(EX, "guest.wat")
 TIMEOUT = float(os.environ.get("WARMC_RUN_TIMEOUT", "300"))
 # A host's build has four times a run's time: it is its language's whole
-# toolchain, started cold beside every other row of the check -- on a
-# three-core runner `zig build` of the Zig host, which compiles Zig's own
-# library first, went past the 600 s a run has, night after night.
+# toolchain, started cold -- `zig build` of the Zig host compiles Zig's own
+# library first, a minute of CPU where nothing of it is cached.
 BUILD_TIMEOUT = 4 * TIMEOUT
 WINDOWS = os.name == "nt" or platform.system().startswith(("MINGW", "MSYS", "CYGWIN"))
 
 
 def sh(cmd, cwd=None, env=None, timeout=TIMEOUT):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          env=dict(os.environ, **(env or {})))
+    """cmd run, with TIMEOUT seconds of CPU for it and what it starts, not of
+    the clock: beside every other row of the check a build only waits its
+    turn (hostbuild.run_limited)"""
+    return hostbuild.run_limited(cmd, timeout, cwd=cwd, env=dict(os.environ, **(env or {})))
+
+
+def past(e, limit):
+    """How far past its time hostbuild.run_limited stopped a command"""
+    if e.cpu is None:
+        return "%g s" % limit
+    if e.cpu >= limit:
+        return "%g s of CPU" % limit
+    return "%.0f s, %.1f s of them on a CPU" % (e.clock, e.cpu)
 
 
 def have(*cmd):
@@ -192,9 +202,9 @@ def main():
         for cmd in build:
             try:
                 r = sh(cmd, cwd=cwd, timeout=BUILD_TIMEOUT)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as e:
                 # (said as a failure of this host: the others are still run)
-                bad = "does not build in %g s: %s" % (BUILD_TIMEOUT, " ".join(cmd)[:200])
+                bad = "does not build in %s: %s" % (past(e, BUILD_TIMEOUT), " ".join(cmd)[:200])
                 break
             if r.returncode:
                 bad = "does not build: %s" % (r.stdout + r.stderr).strip()[-600:]
@@ -202,8 +212,8 @@ def main():
         for veneers in ([False, True] if not bad else []):
             try:
                 r = sh(run, cwd=ROOT, env={"WARMC_JIT_VENEERS": "1"} if veneers else {})
-            except subprocess.TimeoutExpired:
-                bad = "%sdoes not end in %g s" % ("with veneers, " if veneers else "", TIMEOUT)
+            except subprocess.TimeoutExpired as e:
+                bad = "%sdoes not end in %s" % ("with veneers, " if veneers else "", past(e, TIMEOUT))
                 break
             got = r.stdout.replace("\r\n", "\n")
             if r.returncode or got != want:

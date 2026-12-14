@@ -440,6 +440,8 @@ start gc-exacttrap    env WARMC_FLAGS="-O2 -fexact-trap" ./test/run_gc.sh
 
 start magic    python3 test/magic.py
 start testcache python3 test/testcache.py selftest
+# the CPU-time limits the rows give their compiles and builds
+start hostlimits python3 test/run_hostlimits.py
 start optcases python3 test/run_optcases.py
 # random shapes of the optimiser's folds and their near misses -- bit
 # reversals, float computations of integers truncated and compared,
