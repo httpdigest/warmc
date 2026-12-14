@@ -623,8 +623,36 @@ static void randoms(void) {
          s1.f0 == s2.f0 && s1.f1 == s2.f1, (s1.f0 | s1.f1) != 0);
 }
 
+/* The numbers handles have.  A handle is the number of an entry in the
+   program's table, which holds what the program was given and nothing
+   besides: the first is 1, and the entry of the one dropped last is the
+   next one's.  The preopens are given anew each time they are asked for,
+   and dropping what was given leaves them to be asked for again. */
+static void handles(void) {
+  filesystem_preopens_list_tuple2_own_descriptor_string_t a, b;
+  poll_own_pollable_t p = monotonic_clock_subscribe_duration(0);
+  printf("a pollable, the first handle of all: %d\n", p.__handle);
+  filesystem_preopens_get_directories(&a);
+  filesystem_preopens_get_directories(&b);
+  printf("the preopens:");
+  for (size_t i = 0; i < a.len; i++) printf(" %d", a.ptr[i].f0.__handle);
+  printf(", and asked for again:");
+  for (size_t i = 0; i < b.len; i++) printf(" %d", b.ptr[i].f0.__handle);
+  printf("\n");
+  for (size_t i = 0; i < a.len; i++) filesystem_descriptor_drop_own(a.ptr[i].f0);
+  poll_pollable_drop_own(p);
+  poll_own_pollable_t q = monotonic_clock_subscribe_duration(0);
+  poll_own_pollable_t r = monotonic_clock_subscribe_duration(0);
+  printf("after the first of them and the pollable were dropped: %d and %d\n", q.__handle,
+         r.__handle);
+  poll_pollable_drop_own(q);
+  poll_pollable_drop_own(r);
+  for (size_t i = 0; i < b.len; i++) filesystem_descriptor_drop_own(b.ptr[i].f0);
+}
+
 int main(int argc, char **argv) {
   describe = argc > 1 && !strcmp(argv[1], "describe");
+  handles();
   preopens();
   clocks();
   objects();

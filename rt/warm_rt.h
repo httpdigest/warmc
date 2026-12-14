@@ -561,6 +561,15 @@ void warmc_component_instantiate(void);
 u32 warmc_component_instantiate_catching(void);
 WarmInstance *warmc_component_export(const char *name, const ExportDesc **out);
 
+/* A resource's handle is the number of its entry in the program's table,
+   which holds beside the representation whose kind of resource it is: a
+   call given a handle of another kind traps.  The kinds a component
+   defines are numbered from 0 by the linker (src/clink.c), fewer of them
+   than the component has bytes; a host numbers its own from WARMC_RES_HOST,
+   so that no handle a component made of its own resource -- whose
+   representation is a number it chose -- is ever one of the host's, whose
+   representation the host made and trusts. */
+#define WARMC_RES_HOST 0x80000000u
 u32 warmc_res_new(u32 rt, u64 rep);
 u64 warmc_res_rep(u32 rt, u32 h);
 u64 warmc_res_drop(u32 rt, u32 h, u32 *owned);

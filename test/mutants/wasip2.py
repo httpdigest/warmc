@@ -222,6 +222,9 @@ M = {
  # an i32 on the stack read with what an earlier call left above it
  'arg32': m('static u64 arg32(wide_arg a) { return (u64)a & 0xffffffffu; }',
             'static u64 arg32(wide_arg a) { return (u64)a; }'),
+ # the host's kinds of resource numbered among a component's own, whose
+ # handle the host would then take for one of its kinds (ownres.wat)
+ 'res_host': ('rt/warm_rt.h', [('#define WARMC_RES_HOST 0x80000000u', '#define WARMC_RES_HOST 0u')]),
  # a string outside the memory, or one that is not UTF-8
  'str_oob': m('  if (!ok(vm, p, n)) warmc_trap(TRAP_MEM_OOB);\n  if (!utf8_ok((const u8 *)vm->mem_base + p, n))\n',
               '  if (!ok(vm, p, n)) return;\n  if (!utf8_ok((const u8 *)vm->mem_base + p, n))\n'),

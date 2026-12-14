@@ -218,7 +218,8 @@ run_case() {
   # run, or the two roots were not found by their names, is none
   if [ "$name" = direct ]; then
     local line
-    for line in "is-same-object a file opened twice: 1" \
+    for line in "a pollable, the first handle of all: 1" \
+                "is-same-object a file opened twice: 1" \
                 "set-times carried: ok" "blocking-skip 3: 3" \
                 "blocking-splice 4: 4" "write-zeroes 5: ok" \
                 "a read from past any offset: failed, error-code 12, described: 1" \
@@ -503,6 +504,55 @@ else
          [ "$(cat "$WORK/unguarded.err")" != "warmc-wasip2: trap: out of bounds memory access" ]; then
       echo "FAIL[wasip2/unguarded/$what]: warmc does not trap out of bounds (exit $rcw):"
       head -3 "$WORK/unguarded.err" | sed 's/^/    /'
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+  done
+fi
+
+# A handle of one kind of resource where a call takes one of another, the
+# host's kinds and a component's own among them: test/wasip2/ownres.wat,
+# written out by hand, since no binding would send one.  Each of the five
+# traps, as under wasmtime -- a host that took a component's own resource
+# for one of its kinds would read through the number the component gave it
+# -- and the run that uses each as what it is comes back.
+if [ ! -x "$WASM_TOOLS" ]; then
+  echo "FAIL[wasip2/ownres]: no $WASM_TOOLS (run \`make wasm-tools\`)"
+  fail=1
+elif ! "$WASM_TOOLS" parse test/wasip2/ownres.wat -o "$WORK/ownres.wasm" \
+       2>"$WORK/ownres.parse.err" ||
+     ! ./$BUILD/warmc --wasi $WARMC_TARGET_FLAGS ${WARMC_FLAGS:-} \
+       -o "$WORK/ownres" "$WORK/ownres.wasm" 2>"$WORK/ownres.link.err"; then
+  echo "FAIL[wasip2/ownres]: the component could not be built"
+  sed 's/^/    /' "$WORK/ownres.parse.err" "$WORK/ownres.link.err" 2>/dev/null
+  fail=1
+else
+  for what in none host-call host-drop rep drop another; do
+    env -i "$WORK/ownres" "$what" >"$WORK/ownres.out" 2>"$WORK/ownres.err" </dev/null
+    rcw=$?
+    env -i "$WASMTIME" run "$WORK/ownres.wasm" "$what" \
+      >"$WORK/ownres.ref.out" 2>"$WORK/ownres.ref.err" </dev/null
+    rcr=$?
+    if [ -s "$WORK/ownres.out" ] || [ -s "$WORK/ownres.ref.out" ]; then
+      echo "FAIL[wasip2/ownres/$what]: the component prints nothing, and something was"
+      fail=1
+    elif [ "$what" = none ]; then
+      if [ "$rcw$rcr" != 00 ]; then
+        echo "FAIL[wasip2/ownres/none]: the run that uses each handle as what it is does" \
+             "not come back (exit $rcw, wasmtime $rcr)"
+        head -3 "$WORK/ownres.err" | sed 's/^/    /'
+        fail=1
+      else
+        pass=$((pass + 1))
+      fi
+    elif [ "$rcr" = 0 ] || ! grep -q 'used with the wrong type' "$WORK/ownres.ref.err"; then
+      echo "FAIL[wasip2/ownres/$what]: wasmtime does not trap on the handle (exit $rcr)"
+      fail=1
+    elif [ "$rcw" != 73 ] ||
+         [ "$(cat "$WORK/ownres.err")" != "warmc-wasip2: trap: unreachable executed" ]; then
+      echo "FAIL[wasip2/ownres/$what]: warmc does not trap on the handle (exit $rcw):"
+      head -3 "$WORK/ownres.err" | sed 's/^/    /'
       fail=1
     else
       pass=$((pass + 1))

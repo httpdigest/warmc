@@ -5,14 +5,15 @@ extern void free(void *);
 extern void (*signal(int, void (*)(int)))(int);
 extern int isatty(int);
 
-#define RT_ERROR         0
-#define RT_POLLABLE      1
-#define RT_INPUT_STREAM  2
-#define RT_OUTPUT_STREAM 3
-#define RT_DESCRIPTOR    4
-#define RT_DIRSTREAM     5
-#define RT_TERM_INPUT    6
-#define RT_TERM_OUTPUT   7
+/* The host's kinds of resource, apart from any a component defines */
+#define RT_ERROR         (WARMC_RES_HOST + 0)
+#define RT_POLLABLE      (WARMC_RES_HOST + 1)
+#define RT_INPUT_STREAM  (WARMC_RES_HOST + 2)
+#define RT_OUTPUT_STREAM (WARMC_RES_HOST + 3)
+#define RT_DESCRIPTOR    (WARMC_RES_HOST + 4)
+#define RT_DIRSTREAM     (WARMC_RES_HOST + 5)
+#define RT_TERM_INPUT    (WARMC_RES_HOST + 6)
+#define RT_TERM_OUTPUT   (WARMC_RES_HOST + 7)
 
 #define EC_ACCESS        0
 #define EC_BADF          3
@@ -917,7 +918,10 @@ typedef struct {
   void *dir;
 } DirStream;
 
-static u32 g_pre[64];
+/* What --dir gave, kept by the host: a handle is made of each when the
+   guest asks for them (get-directories), a new one every time it asks, and
+   its table holds none it was not given. */
+static Desc *g_pre[64];
 static u32 g_npre;
 
 static u32 ec_of_p1(u32 e) {
@@ -1046,7 +1050,7 @@ static u64 p2_get_directories(WarmInstance *vm, u64 ret) {
   ret = result_at(vm, ret, 8, 4);
   u64 arr = guest_alloc(vm, 4, g_npre * 12);
   for (u32 i = 0; i < g_npre; i++) {
-    Desc *d = (Desc *)(uptr)warmc_res_rep(RT_DESCRIPTOR, g_pre[i]);
+    Desc *d = g_pre[i];
     put32(vm, arr + (u64)i * 12, warmc_res_lower_own(RT_DESCRIPTOR,
                                                      (u64)(uptr)d));
     put_string(vm, arr + (u64)i * 12 + 4, d->guest, cstrlen(d->guest));
@@ -1807,7 +1811,7 @@ static int add_preopen(const char *spec) {
   d->dir = 1;
   d->guest = guest;
   if (g_npre == sizeof g_pre / sizeof g_pre[0]) { close(fd); free(d); return 0; }
-  g_pre[g_npre++] = warmc_res_new(RT_DESCRIPTOR, (u64)(uptr)d);
+  g_pre[g_npre++] = d;
   return 1;
 }
 
