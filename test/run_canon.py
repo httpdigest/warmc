@@ -51,8 +51,8 @@ WARMC = os.path.join(ROOT, BUILD, "warmc") + (".exe" if os.name == "nt" else "")
 WASM_TOOLS = os.path.join(ROOT, BUILD, "tools", "bin",
                           "wasm-tools.exe" if os.name == "nt" else "wasm-tools")
 WORK = os.path.join(ROOT, BUILD, "canon")
-SPEC_COMMIT = "68b630b3e55fd7875c4a3f65d30c657122f66272"
-SPEC_SHA256 = "29d7fcb7067101ae66191533c36efb07bd5d1e3f8f06490d8be4bff9e1c229e5"
+SPEC_COMMIT = "fcdecfa312c904f46546ab9bc68a686a5c4157f9"
+SPEC_SHA256 = "e0b607c56b62de412a9ad7a97bb4d259a4e6acbef82bca8a8d05c21a193aaa1b"
 SPEC_DIR = os.path.join(ROOT, BUILD, "canon-ref", SPEC_COMMIT)
 SPEC = os.path.join(SPEC_DIR, "definitions.py")
 SPEC_URL = ("https://raw.githubusercontent.com/WebAssembly/component-model/"
@@ -89,8 +89,9 @@ def load_reference():
     It is compiled with postponed annotations, as `from __future__ import
     annotations` would have it: it annotates fields with classes defined
     further down, which as written only Python 3.14's deferred annotations
-    accept -- MSYS2's Python, which the Windows job runs, is 3.12 -- and
-    nothing in it reads an annotation back.  Raises what the import would."""
+    accept -- the rest of it runs on 3.10, and Debian 13's Python is 3.13 --
+    and nothing in it reads an annotation back.  Raises what the import
+    would."""
     import __future__
     import types
     with open(SPEC, encoding="utf-8") as f:

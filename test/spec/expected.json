@@ -1133,6 +1133,15 @@
   "text_fail": 0,
   "text_pass": 97
  },
+ "memory_copy_mixed.wast": {
+  "fail": 0,
+  "pass": 7,
+  "run": "ok",
+  "run_fail": 0,
+  "run_pass": 38,
+  "text_fail": 0,
+  "text_pass": 7
+ },
  "memory_fill.wast": {
   "fail": 0,
   "pass": 75,
