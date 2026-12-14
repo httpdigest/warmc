@@ -783,6 +783,13 @@ insecure-seed): 79 functions, which `rt/wasip2.c` lists. It accepts any
   resource of its kind. A call's arguments are lifted before it answers
   anything: a name that is no string traps also where its descriptor is a
   file's.
+- A handle is the number of an entry in the program's table, from 1, the
+  entry of the handle dropped last being the next one's, and the table holds
+  what the program was given and nothing else: the preopens are given, as
+  new handles, each time `get-directories` is asked for them. The host's
+  kinds of resource are apart from the ones a component defines, so a handle
+  of a component's own resource is never taken for one of the host's, nor
+  the other way round.
 - A name is looked up as a preview 1 one is: the same sandbox rules, limits
   (4095 bytes, 40 links) and `open-at` rules, with wasmtime's error-codes. A
   name under a descriptor that is not a directory's is `not-directory`. A
