@@ -560,6 +560,61 @@ else
   done
 fi
 
+# What the host asks of a component's cabi_realloc and holds its answer to:
+# test/wasip2/realloc.wat, written out by hand around an allocator that
+# answers a request for no bytes four ways.  A list of nothing is asked of
+# the allocator all the same, once, and is where the allocator says; a
+# pointer that is not aligned, or lies past the memory, traps -- each as
+# under wasmtime.
+if [ ! -x "$WASM_TOOLS" ]; then
+  echo "FAIL[wasip2/realloc]: no $WASM_TOOLS (run \`make wasm-tools\`)"
+  fail=1
+elif ! "$WASM_TOOLS" parse test/wasip2/realloc.wat -o "$WORK/realloc.wasm" \
+       2>"$WORK/realloc.parse.err" ||
+     ! ./$BUILD/warmc --wasi $WARMC_TARGET_FLAGS ${WARMC_FLAGS:-} \
+       -o "$WORK/realloc" "$WORK/realloc.wasm" 2>"$WORK/realloc.link.err"; then
+  echo "FAIL[wasip2/realloc]: the component could not be built"
+  sed 's/^/    /' "$WORK/realloc.parse.err" "$WORK/realloc.link.err" 2>/dev/null
+  fail=1
+else
+  for what in empty zend misaligned outside; do
+    env -i "$WORK/realloc" "$what" >"$WORK/realloc.out" 2>"$WORK/realloc.err" </dev/null
+    rcw=$?
+    env -i "$WASMTIME" run "$WORK/realloc.wasm" "$what" \
+      >"$WORK/realloc.ref.out" 2>"$WORK/realloc.ref.err" </dev/null
+    rcr=$?
+    case "$what" in
+      empty|zend)   say_ref=;                          say='' ;;
+      misaligned)   say_ref='result not aligned'
+                    say='warmc-wasi: an allocation that cabi_realloc did not align' ;;
+      outside)      say_ref='beyond end of memory'
+                    say='warmc-wasip2: trap: out of bounds memory access' ;;
+    esac
+    if [ -s "$WORK/realloc.out" ] || [ -s "$WORK/realloc.ref.out" ]; then
+      echo "FAIL[wasip2/realloc/$what]: the component prints nothing, and something was"
+      fail=1
+    elif [ -z "$say_ref" ]; then
+      if [ "$rcw$rcr" != 00 ]; then
+        echo "FAIL[wasip2/realloc/$what]: a list of nothing is not where the allocator" \
+             "put it, asked once (exit $rcw, wasmtime $rcr)"
+        head -3 "$WORK/realloc.err" | sed 's/^/    /'
+        fail=1
+      else
+        pass=$((pass + 1))
+      fi
+    elif [ "$rcr" = 0 ] || ! grep -q "$say_ref" "$WORK/realloc.ref.err"; then
+      echo "FAIL[wasip2/realloc/$what]: wasmtime does not trap on the pointer (exit $rcr)"
+      fail=1
+    elif [ "$rcw" != 73 ] || [ "$(head -1 "$WORK/realloc.err")" != "$say" ]; then
+      echo "FAIL[wasip2/realloc/$what]: warmc does not trap on the pointer (exit $rcw):"
+      head -3 "$WORK/realloc.err" | sed 's/^/    /'
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+  done
+fi
+
 # The hand-written probe.  warmc's text format assembles core wasm and not
 # component text, so this goes through the pinned wasm-tools the same way
 # test/components/calc does -- embedded against the WIT tree tinygo itself

@@ -10,6 +10,7 @@ read or a write of nothing is one, a stream that appends does at the
 file's end, a time before 1970 is none, a host's name that is no string
 is not handed out -- mutated.  Killed by test/run_wasip2.sh: test/wasip2's
 direct.c, sweep.c, times.c, traps.c and closed.c against wasmtime,
+realloc.wat for what the component's allocator is asked and held to,
 unguarded.wat for a string outside a memory that has no guard region
 behind it (behind a program's first memory a read past the end faults and
 traps as the host's own check would have), iomax.go for the bound of one
@@ -104,6 +105,12 @@ M = {
  'err_none': m('  u32 ec = error_code_of(h);\n  put8(vm, ret, 1);',
                '  u32 ec = error_code_of(h);\n  put8(vm, ret, 0);'),
  'err_name': m('EC_NAMES[error_code_of(h)]', 'EC_NAMES[0]'),
+ # ---- what the guest's allocator is asked for, and held to
+ # no room asked for where a list has nothing in it
+ 'alloc_nothing': m('static u64 guest_alloc(WarmInstance *vm, u32 align, u32 size) {\n',
+                    'static u64 guest_alloc(WarmInstance *vm, u32 align, u32 size) {\n  if (!size) return align;\n'),
+ 'alloc_aligned': m('  if (p & (align - 1)) contract("an allocation that cabi_realloc did not align");\n', ''),
+ 'alloc_inside': m('  if (!ok(vm, p, size)) warmc_trap(TRAP_MEM_OOB);\n  return p;', '  return p;'),
  # ---- random numbers
  'random_max': m('  if (len > RANDOM_MAX) contract("more random bytes than 64 MiB in one call");\n', ''),
  'random_max_off': m('  if (len > RANDOM_MAX) contract(', '  if (len >= RANDOM_MAX) contract('),
