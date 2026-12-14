@@ -7,6 +7,7 @@ match what the runtime archive was built with.  One copy, so they cannot drift.
 import os
 import platform
 import re
+import signal
 import subprocess
 import time
 
@@ -264,7 +265,11 @@ def cpu_seconds(pid):
     t = r.stdout.strip()
     if r.returncode != 0 or not t:
         return None
-    # [[dd-]hh:]mm:ss[.cc]: macOS prints 0:01.23, Linux 00:00:01
+    return ps_time(t)
+
+def ps_time(t):
+    """The seconds of ps's `time` column, [[dd-]hh:]mm:ss[.cc]: macOS prints
+    0:01.23, Linux 00:00:01."""
     days, _, t = t.rpartition("-")
     secs = 0.0
     for part in t.split(":"):
@@ -302,6 +307,84 @@ def communicate_limited(p, limit):
                 continue
             if cpu is None or cpu >= limit or late:
                 raise
+
+def group_cpu_seconds(pgid, seen):
+    """The CPU time the processes of the group PGID have had, as far as it
+    was looked at, or None where there is no reading it.  SEEN keeps each
+    one's last reading by its pid, so that one that has ended -- the compiler
+    a build started, and waited for -- counts with what it was last seen to
+    have had: ps shows a process its own time only, not its children's."""
+    if WINDOWS:
+        return None
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,time="],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) == 3 and f[1] == str(pgid):
+            try:
+                seen[f[0]] = ps_time(f[2])
+            except ValueError:
+                pass
+    return sum(seen.values())
+
+def run_limited(cmd, limit, cwd=None, env=None):
+    """subprocess.run(cmd, capture_output=True, text=True) of a command that
+    starts others -- a build, whose compilers are its children -- with LIMIT
+    seconds of CPU for all of them together, rather than of the clock.
+
+    It is communicate_limited's rule for a process tree.  The command leads
+    a process group of its own, whose CPU time is read as it runs
+    (group_cpu_seconds); when LIMIT of the clock is up and the group has had
+    less CPU than that, it is let go on, until it has had LIMIT or the clock
+    reaches wall_limit(LIMIT).  A build beside every other row of the check
+    only waits its turn: on CI's three macOS cores `zig build` of
+    example/jit/zig, 67 s of CPU with nothing of Zig's cached, was not done
+    after 2400 s (2026-12-10).  Then the whole group is killed -- the
+    command alone would leave its compiler running -- and
+    subprocess.TimeoutExpired raised, its `cpu` the CPU time read, or None,
+    and its `clock` the time it took.  Where no CPU time is read (Windows)
+    the clock alone decides, at LIMIT."""
+    if WINDOWS:
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=limit,
+                                  cwd=cwd, env=env)
+        except subprocess.TimeoutExpired as e:
+            e.cpu, e.clock = None, limit
+            raise
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         cwd=cwd, env=env, start_new_session=True)
+    start = time.monotonic()
+    wall = wall_limit(limit)
+    # often enough that a compiler of a few seconds is seen before it ends
+    step = min(5.0, max(0.05, limit / 4.0))
+    seen, cpu = {}, None
+    while True:
+        try:
+            out, err = p.communicate(timeout=step)
+            return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            now = group_cpu_seconds(p.pid, seen)
+            if now is not None:
+                cpu = now
+            clock = time.monotonic() - start
+            if clock < limit or (clock < wall and (cpu is None or cpu < limit)):
+                continue
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            out = err = None   # something of it left the group with the pipes
+        e = subprocess.TimeoutExpired(cmd, limit, output=out, stderr=err)
+        e.cpu, e.clock = cpu, clock
+        raise e
 
 def stack_of(pid, path):
     """Where a process past its time is, as macOS's sample sees it for a

@@ -2453,7 +2453,9 @@ nightly. `CHECK_BENCH=0` leaves out the benchmark corpora, as CI does,
 the sanitiser's, and `CHECK_TIMING=1` lists each row's wall and CPU time at
 the end. A compile's limit, `WARMC_TIMEOUT`, is CPU time: a compile that has
 not had that much CPU yet is waiting its turn rather than wedged, and goes on
-until it has, or until the clock reaches ten times the limit.
+until it has, or until the clock reaches ten times the limit. The builds and
+runs of the embedding examples (`test/run_jit_examples.py`) have theirs the
+same way, counted over the command and everything it starts.
 
 `make check` keeps what it can, each thing under exactly what it depends
 on. warmc's compiles go to `WARMC_CACHE=build/warmc-cache`.
