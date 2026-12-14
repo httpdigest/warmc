@@ -1,0 +1,18 @@
+== the machine's name is wasi.own.test
+-- nameserver 127.0.0.1|options timeout:1 attempts:1
+"short": 10.24.24.24 .
+"tld": 10.21.21.21 .
+-- nameserver 127.0.0.1|search|options timeout:1 attempts:1
+"short": 10.24.24.24 .
+-- nameserver 127.0.0.1|domain one.test|options timeout:1 attempts:1
+"short": name-unresolvable (and again)
+-- nameserver 127.0.0.1|options timeout:1 attempts:1 no-tld-query
+"tld": name-unresolvable (and again)
+== the questions: how often, of which server, over what, the type, the name
+      1 0 udp 1 short
+      1 0 udp 1 short.one.test
+      2 0 udp 1 short.own.test
+      1 0 udp 1 tld
+      2 0 udp 1 tld.own.test
+      2 0 udp 28 short.own.test
+      1 0 udp 28 tld

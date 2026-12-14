@@ -144,9 +144,9 @@ Hello world!
   symlinks resolved by hand, and an opt-in environment and TCP listener.
 - **WASI 0.2 and the Component Model.** warmc runs `wasi:cli` command
   components, such as TinyGo or Rust `wasm32-wasip2` output, against built-in
-  `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:io` and `wasi:random`
-  hosts. It also links multi-module components together, generating
-  canonical-ABI adapters between them.
+  `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:io`, `wasi:random` and
+  `wasi:sockets` hosts. It also links multi-module components together,
+  generating canonical-ABI adapters between them.
 - **Inspection tools.** You can dump a component's structure, its
   canonical-ABI layout, the generated adapter code, the resolved instance
   graph, the WIT it implies, or any WIT package.
@@ -219,7 +219,8 @@ through it.
 including the pinned dependencies cached there (the spec testsuite,
 `wasm-tools`, wasi-sdk, TeaVM and the Kotlin stdlib), which the targets that
 need them fetch again. `make asan` and `make tsan` build sanitiser versions of the
-compiler, `build/warmc-asan` and `build/warmc-tsan`.
+compiler, `build/warmc-asan` and `build/warmc-tsan`; `make asan` also builds
+`build/dns_test`, the Linux WASI 0.2 host's resolver under the sanitizers.
 
 ---
 
@@ -764,9 +765,11 @@ build/warmc --target macos --rt build/warmrt-macos.a --wasi -o app app.wasm
 
 The host implements the whole of `wasi:cli` (environment, exit, stdio,
 terminal), `wasi:clocks`, `wasi:filesystem` (types and preopens), `wasi:io`
-(error, poll and streams) and `wasi:random` (random, insecure and
-insecure-seed): 79 functions, which `rt/wasip2.c` lists. It accepts any
-`@0.2.x` interface version.
+(error, poll and streams), `wasi:random` (random, insecure and
+insecure-seed) and `wasi:sockets` (network, instance-network, tcp, udp,
+their create-socket interfaces and ip-name-lookup, without the unstable
+`network-error-code`): 137 functions, which `rt/wasip2.c` lists. It accepts
+any `@0.2.x` interface version.
 
 - One read or write moves at most what wasmtime's does, 2 MiB of a file and
   64 KiB of a standard stream, so a guest that does not loop over a short
@@ -815,11 +818,62 @@ insecure-seed): 79 functions, which `rt/wasip2.c` lists. It accepts any
   (`CLOCK_UPTIME_RAW` on macOS), the wall clock's the system's.
 - The insecure random numbers are the system's generator's too, and
   `insecure-seed` is one value for the life of the program.
+- A socket is wasmtime's where a program can tell: the states it goes
+  through and what each call answers in each, the order a call's checks are
+  made in, the addresses that are refused before the host is asked, the
+  names of the host's errors, and what traps. The host has the guest's
+  thread and no other, so a connect that is under way, a write the kernel
+  did not take whole and a datagram it did not take at all are kept with the
+  socket and pushed on whenever the guest calls in, and while it waits in a
+  poll.
+- `resolve-addresses` reads a name as a URL's host is read, as wasmtime
+  does: an IPv6 address, in brackets or bare, an IPv4 address in any form a
+  URL may write one in (`0x7f.1`), or a domain's name, which is looked up
+  then and there: the stream that comes back is ready, with every address
+  or with the failure. A name with a character outside ASCII is
+  `invalid-argument` (wasmtime writes it as IDNA does and looks that up).
+- On macOS the system's resolver looks a domain's name up. A Linux program
+  from warmc links no libc, so there the host has a resolver of its own,
+  which does what glibc's does for such a lookup:
+  - `/etc/hosts` is read first, and a name it has is not asked about; it
+    may have one longer than any a server can be asked about.
+  - `/etc/resolv.conf` is read as glibc reads it: up to three `nameserver`
+    lines (127.0.0.1 with none), each an IPv4 address as `inet_aton` reads
+    one or an IPv6 one, which may have a zone; the list of the last `search`
+    line or the one domain of a `domain` line, and with neither the domain
+    of the machine's own name; and of the `options` `ndots`, `timeout`,
+    `attempts`, `no-aaaa`, `use-vc` and `no-tld-query`.
+  - A name with fewer dots than `ndots` is asked about under each search
+    domain before it is asked about as it is, any other name after, and a
+    name that ends in a dot only as it is. The search goes on past a domain
+    the name is not in or whose servers say they failed, and ends at one
+    they refuse to answer about or say nothing about.
+  - Each server is asked for the A and the AAAA records over UDP, and over
+    TCP where the answer did not fit; one that does not answer in `timeout`
+    seconds, or says it cannot, is passed over for the next, `attempts`
+    times round.
+  - The addresses that can be reached from the machine come before the
+    others, and among them IPv6 before IPv4.
+
+  It does not read `/etc/nsswitch.conf`, `/etc/gai.conf` or the variables
+  `RES_OPTIONS` and `LOCALDOMAIN`, the first server is always the first
+  asked (there is no `rotate`), and each question is waited `timeout`
+  seconds for, whichever server it went to. Where glibc gives a server up at
+  a datagram that is no whole answer, this resolver waits for the answer
+  that may follow, and it takes no address from a record that is not of the
+  class IN.
 
 The program takes `--dir`, `--env` and `--inherit-env` as a preview 1 one
-does, but not `--tcplisten`, which goes to the guest's arguments. There is no
-WASI 0.2 host for Windows. warmc refuses to build a command component
-without `--wasi` (or `-c`).
+does, but not `--tcplisten`, which goes to the guest's arguments. The
+network is given by wasmtime's `-S` switches, written as arguments:
+`--inherit-network` gives TCP, UDP and every address, `--tcp` and `--udp`
+the one kind of socket, and `--allow-ip-name-lookup` the lookup of names.
+Each may end in `=y` or `=n`, so `--inherit-network --udp=n` is the network
+without UDP. Without `--inherit-network` no address is allowed: a socket
+that `--tcp` alone gives can be made, and binding or connecting it is
+`access-denied`. An argument that is not one of these to the letter is the
+program's own. There is no WASI 0.2 host for Windows. warmc refuses to build
+a command component without `--wasi` (or `-c`).
 
 The exit status is `0` or `1`, from `run`'s result, unless the component
 calls `wasi:cli/exit`'s `exit-with-code` with another (Rust's
@@ -2533,7 +2587,7 @@ make conformance    # write CONFORMANCE.md: spec results grouped by proposal
 make fuzz           # random modules vs wasm-interp (FUZZ_SEED, FUZZ_COUNT)
 make check-combos   # the cases, traps and GC tests with every triple of passes turned off and on in all combinations, the language corpora with every pair
 make gc-jitter      # GC schedule sweep with randomised collector delays (gc-jitter-full: every mode under every seed)
-make check-linux    # run the GC tests, the WASI host's sockets and stdio flags (test/run_wasi_linux.sh), and on a macOS host with tinygo the TinyGo WASI corpus, as real Linux binaries in a pinned Debian (podman/docker arm64; `test/linux_image.sh` pins it)
+make check-linux    # run the GC tests, the WASI hosts' sockets, stdio flags and resolver (test/run_wasi_linux.sh, in containers with no network, the resolver against name servers of the test's own), and on a macOS host with tinygo the TinyGo WASI corpus, as real Linux binaries in a pinned Debian (podman/docker arm64; `test/linux_image.sh` pins it)
 make check-tools    # fetch the pinned tools make check uses, alone
 make check-mutants  # every mutant of the transforms under test/mutants killed by the tests (test/mutate.py)
 ```
@@ -2638,6 +2692,24 @@ Most of the suite is **differential**. warmc's output is compared with:
   compute what the 32-bit one does
 - wasmtime, for WASI preview 1 and 0.2 programs (stdout, stderr, exit code and
   the resulting directory tree), and for linked components (`test/run_clink.py`)
+- wasmtime again, for `wasi:sockets` (`test/wasip2/sockets.c`): every call
+  in every state of a socket, the addresses, the options, the streams, the
+  datagrams, the names, what a program not given the network is told and
+  what traps, line for line. Every peer is on the loopback: the program's
+  own, and one of the suite's (`test/wasip2/sockpeer.py`) that reads only
+  when the program has gone on to wait, to drop the connection or to shut
+  it down, for the bytes a write left with the host. On macOS the runs are
+  made in a sandbox that has the loopback and nothing else
+  (`test/wasip2/loopback.sb`)
+- what glibc's resolver does, for the Linux host's own, in a Linux
+  container with no network (`test/wasip2/fakedns.sh`, part of `make
+  check-linux`): `/etc/hosts` and `/etc/resolv.conf` written line by line,
+  and name servers of the test's own (`test/wasip2/fakedns.py`) that answer
+  as they should and as they should not, and say afterwards what they were
+  asked, over which transport and how often. The row holds the host to
+  `test/wasip2/fakedns.expect`; given a wasmtime for Linux and the
+  component, the script asks glibc behind it the same and prints the lines
+  where the two differ
 - wasmtime, for the benchmark corpora in Go, Rust, Zig, AssemblyScript,
   Kotlin, Java, C, C++ and Haskell; four of them also with `-fdead-frames`,
   and four with `-fexact-trap`
@@ -2829,6 +2901,13 @@ The other rows check what has no second engine to compare with:
   without load barriers (`test/run_nobar.sh`)
 - the compiler under AddressSanitizer and ThreadSanitizer (`run_asan.sh`,
   `run_tsan.sh`)
+- the Linux host's resolver under AddressSanitizer, built for the machine
+  the tests run on and put before files, a clock and name servers made up
+  for it (`test/dns_test.c`, `test/run_dns.py`): every answer of a list cut
+  at every length, bytes changed at random, and what no real server shows --
+  the longest wait, a server that is not there, a name longer than a
+  question holds. No read past an answer's end, nothing left open or not
+  freed, no question that is none
 
 Five phases run last, each alone, because they need a quiet machine or would
 load it for the others: the collector's pause check; the Go- and GHC-shaped
@@ -2916,6 +2995,8 @@ rt/             the runtime linked into every program and shared library
   wasi.c wasi.wat                         WASI preview 1 host
   wasifs.c wasifs.h                       the filesystem of both WASI hosts
   wasip2.c                                WASI 0.2 host
+  wasip2sock.inc wasip2name.inc           its wasi:sockets, and what a name is to them
+  wasip2dns.inc                           the resolver of the Linux one
   linuxposix.c                            the WASI hosts' POSIX calls over Linux syscalls
   win.inc winposix.c                      Windows platform layer
   warm_rt.h                               the embedding API
@@ -2939,8 +3020,9 @@ Makefile        the build, the pinned dependencies and the test targets
   threads at once, and a library takes calls from several threads.)
 - **No WASI 0.2 on Windows.** On Windows, the preview 1 host has no
   sockets, so `--tcplisten` fails there.
-- **WASI 0.2** has no `wasi:sockets` or `wasi:http` (see [WASI 0.2 command
-  components](#wasi-02-command-components)); any other `wasi:*` call traps.
+- **WASI 0.2** has no `wasi:http` (see [WASI 0.2 command
+  components](#wasi-02-command-components)); a call of a `wasi:*` function
+  the host does not have traps.
 - **Components** compile only when every import is WASI 0.2 and every
   non-`run` export uses only 32-bit and 64-bit integers. The canonical ABI is
   32-bit only. The async, threading and error-context built-ins are refused,

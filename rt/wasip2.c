@@ -14,6 +14,12 @@ extern int isatty(int);
 #define RT_DIRSTREAM     (WARMC_RES_HOST + 5)
 #define RT_TERM_INPUT    (WARMC_RES_HOST + 6)
 #define RT_TERM_OUTPUT   (WARMC_RES_HOST + 7)
+#define RT_NETWORK       (WARMC_RES_HOST + 8)
+#define RT_TCP           (WARMC_RES_HOST + 9)
+#define RT_UDP           (WARMC_RES_HOST + 10)
+#define RT_UDP_IN        (WARMC_RES_HOST + 11)
+#define RT_UDP_OUT       (WARMC_RES_HOST + 12)
+#define RT_RESOLVE       (WARMC_RES_HOST + 13)
 
 #define EC_ACCESS        0
 #define EC_BADF          3
@@ -44,6 +50,9 @@ extern int isatty(int);
    bytes it has moved since are the whole of where it is.  Rust's std reaches
    files this way and never calls descriptor.read or descriptor.write, which
    is how tinygo reaches them. */
+typedef struct TcpSock TcpSock;
+typedef struct UdpSock UdpSock;
+
 typedef struct {
   int fd;
   u8 input;
@@ -52,6 +61,8 @@ typedef struct {
   u8 append;
   u64 pos;
   u32 children;   /* pollables subscribed to it and not yet dropped */
+  TcpSock *sock;  /* the connection it is one direction of, or none: a
+                     socket's stream is the socket's (rt/wasip2sock.inc) */
 } Stream;
 
 /* How much one call moves at the most.  The interfaces leave that to the
@@ -212,6 +223,7 @@ static Stream *stream_make(int fd, u8 input, u8 no_close, u8 seekable,
   s->append = append;
   s->pos = pos;
   s->children = 0;
+  s->sock = 0;
   return s;
 }
 
@@ -222,11 +234,62 @@ static u64 stdio_handle(int fd, u8 input) {
 
 static u32 ec_of_host(int e);
 
+/* warmc passes the arguments past the eighth in 16-byte slots, so a
+   parameter there is declared as something that fills one (as path_open's
+   are in rt/wasi.c): a u64 would be read from the half of a slot the caller
+   did not write.  An i32 there is the slot's low four bytes and no more --
+   the caller writes those alone, and the rest are what an earlier call
+   left. */
+typedef unsigned __int128 wide_arg;
+
+static u64 arg32(wide_arg a) { return (u64)a & 0xffffffffu; }
+
+extern int poll(void *fds, unsigned nfds, int timeout);
+extern int nanosleep(const void *req, void *rem);
+
+/* What a pollable is of: a clock's deadline, a descriptor that can be read
+   or written, or one of the things a socket waits for. */
+#define POLL_TIMER   0
+#define POLL_READ    1
+#define POLL_WRITE   2
+#define POLL_TCP     3   /* a tcp-socket: its connect, or a connection to accept */
+#define POLL_TCP_IN  4   /* a connection's input stream */
+#define POLL_TCP_OUT 5   /* ... and its output stream */
+#define POLL_NOW     6   /* ready whenever it is asked */
+#define POLL_UDP_IN  7   /* datagrams to receive */
+#define POLL_UDP_OUT 8   /* room to send one */
+
+typedef struct {
+  u8 kind;
+  int fd;
+  u64 deadline;
+  u32 *owner;       /* its parent's count of children, or none */
+  void *of;         /* the socket or the datagram stream it is of */
+} Pollable;
+
+typedef struct { int fd; short ev; short rev; } HPollFd;
+
+/* A pollable is a child of what it was subscribed to, which is not dropped
+   before it: the parent counts its children. */
+static u64 pollable_new(u8 kind, int fd, u64 deadline, u32 *owner, void *of) {
+  Pollable *p = malloc(sizeof *p);
+  if (!p) warmc_trap(TRAP_HEAP_OOM);
+  p->kind = kind;
+  p->fd = fd;
+  p->deadline = deadline;
+  p->owner = owner;
+  p->of = of;
+  if (owner) (*owner)++;
+  return warmc_res_lower_own(RT_POLLABLE, (u64)(uptr)p);
+}
+
+#include "wasip2sock.inc"
 /* A result<T, stream-error> has its payload at `at`: 4 where T is nothing
-   or a list, 8 where it is a u64.  An error resource is the
-   wasi:filesystem error-code of the operation that failed -- every stream
-   of this host is a descriptor's -- which filesystem-error-code hands back
-   and error.to-debug-string names. */
+   or a list, 8 where it is a u64.  An error resource is the error-code of
+   the operation that failed: wasi:filesystem's where the stream is a
+   descriptor's, which filesystem-error-code hands back, and wasi:sockets'
+   (with ERR_NET) where it is a connection's; error.to-debug-string names
+   either. */
 static void stream_ok(WarmInstance *vm, u64 ret) { put8(vm, ret, 0); }
 
 static void stream_closed(WarmInstance *vm, u64 ret, u32 at) {
@@ -238,6 +301,12 @@ static void stream_failed(WarmInstance *vm, u64 ret, u32 at, u32 ec) {
   put8(vm, ret, 1);
   put8(vm, ret + at, 0);
   put32(vm, ret + at + 4, warmc_res_lower_own(RT_ERROR, ec));
+}
+
+/* what a call on a stream came to, where that is not ok (SK_*) */
+static void stream_end(WarmInstance *vm, u64 ret, u32 at, int k, u32 ec) {
+  if (k == SK_CLOSED) stream_closed(vm, ret, at);
+  else stream_failed(vm, ret, at, ec);
 }
 
 static u64 p2_exit(WarmInstance *vm, u64 status) {
@@ -268,7 +337,13 @@ static u64 p2_stream_drop(WarmInstance *vm, u64 h, u32 rt) {
     warmc_trap(TRAP_UNREACHABLE);
   }
   Stream *s = (Stream *)(uptr)warmc_res_drop(rt, (u32)h, &owned);
-  if (s && !s->no_close) close(s->fd);
+  if (s && s->sock) {
+    /* the connection is the socket's, which lives on */
+    if (!s->input) tcp_out_dropped(s->sock);
+    s->sock->children--;
+  } else if (s && !s->no_close) {
+    close(s->fd);
+  }
   free(s);
   return 0;
 }
@@ -293,11 +368,12 @@ static u32 error_code_of(u64 h) {
   return ec;
 }
 
-/* wasi:filesystem/types.filesystem-error-code: some, always -- there is no
-   error here that is not a descriptor's. */
+/* wasi:filesystem/types.filesystem-error-code: some, where the error is a
+   descriptor's, and none where it is a connection's. */
 static u64 p2_filesystem_error_code(WarmInstance *vm, u64 h, u64 ret) {
   ret = result_at(vm, ret, 2, 1);
   u32 ec = error_code_of(h);
+  if (ec & ERR_NET) { put8(vm, ret, 0); return 0; }
   put8(vm, ret, 1);
   put8(vm, ret + 1, (u8)ec);
   return 0;
@@ -316,9 +392,18 @@ static const char *const EC_NAMES[37] = {
   "cross-device",
 };
 
+static const char *const NE_NAMES[21] = {
+  "unknown", "access-denied", "not-supported", "invalid-argument", "out-of-memory",
+  "timeout", "concurrency-conflict", "not-in-progress", "would-block", "invalid-state",
+  "new-socket-limit", "address-not-bindable", "address-in-use", "remote-unreachable",
+  "connection-refused", "connection-reset", "connection-aborted", "datagram-too-large",
+  "name-unresolvable", "temporary-resolver-failure", "permanent-resolver-failure",
+};
+
 static u64 p2_error_debug_string(WarmInstance *vm, u64 h, u64 ret) {
   ret = result_at(vm, ret, 8, 4);
-  const char *name = EC_NAMES[error_code_of(h)];
+  u32 ec = error_code_of(h);
+  const char *name = ec & ERR_NET ? NE_NAMES[ec & 0xff] : EC_NAMES[ec];
   put_string(vm, ret, name, cstrlen(name));
   return 0;
 }
@@ -373,15 +458,33 @@ static void stream_put_failed(WarmInstance *vm, u64 ret, u32 at, u32 ec) {
   else stream_failed(vm, ret, at, ec);
 }
 
+/* a list of bytes, lifted: one that is not in the memory is no list, and
+   the canonical ABI traps */
+static const char *bytes_at(WarmInstance *vm, u64 ptr, u64 len) {
+  if (!ok(vm, ptr, len)) warmc_trap(TRAP_MEM_OOB);
+  return (const char *)vm->mem_base + ptr;
+}
+
 static u64 stream_write(WarmInstance *vm, Stream *s, u64 ptr, u64 len,
                         u64 ret) {
-  /* a list that is not in the memory is no list: the canonical ABI traps */
-  if (!ok(vm, ptr, len)) warmc_trap(TRAP_MEM_OOB);
+  const char *p = bytes_at(vm, ptr, len);
   u32 ec = 0;
-  if (stream_put(s, vm->mem_base + ptr, len, &ec) < 0)
+  if (stream_put(s, p, len, &ec) < 0)
     stream_put_failed(vm, ret, 4, ec);
   else
     stream_ok(vm, ret);
+  return 0;
+}
+
+/* The same of a connection's stream, where a write is of what the last
+   check-write permitted and no more, and a blocking one waits for the
+   permit and for the bytes to be with the host. */
+static u64 sock_write(WarmInstance *vm, TcpSock *t, const void *p, u64 len, int all,
+                      u64 ret) {
+  u32 ec = 0;
+  int k = all ? tcp_out_all(t, p, len, &ec) : tcp_out(t, p, len, &ec);
+  if (k) stream_end(vm, ret, 4, k, ec);
+  else stream_ok(vm, ret);
   return 0;
 }
 
@@ -397,6 +500,7 @@ static u64 p2_write_and_flush(WarmInstance *vm, u64 self, u64 ptr, u64 len,
   len &= 0xffffffffu;
   if (len > BLOCKING_WRITE_MAX)
     contract("blocking-write-and-flush of more than 4096 bytes");
+  if (s->sock) return sock_write(vm, s->sock, bytes_at(vm, ptr, len), len, 1, ret);
   return stream_write(vm, s, ptr, len, ret);
 }
 
@@ -413,6 +517,7 @@ static u64 p2_stream_write(WarmInstance *vm, u64 self, u64 ptr, u64 len,
   Stream *s = stream_of(RT_OUTPUT_STREAM, self);
   ptr &= 0xffffffffu;
   len &= 0xffffffffu;
+  if (s->sock) return sock_write(vm, s->sock, bytes_at(vm, ptr, len), len, 0, ret);
   if (len > io_max(s)) contract("a write of more than check-write permits");
   return stream_write(vm, s, ptr, len, ret);
 }
@@ -435,9 +540,26 @@ static u64 stream_write_zeroes(WarmInstance *vm, Stream *s, u64 len, u64 ret) {
   return 0;
 }
 
+/* ... which a connection's stream is asked for there and then, as
+   wasmtime's is: what an earlier check-write said does not count. */
 static u64 p2_write_zeroes(WarmInstance *vm, u64 self, u64 len, u64 ret) {
   ret = result_at(vm, ret, 12, 4);
   Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  if (s->sock) {
+    u64 permit = 0;
+    u32 ec = 0;
+    int k = tcp_check(s->sock, &permit, &ec);
+    if (k) { stream_end(vm, ret, 4, k, ec); return 0; }
+    /* a write of as many bytes would trap as well: this is before the
+       zeroes are made, which may be more than there is memory for */
+    if (len > permit) contract("more zeroes than check-write permits");
+    char *z = malloc(len ? (usz)len : 1);
+    if (!z) warmc_trap(TRAP_HEAP_OOM);
+    for (u64 i = 0; i < len; i++) z[i] = 0;
+    sock_write(vm, s->sock, z, len, 0, ret);
+    free(z);
+    return 0;
+  }
   if (len > io_max(s)) contract("more zeroes than check-write permits");
   return stream_write_zeroes(vm, s, len, ret);
 }
@@ -448,14 +570,19 @@ static u64 p2_blocking_write_zeroes(WarmInstance *vm, u64 self, u64 len,
   Stream *s = stream_of(RT_OUTPUT_STREAM, self);
   if (len > BLOCKING_WRITE_MAX)
     contract("blocking-write-zeroes-and-flush of more than 4096 bytes");
+  if (s->sock) return sock_write(vm, s->sock, g_zeroes, len, 1, ret);
   return stream_write_zeroes(vm, s, len, ret);
 }
 
 static u64 p2_check_write(WarmInstance *vm, u64 self, u64 ret) {
   ret = result_at(vm, ret, 16, 8);
   Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  u64 permit = io_max(s);
+  u32 ec = 0;
+  int k = s->sock ? tcp_check(s->sock, &permit, &ec) : SK_OK;
+  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }
   put8(vm, ret, 0);
-  put64(vm, ret + 8, io_max(s));
+  put64(vm, ret + 8, permit);
   return 0;
 }
 
@@ -491,11 +618,32 @@ static u64 p2_drop_term_out(WarmInstance *vm, u64 h) {
   return 0;
 }
 
+/* What was written is with the host when the write comes back, but for a
+   connection's, where flush still has nothing to hurry -- the bytes go as
+   the kernel takes them -- and blocking-flush waits until they have gone
+   and more may be written. */
+static u64 stream_flush(WarmInstance *vm, u64 self, u64 ret, int block) {
+  Stream *s = stream_of(RT_OUTPUT_STREAM, self);
+  u32 ec = 0;
+  int k = SK_OK;
+  if (s->sock) {
+    u64 permit = 0;
+    k = tcp_flush(s->sock, &ec);
+    if (!k && block) k = tcp_write_ready(s->sock, &permit, &ec);
+  }
+  if (k) stream_end(vm, ret, 4, k, ec);
+  else stream_ok(vm, ret);
+  return 0;
+}
+
 static u64 p2_flush(WarmInstance *vm, u64 self, u64 ret) {
   ret = result_at(vm, ret, 12, 4);
-  stream_of(RT_OUTPUT_STREAM, self);
-  stream_ok(vm, ret);
-  return 0;
+  return stream_flush(vm, self, ret, 0);
+}
+
+static u64 p2_blocking_flush(WarmInstance *vm, u64 self, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  return stream_flush(vm, self, ret, 1);
 }
 
 /* What one read of an input stream gives: at most len bytes and at most
@@ -514,6 +662,7 @@ static long stream_take(Stream *s, u64 len, char **out, u32 *ec) {
     r = pread(s->fd, buf, (usz)len, (long long)s->pos);
     e = h_errno;
   } else {
+    net_wait_read(s->fd);
     r = warmc_rt_read(s->fd, buf, (usz)len);
     e = (int)-r;
   }
@@ -523,58 +672,112 @@ static long stream_take(Stream *s, u64 len, char **out, u32 *ec) {
   return r;
 }
 
-static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
-  ret = result_at(vm, ret, 12, 4);
+/* One read of a stream of either kind: SK_OK with the bytes, which are
+   none only where none were asked for or a connection has none now and
+   the read does not wait. */
+static int stream_in(Stream *s, u64 len, int block, char **out, u64 *n, u32 *ec) {
+  if (s->sock) return tcp_in(s->sock, len, block, out, n, ec);
+  long r = stream_take(s, len, out, ec);
+  if (r < 0) return SK_FAILED;
+  if (!r && len) { free(*out); *out = 0; return SK_CLOSED; }
+  *n = (u64)r;
+  return SK_OK;
+}
+
+static u64 stream_read(WarmInstance *vm, u64 self, u64 len, u64 ret, int block) {
   Stream *s = stream_of(RT_INPUT_STREAM, self);
   char *buf;
+  u64 n = 0;
   u32 ec = 0;
-  long r = stream_take(s, len, &buf, &ec);
-  if (r < 0) { stream_failed(vm, ret, 4, ec); return 0; }
-  if (!r && len) { free(buf); stream_closed(vm, ret, 4); return 0; }
+  int k = stream_in(s, len, block, &buf, &n, &ec);
+  if (k) { stream_end(vm, ret, 4, k, ec); return 0; }
 
   put8(vm, ret, 0);
-  u64 p = put_bytes(vm, buf, (u64)r);
+  u64 p = put_bytes(vm, buf, n);
   free(buf);
   put32(vm, ret + 4, (u32)p);
-  put32(vm, ret + 8, (u32)r);
+  put32(vm, ret + 8, (u32)n);
   return 0;
 }
 
+static u64 p2_blocking_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  return stream_read(vm, self, len, ret, 1);
+}
+
+/* read is what a connection has now, and of a file or a standard stream
+   what blocking-read is: there the host's read is the wait. */
+static u64 p2_input_read(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 12, 4);
+  return stream_read(vm, self, len, ret, 0);
+}
+
 /* skip and blocking-skip: a read whose bytes nobody wants. */
-static u64 p2_skip(WarmInstance *vm, u64 self, u64 len, u64 ret) {
-  ret = result_at(vm, ret, 16, 8);
+static u64 stream_skip(WarmInstance *vm, u64 self, u64 len, u64 ret, int block) {
   Stream *s = stream_of(RT_INPUT_STREAM, self);
   char *buf;
+  u64 n = 0;
   u32 ec = 0;
-  long r = stream_take(s, len, &buf, &ec);
+  int k = stream_in(s, len, block, &buf, &n, &ec);
+  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }
   free(buf);
-  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }
-  if (!r && len) { stream_closed(vm, ret, 8); return 0; }
   put8(vm, ret, 0);
-  put64(vm, ret + 8, (u64)r);
+  put64(vm, ret + 8, n);
   return 0;
+}
+
+static u64 p2_skip(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  return stream_skip(vm, self, len, ret, 0);
+}
+
+static u64 p2_blocking_skip(WarmInstance *vm, u64 self, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  return stream_skip(vm, self, len, ret, 1);
 }
 
 /* splice and blocking-splice: one read of the source, of no more than was
    asked for and no more than the destination's check-write permits, written
    to the destination whole.  The source's end is the call's, as wasmtime has
    it: the error is `closed` though the destination is open. */
-static u64 p2_splice(WarmInstance *vm, u64 self, u64 src, u64 len, u64 ret) {
-  ret = result_at(vm, ret, 16, 8);
+static u64 stream_splice(WarmInstance *vm, u64 self, u64 src, u64 len, u64 ret,
+                         int block) {
   Stream *d = stream_of(RT_OUTPUT_STREAM, self);
   Stream *s = stream_of(RT_INPUT_STREAM, src);
-  if (len > io_max(d)) len = io_max(d);
-  char *buf;
+  u64 permit = io_max(d), n = 0;
   u32 ec = 0;
-  long r = stream_take(s, len, &buf, &ec);
-  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }
-  if (!r && len) { free(buf); stream_closed(vm, ret, 8); return 0; }
-  int bad = stream_put(d, buf, (u64)r, &ec);
+  int k = SK_OK;
+  if (d->sock)
+    k = block ? tcp_write_ready(d->sock, &permit, &ec) : tcp_check(d->sock, &permit, &ec);
+  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }
+  if (len > permit) len = permit;
+  char *buf = 0;
+  /* nothing to move is nothing asked of the source */
+  if (len) k = stream_in(s, len, block, &buf, &n, &ec);
+  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }
+  if (d->sock) {
+    k = block ? tcp_out_all(d->sock, buf, n, &ec)
+              : n ? tcp_out(d->sock, buf, n, &ec) : SK_OK;
+  } else if (stream_put(d, buf, n, &ec) < 0) {
+    free(buf);
+    stream_put_failed(vm, ret, 8, ec);
+    return 0;
+  }
   free(buf);
-  if (bad) { stream_put_failed(vm, ret, 8, ec); return 0; }
+  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }
   put8(vm, ret, 0);
-  put64(vm, ret + 8, (u64)r);
+  put64(vm, ret + 8, n);
   return 0;
+}
+
+static u64 p2_splice(WarmInstance *vm, u64 self, u64 src, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  return stream_splice(vm, self, src, len, ret, 0);
+}
+
+static u64 p2_blocking_splice(WarmInstance *vm, u64 self, u64 src, u64 len, u64 ret) {
+  ret = result_at(vm, ret, 16, 8);
+  return stream_splice(vm, self, src, len, ret, 1);
 }
 
 static u64 p2_random_u64(WarmInstance *vm) {
@@ -615,42 +818,6 @@ static u64 p2_insecure_seed(WarmInstance *vm, u64 ret) {
   return 0;
 }
 
-extern int poll(void *fds, unsigned nfds, int timeout);
-extern int nanosleep(const void *req, void *rem);
-
-#define POLL_TIMER 0
-#define POLL_READ  1
-#define POLL_WRITE 2
-
-typedef struct {
-  u8 kind;
-  int fd;
-  u64 deadline;
-  Stream *parent;   /* the stream whose descriptor it polls, or none */
-} Pollable;
-
-typedef struct { int fd; short ev; short rev; } HPollFd;
-
-static u64 pollable_new(u8 kind, int fd, u64 deadline, Stream *parent) {
-  Pollable *p = malloc(sizeof *p);
-  if (!p) warmc_trap(TRAP_HEAP_OOM);
-  p->kind = kind;
-  p->fd = fd;
-  p->deadline = deadline;
-  p->parent = parent;
-  if (parent) parent->children++;
-  return warmc_res_lower_own(RT_POLLABLE, (u64)(uptr)p);
-}
-
-static int pollable_ready(const Pollable *p) {
-  if (p->kind == POLL_TIMER) return warmc_rt_nanos(0) >= p->deadline;
-  HPollFd f;
-  f.fd = p->fd;
-  f.ev = p->kind == POLL_READ ? 1 : 4;
-  f.rev = 0;
-  return poll(&f, 1, 0) > 0;
-}
-
 /* In slices of at most a day, whose seconds fit a long where it is 32 bits
    (Windows): a deadline years away sleeps rather than spinning. */
 static void sleep_ns(u64 ns) {
@@ -666,32 +833,151 @@ static void sleep_ns(u64 ns) {
   }
 }
 
-static void pollable_block(const Pollable *p) {
-  if (p->kind == POLL_TIMER) {
-    u64 now = warmc_rt_nanos(0);
-    if (now < p->deadline) sleep_ns(p->deadline - now);
-    return;
+/* A pollable, looked at: 1 where it is ready.  Where it is not, what would
+   make it so is said: a descriptor's event in *f (whose fd is -1 where
+   there is none), or the clock's reaching *when.  A look is also where
+   what a socket has under way is moved on -- a connect asked of the host
+   or found done, a write seen to be finished, a kept datagram sent. */
+static int pollable_step(Pollable *p, u64 now, HPollFd *f, u64 *when) {
+  f->fd = -1;
+  f->ev = 0;
+  f->rev = 0;
+  switch (p->kind) {
+    case POLL_TIMER:
+      if (now >= p->deadline) return 1;
+      *when = p->deadline;
+      return 0;
+    case POLL_NOW:
+      return 1;
+    case POLL_READ:
+    case POLL_WRITE:
+      f->fd = p->fd;
+      f->ev = p->kind == POLL_READ ? 1 : 4;
+      break;
+    case POLL_TCP: {
+      /* a connect under way is waited for, and by a socket that listens a
+         connection to accept; a socket with neither has nothing to wait
+         for */
+      TcpSock *t = p->of;
+      if (t->op == OP_CONNECT) {
+        tcp_connect_step(t);
+        if (t->state != TS_CONNECTING) return 1;
+        f->fd = t->fd;
+        f->ev = 4;
+        return 0;
+      }
+      if (t->op != OP_NONE || !t->listener) return 1;
+      f->fd = t->fd;
+      f->ev = 1;
+      break;
+    }
+    case POLL_TCP_IN: {
+      TcpSock *t = p->of;
+      if (t->rd_closed) return 1;
+      f->fd = t->fd;
+      f->ev = 1;
+      break;
+    }
+    case POLL_TCP_OUT: {
+      TcpSock *t = p->of;
+      tcp_observe(t);
+      if (t->wr == WR_CLOSED) return 1;
+      f->fd = t->fd;
+      f->ev = 4;
+      if (t->wr != WR_READY) return 0;
+      break;
+    }
+    case POLL_UDP_IN:
+      f->fd = ((UdpIn *)p->of)->s->fd;
+      f->ev = 1;
+      break;
+    default: {
+      UdpOut *o = p->of;
+      udp_out_step(o);
+      if (!o->pending) return 1;
+      f->fd = o->s->fd;
+      f->ev = 4;
+      return 0;
+    }
   }
-  HPollFd f;
-  f.fd = p->fd;
-  f.ev = p->kind == POLL_READ ? 1 : 4;
-  f.rev = 0;
-  while (poll(&f, 1, -1) < 0 && h_errno == 4) f.rev = 0;
+  int ready = poll(f, 1, 0) > 0;
+  f->rev = 0;
+  return ready;
+}
+
+/* Which of some pollables are ready, waiting until one is: their numbers
+   in the list, in its order, and how many.  Each is looked at; where none
+   is ready the wait is for every descriptor that would make one so and for
+   the sockets with bytes still to send, and its bound is the soonest
+   timer's deadline, every round from the clock as it is then. */
+static u32 pollables_wait(Pollable **ps, u32 len, u32 *hit) {
+  HPollFd few[8];
+  HPollFd *fds = few;
+  u32 cap = sizeof few / sizeof few[0];
+  u32 n = 0;
+  for (;;) {
+    net_pump();
+    if (len + g_nbusy > cap) {
+      if (fds != few) free(fds);
+      cap = len + g_nbusy;
+      fds = malloc(sizeof(HPollFd) * cap);
+      if (!fds) warmc_trap(TRAP_HEAP_OOM);
+    }
+    n = 0;
+    u32 nfd = 0;
+    u64 now = warmc_rt_nanos(0);
+    u64 soonest = 0;
+    int have_timer = 0;
+    for (u32 i = 0; i < len; i++) {
+      u64 when = 0;
+      if (pollable_step(ps[i], now, &fds[nfd], &when)) { hit[n++] = i; continue; }
+      if (fds[nfd].fd >= 0) {
+        nfd++;
+      } else if (!have_timer || when < soonest) {
+        soonest = when;
+        have_timer = 1;
+      }
+    }
+    if (n) break;
+    for (TcpSock *t = g_busy; t; t = t->next_busy) {
+      fds[nfd].fd = t->fd;
+      fds[nfd].ev = 4;
+      fds[nfd].rev = 0;
+      nfd++;
+    }
+    if (!nfd) {
+      if (!have_timer) break;
+      sleep_ns(soonest - now);
+      continue;
+    }
+    /* the wait ends at the soonest timer, at most a day on: poll's
+       milliseconds are an int.  Whatever ends it, the next round looks at
+       everything again. */
+    u64 wait_ms = have_timer ? (soonest - now + 999999ull) / 1000000ull : 0;
+    if (wait_ms > 86400000ull) wait_ms = 86400000ull;
+    poll(fds, nfd, have_timer ? (int)wait_ms : -1);
+  }
+  if (fds != few) free(fds);
+  return n;
 }
 
 /* a duration past the end of the clock's range is at its end */
 static u64 p2_subscribe_duration(WarmInstance *vm, u64 ns) {
   u64 now = warmc_rt_nanos(0);
-  return pollable_new(POLL_TIMER, -1, ns > ~(u64)0 - now ? ~(u64)0 : now + ns, 0);
+  return pollable_new(POLL_TIMER, -1, ns > ~(u64)0 - now ? ~(u64)0 : now + ns, 0, 0);
 }
 
 static u64 p2_subscribe_instant(WarmInstance *vm, u64 when) {
-  return pollable_new(POLL_TIMER, -1, when, 0);
+  return pollable_new(POLL_TIMER, -1, when, 0, 0);
 }
 
 static u64 p2_stream_subscribe(WarmInstance *vm, u64 self, u32 rt) {
   Stream *s = stream_of(rt, self);
-  return pollable_new(rt == RT_INPUT_STREAM ? POLL_READ : POLL_WRITE, s->fd, 0, s);
+  if (s->sock)
+    return pollable_new(rt == RT_INPUT_STREAM ? POLL_TCP_IN : POLL_TCP_OUT, -1, 0,
+                        &s->children, s->sock);
+  return pollable_new(rt == RT_INPUT_STREAM ? POLL_READ : POLL_WRITE, s->fd, 0,
+                      &s->children, 0);
 }
 
 static u64 p2_input_subscribe(WarmInstance *vm, u64 self) {
@@ -702,33 +988,38 @@ static u64 p2_output_subscribe(WarmInstance *vm, u64 self) {
   return p2_stream_subscribe(vm, self, RT_OUTPUT_STREAM);
 }
 
+static Pollable *pollable_of(u64 h) {
+  Pollable *p = (Pollable *)(uptr)warmc_res_lift_borrow(RT_POLLABLE, (u32)h);
+  warmc_res_release(RT_POLLABLE, (u32)h);
+  return p;
+}
+
 static u64 p2_pollable_ready(WarmInstance *vm, u64 self) {
-  Pollable *p =
-      (Pollable *)(uptr)warmc_res_lift_borrow(RT_POLLABLE, (u32)self);
-  warmc_res_release(RT_POLLABLE, (u32)self);
-  return (u64)(pollable_ready(p) != 0);
+  Pollable *p = pollable_of(self);
+  HPollFd f;
+  u64 when = 0;
+  net_pump();
+  return (u64)pollable_step(p, warmc_rt_nanos(0), &f, &when);
 }
 
 static u64 p2_pollable_block(WarmInstance *vm, u64 self) {
-  Pollable *p =
-      (Pollable *)(uptr)warmc_res_lift_borrow(RT_POLLABLE, (u32)self);
-  warmc_res_release(RT_POLLABLE, (u32)self);
-  pollable_block(p);
+  Pollable *p = pollable_of(self);
+  u32 hit;
+  pollables_wait(&p, 1, &hit);
   return 0;
 }
 
 static u64 p2_drop_pollable(WarmInstance *vm, u64 h) {
   u32 owned = 0;
   Pollable *p = (Pollable *)(uptr)warmc_res_drop(RT_POLLABLE, (u32)h, &owned);
-  if (p && p->parent) p->parent->children--;
+  if (p && p->owner) (*p->owner)--;
   free(p);
   return 0;
 }
 
-/* What is ready of a list of pollables, waiting for one to be: each
-   descriptor polled at once and the soonest timer the wait's bound, every
-   round from the clock as it is then.  An empty list is a trap, as
-   wasi:io/poll says, there being nothing it could wait for. */
+/* What is ready of a list of pollables, waiting for one to be.  An empty
+   list is a trap, as wasi:io/poll says, there being nothing it could wait
+   for. */
 static u64 p2_poll(WarmInstance *vm, u64 ptr, u64 len, u64 ret) {
   ret = result_at(vm, ret, 8, 4);
   ptr &= 0xffffffffu;
@@ -742,61 +1033,17 @@ static u64 p2_poll(WarmInstance *vm, u64 ptr, u64 len, u64 ret) {
 
   Pollable **ps = malloc(sizeof(Pollable *) * (usz)len);
   u32 *hit = malloc(sizeof(u32) * (usz)len);
-  HPollFd *fds = malloc(sizeof(HPollFd) * (usz)len);
-  u32 *idx = malloc(sizeof(u32) * (usz)len);
-  if (!ps || !hit || !fds || !idx) {
-    free(ps); free(hit); free(fds); free(idx);
+  if (!ps || !hit) {
+    free(ps); free(hit);
     warmc_trap(TRAP_HEAP_OOM);
   }
   for (u64 i = 0; i < len; i++) {
     u32 h = 0;
     __builtin_memcpy(&h, vm->mem_base + ptr + i * 4, 4);
-    ps[i] = (Pollable *)(uptr)warmc_res_lift_borrow(RT_POLLABLE, h);
-    warmc_res_release(RT_POLLABLE, h);
+    ps[i] = pollable_of(h);
   }
 
-  u32 n = 0;
-  for (;;) {
-    n = 0;
-    u64 now = warmc_rt_nanos(0);
-    u64 soonest = 0;
-    int have_timer = 0;
-    u32 nfd = 0;
-    for (u64 i = 0; i < len; i++) {
-      if (ps[i]->kind == POLL_TIMER) {
-        if (now >= ps[i]->deadline) hit[n++] = (u32)i;
-        else if (!have_timer || ps[i]->deadline < soonest) {
-          soonest = ps[i]->deadline;
-          have_timer = 1;
-        }
-      } else {
-        fds[nfd].fd = ps[i]->fd;
-        fds[nfd].ev = ps[i]->kind == POLL_READ ? 1 : 4;
-        fds[nfd].rev = 0;
-        idx[nfd] = (u32)i;
-        nfd++;
-      }
-    }
-    if (nfd) {
-      /* the wait ends at the soonest timer, at most a day on: poll's
-         milliseconds are an int */
-      u64 wait_ms = have_timer ? (soonest - now + 999999ull) / 1000000ull : 0;
-      if (wait_ms > 86400000ull) wait_ms = 86400000ull;
-      int ms = n ? 0 : have_timer ? (int)wait_ms : -1;
-      int r = poll(fds, nfd, ms);
-      if (r < 0 && h_errno == 4) continue;
-      for (u32 k = 0; k < nfd && r > 0; k++)
-        if (fds[k].rev) hit[n++] = idx[k];
-      /* a timer the wait ran out on is found ready next round */
-      if (!n && have_timer) continue;
-    }
-    if (n) break;
-    if (!have_timer) break;
-    sleep_ns(soonest - now);
-  }
-  free(fds);
-  free(idx);
-
+  u32 n = pollables_wait(ps, (u32)len, hit);
   u64 out = guest_alloc(vm, 4, n * 4);
   for (u32 i = 0; i < n; i++) put32(vm, out + (u64)i * 4, hit[i]);
   put32(vm, ret, (u32)out);
@@ -907,16 +1154,6 @@ typedef struct {
   u8 dir;     /* a directory's: the only kind a name is looked up under */
   const char *guest;
 } Desc;
-
-/* warmc passes the arguments past the eighth in 16-byte slots, so a
-   parameter there is declared as something that fills one (as path_open's
-   are in rt/wasi.c): a u64 would be read from the half of a slot the caller
-   did not write.  An i32 there is the slot's low four bytes and no more --
-   the caller writes those alone, and the rest are what an earlier call
-   left. */
-typedef unsigned __int128 wide_arg;
-
-static u64 arg32(wide_arg a) { return (u64)a & 0xffffffffu; }
 
 typedef struct {
   void *dir;
@@ -1653,7 +1890,8 @@ static const Binding BINDINGS[] = {
   { "wasi:filesystem/types#filesystem-error-code",
     (void *)p2_filesystem_error_code },
   { "wasi:io/streams#[method]input-stream.skip", (void *)p2_skip },
-  { "wasi:io/streams#[method]input-stream.blocking-skip", (void *)p2_skip },
+  { "wasi:io/streams#[method]input-stream.blocking-skip",
+    (void *)p2_blocking_skip },
   { "wasi:io/streams#[method]output-stream.flush", (void *)p2_flush },
   { "wasi:io/streams#[method]output-stream.write-zeroes",
     (void *)p2_write_zeroes },
@@ -1661,10 +1899,10 @@ static const Binding BINDINGS[] = {
     (void *)p2_blocking_write_zeroes },
   { "wasi:io/streams#[method]output-stream.splice", (void *)p2_splice },
   { "wasi:io/streams#[method]output-stream.blocking-splice",
-    (void *)p2_splice },
+    (void *)p2_blocking_splice },
   { "wasi:io/streams#[method]input-stream.blocking-read",
     (void *)p2_blocking_read },
-  { "wasi:io/streams#[method]input-stream.read", (void *)p2_blocking_read },
+  { "wasi:io/streams#[method]input-stream.read", (void *)p2_input_read },
   { "wasi:filesystem/types#[method]descriptor.read-via-stream",
     (void *)p2_read_via_stream },
   { "wasi:filesystem/types#[method]descriptor.write-via-stream",
@@ -1677,7 +1915,7 @@ static const Binding BINDINGS[] = {
   { "wasi:filesystem/types#[method]descriptor.metadata-hash-at",
     (void *)p2_metadata_hash_at },
   { "wasi:io/streams#[method]output-stream.blocking-flush",
-    (void *)p2_flush },
+    (void *)p2_blocking_flush },
   { "wasi:io/streams#[method]output-stream.blocking-write-and-flush",
     (void *)p2_write_and_flush },
   { "wasi:io/streams#[resource-drop]input-stream", (void *)p2_drop_input },
@@ -1741,6 +1979,88 @@ static const Binding BINDINGS[] = {
     (void *)p2_drop_descriptor },
   { "wasi:filesystem/types#[resource-drop]directory-entry-stream",
     (void *)p2_drop_dirstream },
+  { "wasi:sockets/instance-network#instance-network", (void *)p2_instance_network },
+  { "wasi:sockets/network#[resource-drop]network", (void *)p2_drop_network },
+  { "wasi:sockets/tcp-create-socket#create-tcp-socket", (void *)p2_create_tcp_socket },
+  { "wasi:sockets/tcp#[method]tcp-socket.start-bind", (void *)p2_tcp_start_bind },
+  { "wasi:sockets/tcp#[method]tcp-socket.finish-bind", (void *)p2_tcp_finish_bind },
+  { "wasi:sockets/tcp#[method]tcp-socket.start-connect", (void *)p2_tcp_start_connect },
+  { "wasi:sockets/tcp#[method]tcp-socket.finish-connect", (void *)p2_tcp_finish_connect },
+  { "wasi:sockets/tcp#[method]tcp-socket.start-listen", (void *)p2_tcp_start_listen },
+  { "wasi:sockets/tcp#[method]tcp-socket.finish-listen", (void *)p2_tcp_finish_listen },
+  { "wasi:sockets/tcp#[method]tcp-socket.accept", (void *)p2_tcp_accept },
+  { "wasi:sockets/tcp#[method]tcp-socket.local-address", (void *)p2_tcp_local_address },
+  { "wasi:sockets/tcp#[method]tcp-socket.remote-address", (void *)p2_tcp_remote_address },
+  { "wasi:sockets/tcp#[method]tcp-socket.is-listening", (void *)p2_tcp_is_listening },
+  { "wasi:sockets/tcp#[method]tcp-socket.address-family", (void *)p2_tcp_address_family },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-listen-backlog-size",
+    (void *)p2_tcp_set_backlog },
+  { "wasi:sockets/tcp#[method]tcp-socket.keep-alive-enabled",
+    (void *)p2_tcp_keep_alive_enabled },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-keep-alive-enabled",
+    (void *)p2_tcp_set_keep_alive_enabled },
+  { "wasi:sockets/tcp#[method]tcp-socket.keep-alive-idle-time",
+    (void *)p2_tcp_keep_alive_idle_time },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-keep-alive-idle-time",
+    (void *)p2_tcp_set_keep_alive_idle_time },
+  { "wasi:sockets/tcp#[method]tcp-socket.keep-alive-interval",
+    (void *)p2_tcp_keep_alive_interval },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-keep-alive-interval",
+    (void *)p2_tcp_set_keep_alive_interval },
+  { "wasi:sockets/tcp#[method]tcp-socket.keep-alive-count",
+    (void *)p2_tcp_keep_alive_count },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-keep-alive-count",
+    (void *)p2_tcp_set_keep_alive_count },
+  { "wasi:sockets/tcp#[method]tcp-socket.hop-limit", (void *)p2_tcp_hop_limit },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-hop-limit", (void *)p2_tcp_set_hop_limit },
+  { "wasi:sockets/tcp#[method]tcp-socket.receive-buffer-size",
+    (void *)p2_tcp_receive_buffer_size },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-receive-buffer-size",
+    (void *)p2_tcp_set_receive_buffer_size },
+  { "wasi:sockets/tcp#[method]tcp-socket.send-buffer-size",
+    (void *)p2_tcp_send_buffer_size },
+  { "wasi:sockets/tcp#[method]tcp-socket.set-send-buffer-size",
+    (void *)p2_tcp_set_send_buffer_size },
+  { "wasi:sockets/tcp#[method]tcp-socket.subscribe", (void *)p2_tcp_subscribe },
+  { "wasi:sockets/tcp#[method]tcp-socket.shutdown", (void *)p2_tcp_shutdown },
+  { "wasi:sockets/tcp#[resource-drop]tcp-socket", (void *)p2_drop_tcp },
+  { "wasi:sockets/udp-create-socket#create-udp-socket", (void *)p2_create_udp_socket },
+  { "wasi:sockets/udp#[method]udp-socket.start-bind", (void *)p2_udp_start_bind },
+  { "wasi:sockets/udp#[method]udp-socket.finish-bind", (void *)p2_udp_finish_bind },
+  { "wasi:sockets/udp#[method]udp-socket.stream", (void *)p2_udp_stream },
+  { "wasi:sockets/udp#[method]udp-socket.local-address", (void *)p2_udp_local_address },
+  { "wasi:sockets/udp#[method]udp-socket.remote-address", (void *)p2_udp_remote_address },
+  { "wasi:sockets/udp#[method]udp-socket.address-family", (void *)p2_udp_address_family },
+  { "wasi:sockets/udp#[method]udp-socket.unicast-hop-limit", (void *)p2_udp_hop_limit },
+  { "wasi:sockets/udp#[method]udp-socket.set-unicast-hop-limit",
+    (void *)p2_udp_set_hop_limit },
+  { "wasi:sockets/udp#[method]udp-socket.receive-buffer-size",
+    (void *)p2_udp_receive_buffer_size },
+  { "wasi:sockets/udp#[method]udp-socket.set-receive-buffer-size",
+    (void *)p2_udp_set_receive_buffer_size },
+  { "wasi:sockets/udp#[method]udp-socket.send-buffer-size",
+    (void *)p2_udp_send_buffer_size },
+  { "wasi:sockets/udp#[method]udp-socket.set-send-buffer-size",
+    (void *)p2_udp_set_send_buffer_size },
+  { "wasi:sockets/udp#[method]udp-socket.subscribe", (void *)p2_udp_subscribe },
+  { "wasi:sockets/udp#[resource-drop]udp-socket", (void *)p2_drop_udp },
+  { "wasi:sockets/udp#[method]incoming-datagram-stream.receive", (void *)p2_udp_receive },
+  { "wasi:sockets/udp#[method]incoming-datagram-stream.subscribe",
+    (void *)p2_udp_in_subscribe },
+  { "wasi:sockets/udp#[resource-drop]incoming-datagram-stream", (void *)p2_drop_udp_in },
+  { "wasi:sockets/udp#[method]outgoing-datagram-stream.check-send",
+    (void *)p2_udp_check_send },
+  { "wasi:sockets/udp#[method]outgoing-datagram-stream.send", (void *)p2_udp_send },
+  { "wasi:sockets/udp#[method]outgoing-datagram-stream.subscribe",
+    (void *)p2_udp_out_subscribe },
+  { "wasi:sockets/udp#[resource-drop]outgoing-datagram-stream", (void *)p2_drop_udp_out },
+  { "wasi:sockets/ip-name-lookup#resolve-addresses", (void *)p2_resolve_addresses },
+  { "wasi:sockets/ip-name-lookup#[method]resolve-address-stream.resolve-next-address",
+    (void *)p2_resolve_next },
+  { "wasi:sockets/ip-name-lookup#[method]resolve-address-stream.subscribe",
+    (void *)p2_resolve_subscribe },
+  { "wasi:sockets/ip-name-lookup#[resource-drop]resolve-address-stream",
+    (void *)p2_drop_resolve },
 };
 
 #define NBINDINGS (sizeof BINDINGS / sizeof BINDINGS[0])
@@ -1819,10 +2139,23 @@ static int add_preopen(const char *spec) {
   return 1;
 }
 
+/* --name, --name=y or --name=n: 1 or 0, and -1 where the argument is not
+   that switch */
+static int switch_of(const char *a, const char *name) {
+  usz i = 0;
+  while (name[i] && a[i] == name[i]) i++;
+  if (name[i]) return -1;
+  if (!a[i]) return 1;
+  if (a[i] != '=' || !a[i + 1] || a[i + 2]) return -1;
+  return a[i + 1] == 'y' ? 1 : a[i + 1] == 'n' ? 0 : -1;
+}
+
 static int drive(int argc, char **argv) {
   signal(13 , (void (*)(int))1 );
 
   int keep = 1;
+  /* the network: all of it, and each kind of socket where it is said */
+  int net = 0, tcp = -1, udp = -1, yn;
   for (int i = 1; i < argc; i++) {
     char *a = argv[i];
     if (a[0] == '-' && a[1] == '-' && a[2] == 'd' && a[3] == 'i' &&
@@ -1850,6 +2183,13 @@ static int drive(int argc, char **argv) {
       continue;
     }
     if (str_eq(a, "--inherit-env")) { g_env_inherit = 1; continue; }
+    if ((yn = switch_of(a, "--inherit-network")) >= 0) { net = yn; continue; }
+    if ((yn = switch_of(a, "--tcp")) >= 0) { tcp = yn; continue; }
+    if ((yn = switch_of(a, "--udp")) >= 0) { udp = yn; continue; }
+    if ((yn = switch_of(a, "--allow-ip-name-lookup")) >= 0) {
+      g_net_lookup = (u8)yn;
+      continue;
+    }
     if (str_eq(a, "--")) {
       for (int j = i + 1; j < argc; j++) argv[keep++] = argv[j];
       break;
@@ -1858,6 +2198,9 @@ static int drive(int argc, char **argv) {
   }
   g_argc = keep;
   g_argv = argv;
+  g_net_addrs = (u8)net;
+  g_net_tcp = (u8)(tcp < 0 ? net : tcp);
+  g_net_udp = (u8)(udp < 0 ? net : udp);
   /* what the guest is given as strings are strings: an argument or a
      variable of --env that is not UTF-8 is not passed on as one, and the
      program is not run without it */

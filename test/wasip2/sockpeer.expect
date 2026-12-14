@@ -1,0 +1,3 @@
+wrote 2097152, and may write 0 more now
+the peer has: 2097152 bytes, the right ones
+read 3000000, the right ones: 1, then closed
