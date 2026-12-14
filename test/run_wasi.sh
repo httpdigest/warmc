@@ -59,14 +59,28 @@ run_case() {
   env -i WARMC_WASI_PROBE=secret "$WASMTIME" --dir "$dr::/d" "$wasm" "${ARGS[@]}" \
     >"$WORK/$name.ref.out" 2>"$WORK/$name.ref.err" <"$WORK/stdin.txt"
   local rc_ref=$?
-  # nap times the host's timers, wasmtime's as much as warmc's: wasmtime
-  # sleeps in whole Windows timer ticks, so it rounds nap's 100us up and says
-  # `slow`, and on CI's macOS arm64 machine its naps were once all that late
-  # where warmc's were not.  So where warmc says `ok` it has honoured the nap,
-  # whatever wasmtime says, and on Windows it is held to that; elsewhere both
-  # saying `slow` is a machine too busy to wake either on time.
-  if [ "$name" = nap ] && { [ "$WIN" = 1 ] || grep -qx ok "$WORK/$name.warmc.out"; }; then
-    printf 'ok\n' > "$WORK/$name.ref.out"
+  # nap times the host's timers, wasmtime's as much as warmc's.  `ok` is
+  # proof: a host that rounds nap's 100us up to a millisecond cannot say it.
+  # `slow` is none.  On CI's macOS arm64 machine every nap of a run was late
+  # now and then, of wasmtime's run once and of warmc's once, each with the
+  # other engine's run beside it on time; and wasmtime sleeps in whole
+  # Windows timer ticks, so there it says `slow` always.  So a `slow` of
+  # warmc's is asked about again, four times at most and each a little
+  # later, and its first `ok` stands, whatever wasmtime says; on Windows it
+  # is held to `ok`.  Elsewhere both saying `slow` to the end is a machine
+  # too busy to wake either on time.
+  if [ "$name" = nap ]; then
+    local again
+    for again in 1 2 3 4; do
+      grep -qx ok "$WORK/$name.warmc.out" && break
+      sleep "$again"
+      env -i WARMC_WASI_PROBE=secret "$exe" --dir="$dw::/d" "${ARGS[@]}" \
+        >"$WORK/$name.warmc.out" 2>"$WORK/$name.warmc.err" <"$WORK/stdin.txt"
+      rc_warmc=$?
+    done
+    if [ "$WIN" = 1 ] || grep -qx ok "$WORK/$name.warmc.out"; then
+      printf 'ok\n' > "$WORK/$name.ref.out"
+    fi
   fi
   # wasmtime on Windows answers paths that end in a slash by rules of its own:
   # EACCES for every directory removed or unlinked through one, readlink
