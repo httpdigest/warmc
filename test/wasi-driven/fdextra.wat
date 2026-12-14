@@ -18,11 +18,17 @@
 ;;                   traps while converting the argument.  warmc answers
 ;;                   EINVAL(28).  A guest that sends a seventh advice is
 ;;                   broken either way; returning an errno lets it find out.
+;;                   And a directory's: wasmtime answers EBADF(8).  Here a
+;;                   directory's descriptor holds the right to be advised
+;;                   about, there are no bytes to tell the host of, and the
+;;                   answer is 0 on every host -- not what each host's own
+;;                   call makes of a directory, which is EINVAL on macOS.
 ;;
 ;; So this is golden, for the same reason [[cpuclock]] is: a differential case
 ;; would pin warmc to the reference's gaps rather than to preview1.  What is
 ;; printed, in order: allocate, filestat_get, the size it left, advise with a
-;; seventh value, renumber onto a number not open, renumber onto an open one,
+;; seventh value, the directory advised that it will be needed, renumber onto
+;; a number not open, renumber onto an open one,
 ;; a read through the new number, its length, the first byte it read, tell on
 ;; the old number, renumber past the host's ceiling, and close.
 (module
@@ -82,6 +88,8 @@
 
     (call $emiti (call $advise (local.get $fd) (i64.const 0) (i64.const 4)
                                (i32.const 6)))
+    (call $emiti (call $advise (i32.const 3) (i64.const 0) (i64.const 4)
+                               (i32.const 3)))
 
     (drop (call $open (i32.const 3) (i32.const 0) (i32.const 0x100)
                       (i32.const 11) (i32.const 0) (i64.const 0x1fffffff)

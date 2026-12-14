@@ -446,21 +446,67 @@ Each flag also takes its value after a space or an `=`: `--dir HOST`,
 Sandbox behaviour:
 - Paths are resolved one component at a time.
 - Absolute paths, and `..` that climbs above a preopen, are refused.
-- Symlinks are followed by hand: at most 8, and never to an absolute target.
-  A link to an absolute target is not made either (`EPERM`), as under
-  wasmtime.
+- Symlinks are followed by hand: at most 40 in one lookup, those on the way
+  and the one a name ends in counted together (`ELOOP` past them), and never
+  to an absolute target. A link to an absolute target is not made either
+  (`EPERM`), as under wasmtime.
+- A name is a UTF-8 string of at most 4095 bytes. One that is not UTF-8 is
+  refused (`EILSEQ`), and what the host has that is not -- a directory
+  entry's name, a link's text -- is not handed out (`EILSEQ`). The empty
+  name names nothing (`ENOENT`).
+- `path_open` takes what wasmtime's takes: a directory asked for together
+  with `O_CREAT`, `O_EXCL` or `O_TRUNC` is `EINVAL`; `O_CREAT` with `O_EXCL`
+  makes the name itself and never follows a link it ends in; `O_CREAT` of a
+  name that is a directory is `EISDIR`; a link asked for as a directory but
+  not to be followed is `ELOOP`.
+- A file's time from before 1970 reads as 0, and one past what 64 bits of
+  nanoseconds hold (the year 2554) is `EOVERFLOW`.
 - A path that ends in a slash names a directory, as under wasmtime: making a
   directory, removing one or renaming by it acts on the entry itself, which
   must be one -- a link to a directory is not removed by it; creating a file
   by it is refused, with the host's errno (`EISDIR` on Linux and Windows,
   `EINVAL` on macOS); anything else acts on what the name leads into.
 - A name is taken as it is spelled: on Windows too, `x.` and `x ` are names of
-  their own and not `x`, and paths of any length up to 4096 bytes reach
+  their own and not `x`, and paths of any length up to 4095 bytes reach
   Win32 whole (by its `\\?\` prefix).
 - On Windows the host gives Linux's answers, where wasmtime's Windows host has
   rules of its own for a path that ends in a slash (a symlink to nothing
   refused).
-- Rights are enforced per descriptor.
+- A pointer that is outside the memory, where the call has to dereference
+  it, or that is not aligned as what it points to is, traps, as preview 1's
+  witx says and as under wasmtime: no call answers `EFAULT`. A call that
+  fails before it comes to a pointer does not look at it -- a descriptor is
+  looked at first, and a result is written once the call has succeeded --
+  and nothing is dereferenced for a buffer of no bytes. This is the host's
+  own check, made whether or not the memory has a guard region behind it.
+- An enumeration's value that is none, and a flag that is none of its
+  kind's, is `EINVAL`, and what the call was asked is not done. (wasmtime
+  traps on both.)
+- `fd_advise` hands the advice to the host where it has a call for it, as
+  under wasmtime, and answers what the host says of the range:
+  `posix_fadvise` on Linux, and on macOS a read-ahead request for
+  `willneed` alone, which is `EFBIG` from past the file's end. A directory
+  is not advised about, and answers 0 (wasmtime: `EBADF`).
+- `fd_readdir` from cookie 0 lists the directory as it is then, also through
+  a descriptor that has listed it before.
+- `fd_pwrite` through a descriptor that appends writes at the file's end,
+  whatever its offset, on every host (Linux's `pwrite`, as under wasmtime),
+  and leaves the descriptor's own offset where it was.
+- The standard streams have no offset: `fd_seek`, `fd_tell`, `fd_pread` and
+  `fd_pwrite` on them are `ESPIPE`, as on a socket. Their `fd_filestat_get`
+  says what their `fd_fdstat_get` does -- a terminal's type, or none -- and
+  nothing of the parent's files behind them.
+- Rights are enforced per descriptor (`ENOTCAPABLE`). wasmtime has none, so
+  it answers `EBADF` there, or carries the call out: it reads a file opened
+  for neither reading nor writing. Other answers that are warmc's own, where
+  wasmtime's are its implementation's: a path call on a descriptor that is a
+  file is `ENOTDIR` (wasmtime: `EBADF`), a read or a write of no bytes
+  returns 0 as POSIX's does (wasmtime's read: `EINTR`), `fd_allocate`
+  extends the file and the sync flags are honoured (wasmtime: `ENOTSUP` for
+  both), `poll_oneoff` answers a descriptor that is none in its event
+  (wasmtime fails the call), and the clocks of the process's and the
+  thread's CPU time are there. `path_link` does not follow a link it is
+  asked to (`EINVAL`), as under wasmtime.
 - The flags a guest sets on stdin, stdout and stderr (`fd_fdstat_set_flags`)
   are its own. The host carries out non-blocking and append itself rather
   than setting them on the files, which are the parent's too and keep their
@@ -711,18 +757,58 @@ links the WASI 0.2 host:
 
 ```sh
 tinygo build -target=wasip2 -o app.wasm main.go     # or: cargo build --target wasm32-wasip2
+                                                    # or: clang --target=wasm32-wasip2 -O2 main.c -o app.wasm (wasi-sdk)
 build/warmc --target macos --rt build/warmrt-macos.a --wasi -o app app.wasm
 ./app --dir=. --env FOO=bar arg1 arg2
 ```
 
-The host implements 60 functions of `wasi:cli` (environment, exit, stdio,
+The host implements the whole of `wasi:cli` (environment, exit, stdio,
 terminal), `wasi:clocks`, `wasi:filesystem` (types and preopens), `wasi:io`
-(error, poll and streams) and `wasi:random` (`rt/wasip2.c` lists them). It
-does not implement all of each interface: no `wasi:random/insecure`, no
-clock `resolution`, and no descriptor `get-type`, `set-times` or `advise`,
-for example. It accepts any `@0.2.x` interface version. One read or write
-moves at most what wasmtime's does, 2 MiB of a file and 64 KiB of a standard
-stream, so a guest that does not loop over a short count sees the same one.
+(error, poll and streams) and `wasi:random` (random, insecure and
+insecure-seed): 79 functions, which `rt/wasip2.c` lists. It accepts any
+`@0.2.x` interface version.
+
+- One read or write moves at most what wasmtime's does, 2 MiB of a file and
+  64 KiB of a standard stream, so a guest that does not loop over a short
+  count sees the same one. `splice` moves what one read of its source gives,
+  and no more than its destination's `check-write` permits.
+- `read`, `skip` and `splice` wait for bytes as their `blocking-` forms do.
+- A call that breaks its interface's contract traps, as under wasmtime: a
+  `write` or `write-zeroes` of more than `check-write` permits, a
+  `blocking-write-and-flush` or `blocking-write-zeroes-and-flush` of more
+  than 4096 bytes, more than 64 MiB of random bytes in one call, an
+  enumeration's or a variant's case that is none, a list or a string that is
+  not in the memory, a string that is not UTF-8, a result's pointer that is
+  outside the memory or not aligned for the result, a handle that names no
+  resource of its kind. A call's arguments are lifted before it answers
+  anything: a name that is no string traps also where its descriptor is a
+  file's.
+- A name is looked up as a preview 1 one is: the same sandbox rules, limits
+  (4095 bytes, 40 links) and `open-at` rules, with wasmtime's error-codes. A
+  name under a descriptor that is not a directory's is `not-directory`. A
+  host's name or link text that is not UTF-8 is `illegal-byte-sequence`.
+- `open-at` opens for writing what it is asked to create or truncate, and for
+  reading what is asked for neither. The descriptor flags that synchronise
+  are honoured (wasmtime refuses them: `unsupported`), and `link-at` follows
+  a link where its path flags say so (wasmtime: `invalid`).
+- A `read` or `write` of no bytes is still made: it answers for the
+  descriptor and the offset, and a read of nothing is the file's end. A
+  `write` is one write of the host's, and answers what that took. A
+  stream made by `append-via-stream` writes at the file's end, wherever
+  other writes have moved it.
+- A file's time from before 1970 is none in a `descriptor-stat`.
+- A stream's error is a `wasi:filesystem` error-code, which
+  `filesystem-error-code` returns and `to-debug-string` names.
+- A time is set to the nanosecond; a datetime's nanoseconds past a second
+  are carried into its seconds, and one whose seconds no time of the host
+  holds is `overflow`. `advise` reaches the host's `posix_fadvise` on Linux
+  and, for `will-need`, its read-ahead request on macOS; a directory is not
+  advised about (`bad-descriptor`).
+- The monotonic clock's `resolution` is that of the clock the host reads
+  (`CLOCK_UPTIME_RAW` on macOS), the wall clock's the system's.
+- The insecure random numbers are the system's generator's too, and
+  `insecure-seed` is one value for the life of the program.
+
 The program takes `--dir`, `--env` and `--inherit-env` as a preview 1 one
 does, but not `--tcplisten`, which goes to the guest's arguments. There is no
 WASI 0.2 host for Windows. warmc refuses to build a command component
@@ -2763,7 +2849,8 @@ Requirements:
 - Five dependencies are pinned in the Makefile and cached under `build/`:
   `wasm-tools` (built with `cargo` by `make wasm-tools`), the spec testsuite
   (`make testsuite`), wasi-sdk, the clang and sysroot the C and C++ corpora
-  are built with (`make wasi-sdk`), TeaVM, the compiler and class library
+  and the WASI 0.2 row's C cases are built with (`make wasi-sdk`), TeaVM,
+  the compiler and class library
   the Java corpora are built with (`make teavm`, which needs a JDK, and
   applies `test/teavm/patches`), and the Kotlin/Wasm stdlib of the Kotlin the
   corpora are built with (`make kotlin-stdlib`, which refuses a `kotlinc` of
@@ -2845,8 +2932,7 @@ Makefile        the build, the pinned dependencies and the test targets
   threads at once, and a library takes calls from several threads.)
 - **No WASI 0.2 on Windows.** On Windows, the preview 1 host has no
   sockets, so `--tcplisten` fails there.
-- **WASI 0.2** has no `wasi:sockets` or `wasi:http`, and implements only part
-  of the interfaces it has (see [WASI 0.2 command
+- **WASI 0.2** has no `wasi:sockets` or `wasi:http` (see [WASI 0.2 command
   components](#wasi-02-command-components)); any other `wasi:*` call traps.
 - **Components** compile only when every import is WASI 0.2 and every
   non-`run` export uses only 32-bit and 64-bit integers. The canonical ABI is

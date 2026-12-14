@@ -951,6 +951,174 @@ static void test_wasi(void) {
   wasm_store_delete(s);
 }
 
+/* A WASI call's pointer, where nothing stands behind the memory.  A memory
+   of a module compiled below -O2 that is not the process's first guarded
+   one has no guard region: it ends where its last page does, and what lies
+   past it is the embedder's.  The host's own look at every pointer a guest
+   hands it is then all there is between the two.  Each call is made twice:
+   with its pointer inside the memory, where it does what it was asked, and
+   with what it reads or writes reaching past the end, where it traps having
+   touched nothing -- and the store goes on as if it had not been called. */
+static void test_wasi_unguarded(void) {
+  char dir[512];
+  if (!temp_dir(dir, sizeof dir)) { CHECK(0); return; }
+  char path[600], link[600];
+  snprintf(path, sizeof path, "%s/in.txt", dir);
+  FILE *f = fopen(path, "w");
+  fputs("from the host", f);
+  fclose(f);
+  snprintf(link, sizeof link, "%s/lnk", dir);
+  int linked = 0;
+#ifndef _WIN32
+  linked = symlink("in.txt", link) == 0;
+  CHECK(linked);
+#endif
+
+  /* the default engine's memory (-O2) holds a guarded reservation for as
+     long as this runs, so that the one below is not the process's first */
+  wasm_store_t *s0 = wasm_store_new(engine);
+  wasm_module_t *m0 = module(s0, "(module (memory (export \"m\") 1))");
+  wasm_instance_t *in0 = instance(s0, m0, NULL, 0);
+  CHECK(in0 != NULL);
+
+  wasm_config_t *cfg = wasm_config_new();
+  CHECK(warm_config_opt_level_set(cfg, 1));
+  wasm_engine_t *e = wasm_engine_new_with_config(cfg);
+  wasm_store_t *s = wasm_store_new(e);
+  wasm_module_t *m = module(s,
+    "(module"
+    "  (import \"wasi_snapshot_preview1\" \"random_get\" (func $random (param i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"args_get\" (func $args (param i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"path_open\" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"fd_prestat_dir_name\" (func $prename (param i32 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"path_readlink\" (func $readlink (param i32 i32 i32 i32 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"fd_readdir\" (func $readdir (param i32 i32 i32 i64 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"clock_time_get\" (func $clock (param i32 i64 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"fd_read\" (func $read (param i32 i32 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"fd_write\" (func $write (param i32 i32 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"poll_oneoff\" (func $poll (param i32 i32 i32 i32) (result i32)))"
+    "  (import \"wasi_snapshot_preview1\" \"fd_filestat_get\" (func $filestat (param i32 i32) (result i32)))"
+    "  (memory (export \"memory\") 1 1)"
+    "  (data (i32.const 0) \"in.txt\") (data (i32.const 8) \"out.txt\") (data (i32.const 16) \"lnk\")"
+    "  (global $in (mut i32) (i32.const -1)) (global $out (mut i32) (i32.const -1))"
+    /* in.txt opened to read and out.txt made to write: the two errnos added */
+    "  (func (export \"open\") (result i32) (local $e i32)"
+    "    (local.set $e (call $open (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 6) (i32.const 0)"
+    "                              (i64.const -1) (i64.const -1) (i32.const 0) (i32.const 100)))"
+    "    (global.set $in (i32.load (i32.const 100)))"
+    "    (local.set $e (i32.add (local.get $e)"
+    "      (call $open (i32.const 3) (i32.const 0) (i32.const 8) (i32.const 7) (i32.const 1)"
+    "                  (i64.const -1) (i64.const -1) (i32.const 0) (i32.const 100))))"
+    "    (global.set $out (i32.load (i32.const 100)))"
+    "    (local.get $e))"
+    /* call $w with its pointer at $p; the reads and the write take one
+       piece of eight bytes there */
+    "  (func (export \"probe\") (param $w i32) (param $p i32) (result i32)"
+    "    (i32.store (i32.const 200) (local.get $p)) (i32.store (i32.const 204) (i32.const 8))"
+    "    (if (i32.eq (local.get $w) (i32.const 0)) (then (return (call $random (local.get $p) (i32.const 8)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 1)) (then (return (call $args (i32.const 1024) (local.get $p)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 2)) (then (return"
+    "      (call $open (i32.const 3) (i32.const 0) (local.get $p) (i32.const 6) (i32.const 0)"
+    "                  (i64.const -1) (i64.const -1) (i32.const 0) (i32.const 104)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 3)) (then (return (call $prename (i32.const 3) (local.get $p) (i32.const 4)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 4)) (then (return"
+    "      (call $readlink (i32.const 3) (i32.const 16) (i32.const 3) (local.get $p) (i32.const 8) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 5)) (then (return"
+    "      (call $readdir (i32.const 3) (local.get $p) (i32.const 64) (i64.const 0) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 6)) (then (return (call $clock (i32.const 0) (i64.const 0) (local.get $p)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 7)) (then (return"
+    "      (call $read (global.get $in) (local.get $p) (i32.const 1) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 8)) (then (return"
+    "      (call $read (global.get $in) (i32.const 200) (i32.const 1) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 9)) (then (return"
+    "      (call $write (global.get $out) (i32.const 200) (i32.const 1) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 10)) (then (return"
+    "      (call $poll (local.get $p) (i32.const 400) (i32.const 1) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 11)) (then (return"
+    "      (call $poll (i32.const 9000) (local.get $p) (i32.const 1) (i32.const 108)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 12)) (then (return (call $filestat (i32.const 0) (local.get $p)))))"
+    "    (if (i32.eq (local.get $w) (i32.const 13)) (then (return (call $filestat (global.get $in) (local.get $p)))))"
+    "    (i32.const -1)))");
+  warm_wasi_config_t *c = warm_wasi_config_new();
+  const char *argv[] = { "prog", "abc" };
+  warm_wasi_config_set_argv(c, 2, argv);
+  CHECK(warm_wasi_config_preopen_dir(c, dir, "data"));
+  wasm_extern_vec_t imps;
+  CHECK(warm_wasi_imports(s, m, c, &imps));
+  warm_wasi_config_delete(c);
+  for (size_t i = 0; i < imps.size; i++) CHECK(imps.data[i] != NULL);
+  wasm_instance_t *in = wasm_instance_new(s, m, &imps, NULL);
+  CHECK(in != NULL);
+
+  wasm_val_t res[1] = { WASM_INIT_VAL };
+  wasm_val_vec_t none = WASM_EMPTY_VEC, rv = WASM_ARRAY_VEC(res);
+  wasm_trap_t *t = in ? wasm_func_call(func(in, 1), &none, &rv) : NULL;
+  CHECK(in && !t && res[0].of.i32 == 0);
+  if (t) wasm_trap_delete(t);
+
+  /* the call, a pointer it takes inside the memory, and one from which what
+     it reads or writes runs past the memory's 65536 bytes */
+  static const struct { int call; int32_t inside, past; const char *what; } P[] = {
+    { 0, 1000, 65532, "random_get's eight bytes" },
+    { 1, 2000, 65530, "args_get's strings, nine bytes of them" },
+    { 2, 0, 65533, "path_open's name of six bytes" },
+    { 3, 3000, 65534, "fd_prestat_dir_name's four bytes" },
+    { 4, 4000, 65534, "path_readlink's six bytes" },
+    { 5, 5000, 65528, "fd_readdir's first entry" },
+    { 6, 6000, 65536, "clock_time_get's time" },
+    { 7, 7000, 65536, "fd_read's vector" },
+    { 8, 8000, 65534, "fd_read's eight bytes" },
+    { 9, 8000, 65534, "fd_write's eight bytes" },
+    { 10, 9000, 65504, "poll_oneoff's subscription" },
+    { 11, 10000, 65520, "poll_oneoff's event" },
+    { 12, 11000, 65504, "fd_filestat_get's filestat of a standard stream" },
+    { 13, 12000, 65504, "fd_filestat_get's filestat of a file" },
+  };
+  for (size_t i = 0; in && i < sizeof P / sizeof P[0]; i++) {
+    if (P[i].call == 4 && !linked) continue;
+    for (int past = 0; past < 2; past++) {
+      wasm_val_t a[2] = { WASM_I32_VAL(P[i].call), WASM_I32_VAL(past ? P[i].past : P[i].inside) };
+      wasm_val_vec_t av = WASM_ARRAY_VEC(a);
+      res[0].of.i32 = -2;
+      t = wasm_func_call(func(in, 2), &av, &rv);
+      int ok = past ? t != NULL && strstr(trap_msg(t), "out of bounds memory access") != NULL
+                    : t == NULL && res[0].of.i32 == 0;
+      if (!ok)
+        printf("FAIL: %s %s the memory: %s%s, errno %d\n", P[i].what, past ? "past" : "inside",
+               t ? "a trap: " : "no trap", t ? trap_msg(t) : "", (int)res[0].of.i32);
+      CHECK(ok);
+      if (t) wasm_trap_delete(t);
+    }
+  }
+  /* and after fourteen traps the store answers as before */
+  if (in) {
+    wasm_val_t a[2] = { WASM_I32_VAL(0), WASM_I32_VAL(1000) };
+    wasm_val_vec_t av = WASM_ARRAY_VEC(a);
+    t = wasm_func_call(func(in, 2), &av, &rv);
+    CHECK(!t && res[0].of.i32 == 0);
+    if (t) wasm_trap_delete(t);
+  }
+  wasm_module_delete(m);
+  wasm_store_delete(s);
+  wasm_engine_delete(e);
+
+  /* the write inside the memory was of the eight bytes read into it, and
+     the one past it wrote nothing */
+  snprintf(path, sizeof path, "%s/out.txt", dir);
+  f = fopen(path, "r");
+  char buf[64] = { 0 };
+  if (f) { fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+  CHECK(!strcmp(buf, "from the"));
+  remove(path);
+  if (linked) remove(link);
+  snprintf(path, sizeof path, "%s/in.txt", dir);
+  remove(path);
+  rmdir(dir);
+
+  wasm_module_delete(m0);
+  wasm_store_delete(s0);
+}
+
 /* ---- custom sections ---------------------------------------------------------------- */
 
 static void test_custom(void) {
@@ -1327,6 +1495,7 @@ int main(int argc, char **argv) {
   RUN(test_churn);
   RUN(test_threads);
   RUN(test_wasi);
+  RUN(test_wasi_unguarded);
   RUN(test_custom);
   RUN(test_tiers);
   RUN(test_native);

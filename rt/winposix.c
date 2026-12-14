@@ -1012,6 +1012,7 @@ typedef struct {
   int fd;
   DEnt *ents;
   u32 n, cap, at;
+  u8 fresh;   /* nothing read of it since it was read from the directory */
   u8 de[DE_NAME + 1024];
 } WDir;
 
@@ -1040,43 +1041,61 @@ static int dir_push(WDir *d, const DirInfo *e) {
   return 0;
 }
 
-/* The whole directory is read up front.  telldir/seekdir then index a list
-   that cannot shift underneath a partial fd_readdir, which is what preview1's
-   cookie protocol assumes. */
-void *fdopendir(int fd) {
-  WFd *f = fd_at(fd);
-  if (!f) return 0;
-  WDir *d = (WDir *)malloc(sizeof *d);
-  if (!d) { g_errno = E_NOMEM; return 0; }
-  __builtin_memset(d, 0, sizeof *d);
-  d->fd = fd;
+static void dir_drop(WDir *d) {
+  for (u32 i = 0; i < d->n; i++) free(d->ents[i].name);
+  free(d->ents);
+  d->ents = 0;
+  d->n = d->cap = d->at = 0;
+}
 
-  static u8 buf[65536];
+#define DIR_CHUNK 65536
+
+/* The whole directory, as it is now, into the stream: 0, or -1 with the
+   stream empty.  The records are read into memory of the call's own, which
+   two stores' threads may be in at once. */
+static int dir_fill(WDir *d) {
+  WFd *f = fd_at(d->fd);
+  if (!f) return -1;
+  u8 *buf = (u8 *)malloc(DIR_CHUNK);
+  if (!buf) return fail(E_NOMEM);
   int cls = CLS_ID_BOTH_DIR_RESTART;
   for (;;) {
-    if (!GetFileInformationByHandleEx(f->h, cls, buf, sizeof buf)) {
+    if (!GetFileInformationByHandleEx(f->h, cls, buf, DIR_CHUNK)) {
       u32 e = GetLastError();
       if (e == 18) break;               /* NO_MORE_FILES */
-      for (u32 i = 0; i < d->n; i++) free(d->ents[i].name);
-      free(d->ents);
-      free(d);
-      g_errno = win_errno(e);
-      return 0;
+      dir_drop(d);
+      free(buf);
+      return fail(win_errno(e));
     }
     cls = CLS_ID_BOTH_DIR_INFO;
     u8 *p = buf;
     for (;;) {
       const DirInfo *e = (const DirInfo *)p;
       if (dir_push(d, e)) {
-        for (u32 i = 0; i < d->n; i++) free(d->ents[i].name);
-        free(d->ents);
-        free(d);
-        return 0;
+        int why = g_errno;
+        dir_drop(d);
+        free(buf);
+        return fail(why);
       }
       if (!e->next) break;
       p += e->next;
     }
   }
+  free(buf);
+  return 0;
+}
+
+/* The whole directory is read up front.  telldir/seekdir then index a list
+   that cannot shift underneath a partial fd_readdir, which is what preview1's
+   cookie protocol assumes; rewinddir reads it anew. */
+void *fdopendir(int fd) {
+  if (!fd_at(fd)) return 0;
+  WDir *d = (WDir *)malloc(sizeof *d);
+  if (!d) { g_errno = E_NOMEM; return 0; }
+  __builtin_memset(d, 0, sizeof *d);
+  d->fd = fd;
+  if (dir_fill(d)) { free(d); return 0; }
+  d->fresh = 1;
   return d;
 }
 
@@ -1091,8 +1110,7 @@ void *opendir(const char *path) {
 int closedir(void *dp) {
   WDir *d = (WDir *)dp;
   if (!d) return fail(E_INVAL);
-  for (u32 i = 0; i < d->n; i++) free(d->ents[i].name);
-  free(d->ents);
+  dir_drop(d);
   int fd = d->fd;
   free(d);
   return close(fd);
@@ -1101,6 +1119,7 @@ int closedir(void *dp) {
 void *readdir(void *dp) {
   WDir *d = (WDir *)dp;
   if (!d || d->at >= d->n) return 0;
+  d->fresh = 0;
   DEnt *e = &d->ents[d->at++];
   __builtin_memset(d->de, 0, sizeof d->de);
   __builtin_memcpy(d->de + DE_INO, &e->ino, 8);
@@ -1113,7 +1132,18 @@ void *readdir(void *dp) {
   return d->de;
 }
 
-void rewinddir(void *dp) { if (dp) ((WDir *)dp)->at = 0; }
+/* From the start is the directory as it is now: read anew, unless nothing
+   has been read of it since it last was.  One that can no longer be read
+   has no entries. */
+void rewinddir(void *dp) {
+  WDir *d = (WDir *)dp;
+  if (!d) return;
+  if (!d->fresh) {
+    dir_drop(d);
+    d->fresh = dir_fill(d) == 0;
+  }
+  d->at = 0;
+}
 
 long telldir(void *dp) { return dp ? (long)((WDir *)dp)->at : -1; }
 

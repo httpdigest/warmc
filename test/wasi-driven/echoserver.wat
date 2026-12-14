@@ -15,9 +15,10 @@
 ;; than wait in sock_accept with every goroutine stopped.
 ;;
 ;; Before anyone can connect -- the driver waits for "up" on stdout -- a
-;; sock_accept says EAGAIN.  Then two connections, each answered with
-;; "ready", then the bytes the peer sends
-;; back with an "echo: " prefix, then the write side shut down:
+;; sock_accept says EAGAIN, and with a connection waiting one whose flags
+;; have a bit that is none says EINVAL and leaves it.  Then two connections,
+;; each answered with "ready", then the bytes the peer sends back with an
+;; "echo: " prefix, then the write side shut down:
 ;;   1. waited for in poll_oneoff, accepted blocking: the recv waits for the
 ;;      peer, which sends only a while after "ready" -- on macOS a connection
 ;;      took its listener's O_NONBLOCK, and the recv failed EAGAIN;
@@ -141,6 +142,10 @@
     ;; 1. Waited for, and accepted blocking.
     (if (i32.eqz (call $readable (i32.const 4)))
       (then (call $die (i32.const 39))))
+    ;; A flag that is none is EINVAL, and the connection is not taken: the
+    ;; accept after it finds it.
+    (if (i32.ne (call $accept (i32.const 4) (i32.const 32) (i32.const 0x300)) (i32.const 28))
+      (then (call $die (i32.const 56))))
     (if (call $accept (i32.const 4) (i32.const 0) (i32.const 0x300))
       (then (call $die (i32.const 31))))
     (local.set $conn (i32.load (i32.const 0x300)))

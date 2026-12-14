@@ -37,6 +37,7 @@
 #define fcntl(...)         WARMC_POSIX(fcntl)(__VA_ARGS__)
 #define utimensat(...)     WARMC_POSIX(utimensat)(__VA_ARGS__)
 #define futimens(...)      WARMC_POSIX(futimens)(__VA_ARGS__)
+#define posix_fadvise(...) WARMC_POSIX(posix_fadvise)(__VA_ARGS__)
 #define isatty(...)        WARMC_POSIX(isatty)(__VA_ARGS__)
 #define opendir(...)       WARMC_POSIX(opendir)(__VA_ARGS__)
 #define fdopendir(...)     WARMC_POSIX(fdopendir)(__VA_ARGS__)
@@ -89,6 +90,10 @@ extern int fcntl(int, int, ...);
 extern int ftruncate(int, long long);
 extern int futimens(int, const void *);
 extern int utimensat(int, const char *, const void *, int);
+#if !defined(WARMC_DARWIN) && !defined(WARMC_WINDOWS)
+/* as the system call: 0, or -1 with the error in h_errno */
+extern int posix_fadvise(int, long long, long long, int);
+#endif
 
 #if defined(WARMC_DARWIN)
 extern int *__error(void);
@@ -154,6 +159,7 @@ extern int *warmc_lx_errno(void);
 #define ST_OFF_CTIME  64
 #define ST_OFF_FSIZE  96
 #define ST_SMALL      2
+#define ST_DEV_SIZE   4
 #else
 #define ST_SIZE   128
 #define ST_OFF_MODE   16
@@ -164,6 +170,7 @@ extern int *warmc_lx_errno(void);
 #define ST_OFF_CTIME  104
 #define ST_OFF_FSIZE  48
 #define ST_SMALL      4
+#define ST_DEV_SIZE   8
 #endif
 
 #define FT_UNKNOWN 0
@@ -186,11 +193,15 @@ extern int *warmc_lx_errno(void);
 
 extern int dup(int);
 
-/* A guest path, as Linux takes one; how deep the walk goes below a preopen;
-   how many links it follows. */
+/* A guest path, as Linux takes one, which is the walk's one bound on a
+   name: as deep below a preopen as a path of that length can go -- a
+   directory's name and its slash are two bytes at the least, in the path
+   as it is given and in what a link's text makes of it.  How many links
+   one walk follows, on the way and at the name's end together: Linux's
+   forty, which is wasmtime's on every host. */
 #define PATHMAX  4096
-#define MAXDEPTH 1024
-#define MAXLINKS 8
+#define MAXDEPTH PATHMAX
+#define MAXLINKS 40
 
 /* to open a directory to walk through: for search, which a directory of
    --x lets, where there is such an open; for reading where not */
@@ -209,6 +220,25 @@ u64 wasifs_st_time(const u8 *st, int off);
 u8 wasifs_filetype(const u8 *st);
 void wasifs_str_copy(char *d, const char *s, usz n);
 int wasifs_str_eq(const char *a, const char *b);
+/* A string is UTF-8, to the guest and from it: of a code point each, the
+   shortest form, no half of a surrogate pair. */
+int wasifs_utf8_ok(const u8 *s, usz n);
+
+/* Advice about a file's bytes, one of the six both WASI versions name by
+   the same numbers, to the host where it has a call to take it: 0, or -1
+   with errno.  Linux has posix_fadvise, whose numbers are the interface's
+   but for two that change places; macOS has a read-ahead request alone
+   (F_RDADVISE), for will-need, and takes no range its radvisory cannot
+   hold -- one past any file, or longer than an int -- which is then advice
+   not given; Windows has none. */
+#define WASIFS_ADVICE_WILL_NEED 3
+#define WASIFS_ADVICE_LAST      5
+int wasifs_advise(int fd, u64 off, u64 len, u32 advice);
+/* The walk: down from root by every name of the path but the last, which
+   comes back in leaf with the directory it is in (wasifs_walk_done closes
+   it); "" in leaf is that directory itself.  Nothing above root is reached,
+   by ".." or by a link's text.  The answer is preview 1's errno; the empty
+   path names nothing, ENOENT, for every call that takes a name. */
 u32 wasifs_walk(int root, const char *path, int *out_dir, char *leaf);
 /* A path that ends in a slash walks into its last component, so that what
    is done is done to "." in it: as wasmtime has it, that is what opening,
@@ -219,8 +249,23 @@ u32 wasifs_walk(int root, const char *path, int *out_dir, char *leaf);
    and says whether there were any. */
 int wasifs_trim_slash(char *path);
 void wasifs_walk_done(int root, int dir);
-u32 wasifs_walk_leaf(int root, char *path, int *out_dir, char *leaf, int follow);
-u32 wasifs_splice_leaf(char *path, const char *link);
+/* wasifs_walk, and with `follow` what the path ends in is followed too
+   where it is a link: the leaf that comes back is none, or is not there */
+u32 wasifs_walk_leaf(int root, const char *path, int *out_dir, char *leaf, int follow);
+/* To open by a name under root, as both hosts do: the walk, the rules of
+   what may be asked for together, and the host's open of the leaf.  oflags
+   are preview 1's, which WASI 0.2's open-flags are bit for bit; hf is the
+   host's access mode and what else goes to its open as it is.  The answer
+   is preview 1's errno, as the walk's is. */
+/* To rename (link 0) or to make a hard link (link 1) from pa under ra to pb
+   under rb; with follow the link is to what pa leads to where that is a
+   link, found by the walk and so under ra.  Preview 1's errno. */
+u32 wasifs_two(int ra, const char *pa, int rb, const char *pb, int link, int follow);
+#define WASIFS_O_CREAT     1u
+#define WASIFS_O_DIRECTORY 2u
+#define WASIFS_O_EXCL      4u
+#define WASIFS_O_TRUNC     8u
+u32 wasifs_open(int root, const char *path, int follow, u32 oflags, int hf, int *out_fd);
 u32 wasifs_de_namlen(const u8 *de);
 u8 wasifs_de_filetype(u8 dt);
 
