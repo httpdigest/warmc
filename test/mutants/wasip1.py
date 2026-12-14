@@ -5,8 +5,9 @@ UTF-8, and so is what is handed out of the host's; a time before 1970 is
 0; a listing from the start is of the directory as it is now; a write at
 an offset through a descriptor that appends is at the end; the standard
 streams have no offset, and their filestat is their type alone; a flag
-that is none is EINVAL; advice goes to the host, a directory's to no one
--- mutated.
+that is none is EINVAL; advice goes to the host, a directory's to no one;
+a wait for a clock alone lasts as long as it asked for (nap.wat) --
+mutated.
 
 Killed by test/run_wasi.sh: the tables (test/wasi/sweep.c, fds.c) and the
 pointer cases (ptrs.c) against wasmtime, with rereaddir.wat, appendat.wat
@@ -89,6 +90,11 @@ M = {
  'ptr_prestat_name': m(W, '  if (n < len) return 37 /* ENAMETOOLONG */;\n  need_bytes(vm, p, len);\n',
                           '  if (n < len) return 37 /* ENAMETOOLONG */;\n'),
  'ptr_readlink': m(W, '  need_bytes(vm, buf, take);\n', ''),
+ # ---- a wait for a clock alone (test/wasi/nap.wat)
+ # rounded up to the millisecond a poll(2) would take; not waited for at all
+ 'nap_ms': m(W, '    ts.tv_nsec = (long)(min_rel % 1000000000ull);',
+                '    ts.tv_nsec = (long)((min_rel % 1000000000ull + 999999) / 1000000 * 1000000);'),
+ 'nap_none': m(W, '  } else if (have_rel && min_rel) {', '  } else if (0) {'),
  # ---- a listing from the start: the stream's old one
  'readdir_restart': m(W, '  } else if (!cookie_ || cookie_ < f->dir_cookie) {', '  } else if (cookie_ < f->dir_cookie) {'),
  # ---- at an offset, through a descriptor that appends
