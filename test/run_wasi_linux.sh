@@ -5,6 +5,16 @@
 # macOS: test/wasi-driven/echoserver and stdioflags, and the Go HTTP server
 # (test/gohttp, with go 1.22 or later on PATH), linked by warmc for Linux and
 # driven by the same drivers as on macOS, inside a Debian container.
+#
+# And the WASI 0.2 host's name resolver for Linux (rt/wasip2dns.inc), which
+# only a container can be asked in: test/wasip2/fakedns.sh gives it a hosts
+# file, a resolv.conf and name servers of the test's own, and what it says
+# and asks is held to test/wasip2/fakedns.expect -- and, in a second
+# container whose own name has a domain, to fakedns.own.expect.  With it
+# the connection to a peer outside the program (test/wasip2/sockpeer.py),
+# which says the same on every system.  Both are test/wasip2/sockets.c, built by the wasi-sdk
+# that `make check` fetches.  WASI_LINUX_ONLY=resolver runs the resolver's
+# case alone: what a mutant of it is tried on (test/mutants/wasip2dns.py).
 
 set -u
 BUILD=${BUILD:-build}
@@ -36,7 +46,9 @@ link() {   # name wasm level
     sed 's/^/    /' "$WORK/$1.err"; exit 1; }
 }
 
+ONLY=${WASI_LINUX_ONLY:-}
 for name in echoserver stdioflags; do
+  [ -z "$ONLY" ] || continue
   ./$BUILD/warmc --emit-wasm -o "$WORK/$name.wasm" "test/wasi-driven/$name.wat" \
     2>"$WORK/$name.err" || {
     echo "FAIL[wasi-linux/$name]: warmc could not assemble it"
@@ -45,7 +57,9 @@ for name in echoserver stdioflags; do
 done
 
 gohttp=0
-if command -v go >/dev/null 2>&1 &&
+if [ -n "$ONLY" ]; then
+  :
+elif command -v go >/dev/null 2>&1 &&
    go env GOVERSION | awk -F'[go.]' '{ exit !($3 > 1 || ($3 == 1 && $4 >= 22)) }'; then
   GOOS=wasip1 GOARCH=wasm go build -o "$WORK/gohttp.wasm" test/gohttp/main.go \
     2>"$WORK/gohttp.go.err" || {
@@ -57,18 +71,67 @@ else
   echo "wasi-linux/gohttp: SKIPPED (no go 1.22 or later on PATH)"
 fi
 
+sockets=0
+WASI_CC="$BUILD/tools/wasi-sdk/bin/clang"
+if [ -x "$WASI_CC" ]; then
+  # (the version of the interfaces is for the calls that trap, which this
+  # row does not make)
+  "$WASI_CC" --target=wasm32-wasip2 -O2 '-DWASI_AT="@0.2.0"' -o "$WORK/sockets.wasm" \
+    test/wasip2/sockets.c 2>"$WORK/sockets.cc.err" || {
+    echo "FAIL[wasi-linux/sockets]: wasi-sdk's clang could not build it"
+    sed 's/^/    /' "$WORK/sockets.cc.err"; exit 1; }
+  link sockets "$WORK/sockets.wasm" -O2
+  sockets=1
+else
+  echo "wasi-linux/sockets: SKIPPED (no $WASI_CC: run \`make wasi-sdk\`)"
+fi
+
 cat > "$WORK/inside.sh" <<EOF
 rc=0
-/t/wasi-driven/echoserver.sh /w/echoserver /w && echo "PASS echoserver" || rc=1
-python3 /t/wasi-driven/stdioflags.py /w/stdioflags && echo "PASS stdioflags" || rc=1
-if [ $gohttp = 1 ]; then
+# (the machine's own name has a domain in the second container, where the
+# resolver alone is asked, and fakedns.sh's parts are that machine's)
+case \$(uname -n) in *.*) own=.own ;; *) own= ;; esac
+if [ -z "$ONLY" ] && [ -z "\$own" ]; then
+  /t/wasi-driven/echoserver.sh /w/echoserver /w && echo "PASS echoserver" || rc=1
+  python3 /t/wasi-driven/stdioflags.py /w/stdioflags && echo "PASS stdioflags" || rc=1
+fi
+if [ $gohttp = 1 ] && [ -z "\$own" ]; then
   python3 /t/run_gohttp.py --exe /w/gohttp-O2 && echo "PASS gohttp" || rc=1
+fi
+if [ $sockets = 1 ]; then
+  bash /t/wasip2/fakedns.sh /w/sockets >/w/fakedns\$own.out 2>&1
+  if cmp -s /w/fakedns\$own.out /t/wasip2/fakedns\$own.expect; then echo "PASS resolver\$own"
+  else
+    echo "FAIL[wasi-linux/resolver\$own]: not test/wasip2/fakedns\$own.expect:"
+    diff /t/wasip2/fakedns\$own.expect /w/fakedns\$own.out | head -20 | cut -c1-200
+    rc=1
+  fi
+  [ -z "\$own" ] || exit \$rc
+  for mode in peer drop shut; do
+    [ -z "$ONLY" ] || continue
+    python3 /t/wasip2/sockpeer.py /w/sockets --inherit-network -- \$mode:@PORT@ >/w/\$mode.out 2>&1
+    if [ \$? = 0 ] && cmp -s /w/\$mode.out /t/wasip2/sock\$mode.expect; then echo "PASS \$mode"
+    else
+      echo "FAIL[wasi-linux/\$mode]: not test/wasip2/sock\$mode.expect:"
+      diff /t/wasip2/sock\$mode.expect /w/\$mode.out | head -10
+      rc=1
+    fi
+  done
 fi
 exit \$rc
 EOF
-"$PODMAN" run --rm -v "$PWD/test:/t:ro,Z" -v "$PWD/$WORK:/w:Z" "$IMAGE" \
+# No network in the container but its loopback: nothing these programs send
+# can leave it.  CAP_NET_ADMIN, in that network of its own, is for the
+# address the name servers give the loopback (test/wasip2/fakedns.py).
+"$PODMAN" run --rm --network none --cap-add NET_ADMIN \
+  -v "$PWD/test:/t:ro,Z" -v "$PWD/$WORK:/w:Z" "$IMAGE" \
   bash /w/inside.sh >"$WORK/run.log" 2>&1
 rc=$?
+if [ $sockets = 1 ]; then
+  "$PODMAN" run --rm --network none --cap-add NET_ADMIN --hostname wasi.own.test \
+    -v "$PWD/test:/t:ro,Z" -v "$PWD/$WORK:/w:Z" "$IMAGE" \
+    bash /w/inside.sh >>"$WORK/run.log" 2>&1 || rc=1
+fi
 grep -v '^PASS' "$WORK/run.log" | sed 's/^/    /'
 if [ "$rc" != 0 ]; then
   echo "FAIL[wasi-linux]: see above"

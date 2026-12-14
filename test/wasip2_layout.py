@@ -1,9 +1,10 @@
 """The WASI 0.2 host's bindings against the interfaces' WIT, without a run.
 
-  python3 test/wasip2_layout.py WIT.json [rt/wasip2.c]
+  python3 test/wasip2_layout.py WIT.json [rt/wasip2.c rt/wasip2sock.inc]
 
 WIT.json is `wasm-tools component wit --json` of the interfaces' WIT.  Of
-every function rt/wasip2.c binds (its BINDINGS table), the canonical ABI
+every function rt/wasip2.c binds (its BINDINGS table; the functions are
+in the sources named), the canonical ABI
 says how many core values its parameters lower to, whether its result
 comes back as one value or through a pointer, and the size and alignment
 of what the pointer must hold.  The host's C function is held to all of it:
@@ -17,7 +18,8 @@ of what the pointer must hold.  The host's C function is held to all of it:
     with the type's size and alignment, which traps where the pointer is
     not one a result could be stored at;
   - and of the packages the host says it implements whole -- wasi:cli,
-    wasi:clocks, wasi:filesystem, wasi:io, wasi:random -- every function
+    wasi:clocks, wasi:filesystem, wasi:io, wasi:random, wasi:sockets --
+    every function
     is bound.
 
 A program run against wasmtime finds none of these unless it happens to
@@ -27,7 +29,8 @@ import json
 import re
 import sys
 
-WHOLE = ("wasi:cli", "wasi:clocks", "wasi:filesystem", "wasi:io", "wasi:random")
+WHOLE = ("wasi:cli", "wasi:clocks", "wasi:filesystem", "wasi:io", "wasi:random",
+         "wasi:sockets")
 # ... but for what a component exports, and the host calls
 EXPORTED = ("wasi:cli/run#run",)
 PRIM_SIZE = {"bool": 1, "u8": 1, "s8": 1, "u16": 2, "s16": 2, "u32": 4, "s32": 4,
@@ -160,8 +163,8 @@ def host(src):
 
 def main():
     wit = layouts(json.load(open(sys.argv[1])))
-    path = sys.argv[2] if len(sys.argv) > 2 else "rt/wasip2.c"
-    bound, funcs = host(open(path).read())
+    paths = sys.argv[2:] or ["rt/wasip2.c", "rt/wasip2sock.inc"]
+    bound, funcs = host("\n".join(open(path).read() for path in paths))
     bad = []
     names = set()
     for name, fn in bound:

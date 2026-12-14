@@ -451,6 +451,9 @@ start trapstate python3 test/run_trapstate.py
 start reject   ./test/run_reject.sh
 start asan     ./test/run_asan.sh
 start tsan     ./test/run_tsan.sh
+# the Linux WASI 0.2 host's resolver under the sanitizers, before name
+# servers made up for it
+start dns      python3 test/run_dns.py
 
 # gosp.c: the modules in Go's shape that rule its rewrite out, and random
 # ones it makes, against wasm-interp; tramp.c: the modules in GHC's shape

@@ -276,9 +276,215 @@ run_case() {
   if [ "$bad" = 0 ]; then pass=$((pass + 1)); else fail=1; fi
 }
 
+# wasi:sockets (test/wasip2/sockets.c), a part a run: every call of a TCP
+# socket in every state, the addresses, the options, bytes through
+# connections, datagrams, names -- each run given the network the way the
+# part needs it, under both hosts, and each agreeing with wasmtime line for
+# line.  A run that takes longer than twenty seconds is one that waits for
+# what will not come.
+#
+# Nothing these runs send leaves the machine.  Every peer is the program's
+# own, on the loopback, and no name it asks about is one a name server would
+# be asked for; on macOS the runs are also made where nothing else can be
+# reached (test/wasip2/loopback.sb), under either host -- so that a host
+# which takes a name for a domain's or reads an address wrong, as the hosts
+# of test/mutants/wasip2sock.py do on purpose, reaches nobody either.  The
+# system makes no such place inside another of its sandboxes: the runs are
+# then made as they are, and WASIP2_SANDBOX=must makes that a failure.  (On
+# Linux it is test/run_wasi_linux.sh's container that has no network.)
+limited() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+JAIL=()
+sockets_jail() {
+  JAIL=()
+  [ "$(uname -s)" = Darwin ] || return 0
+  if sandbox-exec -f "$PWD/test/wasip2/loopback.sb" /usr/bin/true 2>/dev/null; then
+    JAIL=(sandbox-exec -f "$PWD/test/wasip2/loopback.sb")
+  elif [ "${WASIP2_SANDBOX:-}" = must ]; then
+    echo "FAIL[wasip2/sockets]: sandbox-exec makes no sandbox here, and WASIP2_SANDBOX=must"
+    fail=1
+    return 1
+  else
+    echo "wasip2/sockets: sandbox-exec makes no sandbox here; the runs are made without one"
+  fi
+}
+sock_part() {   # part, what a pass has to have said, then the hosts' switches
+  local part="$1" must="$2"; shift 2
+  local sw=("$@") sw_ref=() s
+  for s in ${sw[@]+"${sw[@]}"}; do sw_ref+=(-S "${s#--}"); done
+  local tag="$part${sw:+ ${sw[*]}}" o="$WORK/sockets.$part"
+  limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WORK/sockets" ${sw[@]+"${sw[@]}"} -- "$part" \
+    >"$o.out" 2>"$o.err" </dev/null
+  local rcw=$?
+  limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WASMTIME" run ${sw_ref[@]+"${sw_ref[@]}"} \
+    "$WORK/sockets.wasm" "$part" \
+    >"$o.ref.out" 2>"$o.ref.err" </dev/null
+  local rcr=$?
+  if [ "$rcr" != 0 ] || [ -s "$o.ref.err" ]; then
+    echo "FAIL[wasip2/sockets/$tag]: wasmtime does not run it through (exit $rcr):"
+    head -3 "$o.ref.err" | sed 's/^/    /'
+    fail=1
+  elif [ "$rcw" != 0 ] || [ -s "$o.err" ] || ! cmp -s "$o.out" "$o.ref.out"; then
+    echo "FAIL[wasip2/sockets/$tag]: exit $rcw, and of what wasmtime prints:"
+    diff "$o.ref.out" "$o.out" | head -10 | cut -c1-240 | sed 's/^/    /'
+    head -3 "$o.err" | sed 's/^/    /'
+    fail=1
+  elif ! grep -qF -- "$must" "$o.out"; then
+    echo "FAIL[wasip2/sockets/$tag]: both hosts agree, and neither says \"$must\""
+    fail=1
+  else
+    pass=$((pass + 1))
+  fi
+}
+sockets_cases() {
+  local what o rcw rcr at
+  # the version the C library imports the interfaces at, for the calls the
+  # program makes by hand: read off the least program there is
+  at=
+  if [ -x "$WASI_CC" ] && [ -x "$WASM_TOOLS" ] &&
+     echo 'int main(void) { return 0; }' |
+       "$WASI_CC" --target=wasm32-wasip2 -O2 -x c - -o "$WORK/least.wasm" 2>/dev/null; then
+    at=$("$WASM_TOOLS" component wit "$WORK/least.wasm" 2>/dev/null |
+         sed -n 's/^ *export wasi:cli\/run\(@[0-9.]*\);.*/\1/p' | head -1)
+  fi
+  rm -f "$WORK/least.wasm"
+  if [ -z "$at" ]; then
+    echo "FAIL[wasip2/sockets]: no version of the interfaces from a program of $WASI_CC" \
+         "(or no $WASM_TOOLS: run \`make wasm-tools\`)"
+    fail=1
+  elif ! sockets_jail; then
+    :
+  elif build_case sockets test/wasip2/sockets.c "-DWASI_AT=\"$at\""; then
+    sock_part states  'v4 connected: accept: invalid-state | local 127.0.0.1:* remote 127.0.0.1:*' \
+              --inherit-network
+    sock_part addrs   'v4 tcp 224.0.0.1: start-bind invalid-argument' --inherit-network
+    sock_part options 'keep-alive-idle-time 1500000000: ok, is 2000000000' --inherit-network
+    sock_part io      'transfer of 5000000: sent 5000000, received 5000000, the same bytes: 1' \
+              --inherit-network
+    sock_part udp     'b, two: receive 2: [1 "x" from a] [0 "" from a] 2 in all' --inherit-network
+    sock_part lookup  '"0x7f.1": 127.0.0.1 .' --allow-ip-name-lookup
+    # the network not given, and given in part
+    sock_part denied  'v4 create-tcp-socket: access-denied'
+    sock_part denied  'finish-connect: access-denied' --tcp
+    sock_part denied  'v4 create-tcp-socket: access-denied' --udp
+    sock_part denied  'v4 create-tcp-socket: access-denied' --inherit-network --tcp=n
+    sock_part denied  'v4 create-udp-socket: access-denied' --inherit-network --udp=n
+    sock_part denied  '"localhost": 127.0.0.1' --allow-ip-name-lookup
+    sock_part denied  '"127.0.0.1": permanent-resolver-failure' --inherit-network \
+              --allow-ip-name-lookup=n --tcp=y --udp=y
+    sock_part denied  'start-bind: access-denied' --inherit-network=n --tcp
+    # a switch is one to the letter, with =y or =n or nothing after it;
+    # what only looks like one is the program's own argument -- warmc's
+    # alone to say, since wasmtime's switches are not the program's line
+    o="$WORK/sockets.args"
+    limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WORK/sockets" args --tcp=yes --udp= --tcpy \
+      --inherit-network=x --tcp=n --allow-ip-name-lookup=Y -x >"$o.out" 2>"$o.err" </dev/null
+    rcw=$?
+    if [ "$rcw" != 0 ] || [ -s "$o.err" ] || [ "$(tr '\n' ' ' <"$o.out")" != \
+         "--tcp=yes --udp= --tcpy --inherit-network=x --allow-ip-name-lookup=Y -x " ]; then
+      echo "FAIL[wasip2/sockets/args]: exit $rcw, and the program's arguments are:"
+      head -8 "$o.out" | sed 's/^/    /'
+      head -3 "$o.err" | sed 's/^/    /'
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+
+    # what traps, one a run: on both hosts the call does not come back
+    for what in tcp-drop-with-streams tcp-drop-with-one-stream tcp-drop-with-pollable \
+                tcp-drop-stream-with-pollable tcp-drop-out-with-pollable tcp-write-unasked \
+                tcp-write-twice tcp-write-too-much tcp-write-while-writing \
+                tcp-write-nothing-while-writing tcp-write-after-wait tcp-write-outside \
+                tcp-bind-address-case tcp-zeroes-too-many \
+                tcp-blocking-write-4097 tcp-blocking-zeroes-4097 tcp-shutdown-type tcp-family \
+                tcp-of-a-udp-socket tcp-dropped udp-family udp-stream-twice \
+                udp-stream-with-one-left udp-stream-option-case udp-send-unasked \
+                udp-send-twice udp-send-17 udp-send-option-case udp-send-address-case \
+                udp-send-list-outside udp-send-data-outside udp-send-list-unaligned \
+                udp-drop-with-streams udp-drop-with-one-stream udp-drop-with-pollable \
+                udp-drop-in-with-pollable udp-drop-out-with-pollable lookup-drop-with-pollable \
+                lookup-not-utf8 network-dropped network-of-a-socket; do
+      o="$WORK/sockets.trap"
+      limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WORK/sockets" --inherit-network \
+        --allow-ip-name-lookup -- "trap:$what" >"$o.out" 2>"$o.err" </dev/null
+      rcw=$?
+      limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WASMTIME" run -S inherit-network \
+        -S allow-ip-name-lookup \
+        "$WORK/sockets.wasm" "trap:$what" >"$o.ref.out" 2>"$o.ref.err" </dev/null
+      rcr=$?
+      if [ "$(head -1 "$o.ref.out")" != "before $what" ] || [ "$rcr" = 0 ] || [ "$rcr" -gt 128 ] ||
+         grep -q "^after $what" "$o.ref.out"; then
+        echo "FAIL[wasip2/sockets/trap/$what]: wasmtime does not trap (exit $rcr):"
+        head -3 "$o.ref.out" | sed 's/^/    /'
+        fail=1
+      elif ! cmp -s "$o.out" "$o.ref.out" || [ "$rcw" != 73 ] ||
+           ! grep -q '^warmc-wasip2: trap: ' "$o.err"; then
+        echo "FAIL[wasip2/sockets/trap/$what]: warmc does not trap where wasmtime does" \
+             "(exit $rcw):"
+        diff "$o.ref.out" "$o.out" | head -4 | sed 's/^/    /'
+        head -3 "$o.err" | sed 's/^/    /'
+        fail=1
+      else
+        pass=$((pass + 1))
+      fi
+    done
+    # and a run that does none of them comes back, on both
+    limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WORK/sockets" --inherit-network -- trap:none \
+      >"$o.out" 2>"$o.err" </dev/null
+    rcw=$?
+    limited 20 ${JAIL[@]+"${JAIL[@]}"} env -i "$WASMTIME" run -S inherit-network \
+      "$WORK/sockets.wasm" trap:none >"$o.ref.out" 2>"$o.ref.err" </dev/null
+    rcr=$?
+    if [ "$rcw$rcr" != 00 ] || ! cmp -s "$o.out" "$o.ref.out" || ! grep -qx "no such case" "$o.out"; then
+      echo "FAIL[wasip2/sockets/trap/none]: a run that makes no call does not come back" \
+           "(exit $rcw, wasmtime $rcr)"
+      fail=1
+    else
+      pass=$((pass + 1))
+    fi
+
+    # A peer outside the program (test/wasip2/sockpeer.py), which reads only
+    # when the program has gone on -- to wait for something else (peer), to
+    # drop the connection (drop), or to shut its sending side down and wait
+    # (shut): the bytes a write left with the host go on meanwhile, and the
+    # end comes after them, as under wasmtime.
+    for what in peer drop shut; do
+      o="$WORK/sockets.$what"
+      python3 test/wasip2/sockpeer.py ${JAIL[@]+"${JAIL[@]}"} env -i "$WORK/sockets" \
+        --inherit-network -- "$what:@PORT@" >"$o.out" 2>"$o.err"
+      rcw=$?
+      python3 test/wasip2/sockpeer.py ${JAIL[@]+"${JAIL[@]}"} env -i "$WASMTIME" run \
+        -S inherit-network "$WORK/sockets.wasm" "$what:@PORT@" >"$o.ref.out" 2>"$o.ref.err"
+      rcr=$?
+      if [ "$rcr" != 0 ] || ! cmp -s "$o.ref.out" "test/wasip2/sock$what.expect"; then
+        echo "FAIL[wasip2/sockets/$what]: wasmtime (exit $rcr) says"
+        sed 's/^/    /' "$o.ref.out" "$o.ref.err"
+        fail=1
+      elif [ "$rcw" != 0 ] || ! cmp -s "$o.out" "$o.ref.out"; then
+        echo "FAIL[wasip2/sockets/$what]: exit $rcw, and of what wasmtime prints:"
+        diff "$o.ref.out" "$o.out" | head -6 | sed 's/^/    /'
+        head -3 "$o.err" | sed 's/^/    /'
+        fail=1
+      else
+        pass=$((pass + 1))
+      fi
+    done
+  else
+    fail=1
+  fi
+}
+
+# WASIP2_ONLY=sockets runs those cases alone: what a mutant of the sockets
+# is tried on (test/mutants/wasip2sock.py).
+if [ "${WASIP2_ONLY:-}" = sockets ]; then
+  sockets_cases
+  if [ "$fail" = 0 ]; then echo "wasip2: $pass sockets case(s) pass by agreeing with wasmtime"
+  else echo "wasip2: failures above"; fi
+  exit $fail
+fi
+
 for src in test/wasip2/*.go test/wasip2/*.c; do
   case "$src" in
-    test/wasip2/traps.c|test/wasip2/closed.c) ;;   # run below, their own way
+    test/wasip2/traps.c|test/wasip2/closed.c|test/wasip2/sockets.c) ;;   # run below, their own way
     *) run_case "$src" ;;
   esac
 done
@@ -615,6 +821,8 @@ else
   done
 fi
 
+sockets_cases
+
 # The hand-written probe.  warmc's text format assembles core wasm and not
 # component text, so this goes through the pinned wasm-tools the same way
 # test/components/calc does -- embedded against the WIT tree tinygo itself
@@ -844,7 +1052,8 @@ if [ ! -x "$WASM_TOOLS" ] ||
        "(or no $WASM_TOOLS: run \`make wasm-tools\`)"
   head -3 "$WORK/wit.err" | sed 's/^/    /'
   fail=1
-elif python3 test/wasip2_layout.py "$WORK/wit.json" rt/wasip2.c >"$WORK/layout.out" 2>&1; then
+elif python3 test/wasip2_layout.py "$WORK/wit.json" rt/wasip2.c rt/wasip2sock.inc \
+       >"$WORK/layout.out" 2>&1; then
   pass=$((pass + 1))
 else
   cat "$WORK/layout.out"

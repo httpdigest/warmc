@@ -392,7 +392,14 @@ $(BUILD)/warmc-asan$(EXE): $(ASAN_OBJS) $(TOOLCHAIN_STAMP)
 	@mkdir -p $(BUILD)
 	$(ASAN_CC) $(CFLAGS) $(ASAN_FLAGS) -o $@ $(ASAN_OBJS) $(HOST_LDLIBS) $(EXTRA_LDFLAGS)
 
-asan: $(BUILD)/warmc-asan$(EXE)
+# The Linux WASI 0.2 host's resolver, built for this machine with the
+# sanitizers and put before name servers made up for it (test/run_dns.py).
+$(BUILD)/dns_test$(EXE): test/dns_test.c rt/wasip2name.inc rt/wasip2dns.inc $(TOOLCHAIN_STAMP)
+	@mkdir -p $(BUILD)
+	$(ASAN_CC) -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
+	  $(ASAN_FLAGS) -Irt -o $@ test/dns_test.c
+
+asan: $(BUILD)/warmc-asan$(EXE) $(BUILD)/dns_test$(EXE)
 
 $(BUILD)/obj-tsan/%.o: src/%.c $(TOOLCHAIN_STAMP)
 	@mkdir -p $(BUILD)/obj-tsan

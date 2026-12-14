@@ -68,43 +68,51 @@ M = {
  'take_pos': m('  s->pos += (u64)r;\n  *out = buf;', '  s->pos += (u64)r + 1;\n  *out = buf;'),
  'take_errno': m('    r = pread(s->fd, buf, (usz)len, (long long)s->pos);\n    e = h_errno;',
                  '    r = pread(s->fd, buf, (usz)len, (long long)s->pos);\n    e = (int)-r;'),
- # a skip at the end that skipped nought
- 'skip_closed': m('  free(buf);\n  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n'
-                  '  if (!r && len) { stream_closed(vm, ret, 8); return 0; }\n',
-                  '  free(buf);\n  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n'),
- # a skip of nought the stream's end
- 'skip_zero': m('  free(buf);\n  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n'
-                '  if (!r && len) { stream_closed(vm, ret, 8); return 0; }\n',
-                '  free(buf);\n  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n'
-                '  if (!r) { stream_closed(vm, ret, 8); return 0; }\n'),
- # a skip that failed the stream's end
- 'skip_err': m('  free(buf);\n  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n',
-               '  free(buf);\n  if (r < 0) { stream_closed(vm, ret, 8); return 0; }\n'),
+ # ---- one read, as a read, a skip and a splice make it
+ # at the end, nothing and no end; nothing asked for, the end; an error, the end
+ # (not taken out: a program that reads to a stream's end would read for ever)
+ 'in_closed': m('  if (!r && len) { free(*out); *out = 0; return SK_CLOSED; }',
+                '  if (!r && len) { free(*out); *out = 0; *ec = 0; return SK_FAILED; }'),
+ 'in_zero': m('  if (!r && len) { free(*out); *out = 0; return SK_CLOSED; }',
+              '  if (!r) { free(*out); *out = 0; return SK_CLOSED; }'),
+ 'in_err': m('  long r = stream_take(s, len, out, ec);\n  if (r < 0) return SK_FAILED;',
+             '  long r = stream_take(s, len, out, ec);\n  if (r < 0) return SK_CLOSED;'),
+ # what a call on a stream came to, said the other way round
+ 'end_kind': m('  if (k == SK_CLOSED) stream_closed(vm, ret, at);\n  else stream_failed(vm, ret, at, ec);\n}\n\nstatic u64 p2_exit',
+               '  if (k != SK_CLOSED) stream_closed(vm, ret, at);\n  else stream_failed(vm, ret, at, ec);\n}\n\nstatic u64 p2_exit'),
+ # ---- skipping
+ 'skip_end': m('  int k = stream_in(s, len, block, &buf, &n, &ec);\n'
+               '  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }\n  free(buf);',
+               '  int k = stream_in(s, len, block, &buf, &n, &ec);\n  free(buf);'),
  # the count where a result<_, stream-error> has its error
- 'skip_at': m('  if (!r && len) { stream_closed(vm, ret, 8); return 0; }\n'
-              '  put8(vm, ret, 0);\n  put64(vm, ret + 8, (u64)r);',
-              '  if (!r && len) { stream_closed(vm, ret, 8); return 0; }\n'
-              '  put8(vm, ret, 0);\n  put64(vm, ret + 4, (u64)r);'),
+ 'skip_at': m('  free(buf);\n  put8(vm, ret, 0);\n  put64(vm, ret + 8, n);',
+              '  free(buf);\n  put8(vm, ret, 0);\n  put64(vm, ret + 4, n);'),
  # ---- splicing
  # more than the destination permits
- 'splice_permit': m('  if (len > io_max(d)) len = io_max(d);\n', ''),
- 'splice_closed': m('  if (!r && len) { free(buf); stream_closed(vm, ret, 8); return 0; }\n', ''),
- 'splice_zero': m('  if (!r && len) { free(buf); stream_closed(vm, ret, 8); return 0; }',
-                  '  if (!r) { free(buf); stream_closed(vm, ret, 8); return 0; }'),
+ 'splice_permit': m('  if (len > permit) len = permit;\n', ''),
+ # the source's end not the call's
+ 'splice_closed': m('  if (len) k = stream_in(s, len, block, &buf, &n, &ec);\n'
+                    '  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }\n',
+                    '  if (len) k = stream_in(s, len, block, &buf, &n, &ec);\n'
+                    '  if (k == SK_FAILED) { stream_end(vm, ret, 8, k, ec); return 0; }\n  k = SK_OK;\n'),
+ # nothing to move, and the source asked all the same: its end is the call's
+ 'splice_nothing': m('  if (len) k = stream_in(s, len, block, &buf, &n, &ec);',
+                     '  k = stream_in(s, len ? len : 1, block, &buf, &n, &ec);'),
  # a splice whose write failed said to have moved its bytes
- 'splice_put_err': m('  if (bad) { stream_put_failed(vm, ret, 8, ec); return 0; }\n', ''),
+ 'splice_put_err': m('  } else if (stream_put(d, buf, n, &ec) < 0) {\n    free(buf);\n'
+                     '    stream_put_failed(vm, ret, 8, ec);\n    return 0;\n  }',
+                     '  } else {\n    (void)stream_put(d, buf, n, &ec);\n  }'),
  # a splice whose read failed the source's end
- 'splice_take_err': m('  long r = stream_take(s, len, &buf, &ec);\n'
-                      '  if (r < 0) { stream_failed(vm, ret, 8, ec); return 0; }\n'
-                      '  if (!r && len) { free(buf);',
-                      '  long r = stream_take(s, len, &buf, &ec);\n'
-                      '  if (r < 0) { stream_closed(vm, ret, 8); return 0; }\n'
-                      '  if (!r && len) { free(buf);'),
+ 'splice_take_err': m('  if (len) k = stream_in(s, len, block, &buf, &n, &ec);\n'
+                      '  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }\n',
+                      '  if (len) k = stream_in(s, len, block, &buf, &n, &ec);\n'
+                      '  if (k) { stream_closed(vm, ret, 8); return 0; }\n'),
+ 'splice_at': m('  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }\n  put8(vm, ret, 0);\n  put64(vm, ret + 8, n);',
+                '  if (k) { stream_end(vm, ret, 8, k, ec); return 0; }\n  put8(vm, ret, 0);\n  put64(vm, ret + 4, n);'),
  # ---- the error resource
  'err_rep': m('warmc_res_lower_own(RT_ERROR, ec));', 'warmc_res_lower_own(RT_ERROR, ec + 1));'),
- 'err_none': m('  u32 ec = error_code_of(h);\n  put8(vm, ret, 1);',
-               '  u32 ec = error_code_of(h);\n  put8(vm, ret, 0);'),
- 'err_name': m('EC_NAMES[error_code_of(h)]', 'EC_NAMES[0]'),
+ 'err_none': m('  put8(vm, ret, 1);\n  put8(vm, ret + 1, (u8)ec);', '  put8(vm, ret, 0);\n  put8(vm, ret + 1, (u8)ec);'),
+ 'err_name': m('NE_NAMES[ec & 0xff] : EC_NAMES[ec];', 'NE_NAMES[ec & 0xff] : EC_NAMES[0];'),
  # ---- what the guest's allocator is asked for, and held to
  # no room asked for where a list has nothing in it
  'alloc_nothing': m('static u64 guest_alloc(WarmInstance *vm, u32 align, u32 size) {\n',

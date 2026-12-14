@@ -1,0 +1,9 @@
+; Where test/wasip2/sockets.c runs on macOS (test/run_wasip2.sh, by
+; sandbox-exec): everything as it is outside, but for the network, of which
+; there is the loopback and nothing else.  A connection or a datagram to any
+; other address is refused where it is made, and a name that is not the
+; machine's own for itself is asked of nobody.
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))

@@ -55,14 +55,19 @@ void free(void *p);
 #define NR_nanosleep    101
 #define NR_clock_gettime 113
 #define NR_clock_getres 114
+#define NR_uname        160
 #define NR_rt_sigaction 134
 #define NR_socket       198
 #define NR_bind         200
 #define NR_listen       201
 #define NR_accept       202
+#define NR_connect      203
+#define NR_getsockname  204
+#define NR_getpeername  205
 #define NR_sendto       206
 #define NR_recvfrom     207
 #define NR_setsockopt   208
+#define NR_getsockopt   209
 #define NR_shutdown     210
 #define NR_munmap       215
 #define NR_mmap         222
@@ -333,6 +338,52 @@ int setsockopt(int fd, int level, int name, const void *v, unsigned int n) {
 }
 
 int shutdown(int fd, int how) { return (int)SC2(NR_shutdown, fd, how); }
+
+/* the number an interface goes by, or 0 where there is none of the name */
+unsigned int if_nametoindex(const char *name) {
+  struct { char name[16]; int index; char rest[20]; } req;
+  usz i = 0;
+  for (; i < sizeof req; i++) ((char *)&req)[i] = 0;
+  for (i = 0; name[i]; i++) {
+    if (i == sizeof req.name - 1) return 0;
+    req.name[i] = name[i];
+  }
+  int fd = socket(2 /* AF_INET */, 2 /* SOCK_DGRAM */, 0);
+  if (fd < 0) return 0;
+  long r = ret(sc(NR_ioctl, fd, 0x8933 /* SIOCGIFINDEX */, (long)&req, 0, 0, 0));
+  close(fd);
+  return r < 0 ? 0 : (unsigned int)req.index;
+}
+
+/* the machine's name for itself into buf, of n bytes, with a NUL after
+   what fits; 0, or -1 */
+int gethostname(char *buf, usz n) {
+  char u[6 * 65];
+  if (!n || SC1(NR_uname, u) < 0) return -1;
+  usz i = 0;
+  for (; i + 1 < n && u[65 + i]; i++) buf[i] = u[65 + i];
+  buf[i] = 0;
+  return 0;
+}
+
+int connect(int fd, const void *sa, unsigned int n) {
+  return (int)SC3(NR_connect, fd, sa, n);
+}
+
+int getsockname(int fd, void *sa, void *n) { return (int)SC3(NR_getsockname, fd, sa, n); }
+int getpeername(int fd, void *sa, void *n) { return (int)SC3(NR_getpeername, fd, sa, n); }
+
+int getsockopt(int fd, int level, int name, void *v, void *n) {
+  return (int)SC5(NR_getsockopt, fd, level, name, v, n);
+}
+
+long sendto(int fd, const void *buf, usz n, int flags, const void *sa, unsigned int salen) {
+  return SC6(NR_sendto, fd, buf, n, flags, sa, salen);
+}
+
+long recvfrom(int fd, void *buf, usz n, int flags, void *sa, void *salen) {
+  return SC6(NR_recvfrom, fd, buf, n, flags, sa, salen);
+}
 
 long send(int fd, const void *buf, usz n, int flags) {
   return SC6(NR_sendto, fd, buf, n, flags, 0, 0);

@@ -35,12 +35,20 @@ def real():
     sys.exit("wasmtime shim: no wasmtime on PATH")
 
 
+# the -S switches that give a program some of the network: a socket, or a
+# name to look up
+NETWORK = ("inherit-network", "allow-ip-name-lookup", "tcp", "udp")
+
+
 def keepable(args):
     if not args or args[0] not in ("run",) and not args[0].endswith((".wasm", ".wat", ".cwasm")):
         return False
     for a in args:
         if a.startswith(("--dir", "--tcplisten", "--listenfd")) or "inherit-network" in a \
                 or "tcplisten" in a or a == "serve":
+            return False
+        switches = a[2:] if a.startswith("-S") else a
+        if any(s.split("=")[0] in NETWORK for s in switches.split(",")):
             return False
     return True
 
