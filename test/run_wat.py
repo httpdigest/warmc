@@ -144,6 +144,18 @@ def first_line(b):
 def jobs():
     return max(1, (os.cpu_count() or 2) - 1)
 
+def component_text(path):
+    """whether the file is a component's text and no module's: its first
+    form, past the comments, is (component.  src/wat.c assembles modules;
+    the suites that run such a file assemble it with wasm-tools"""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.split(";;", 1)[0].strip()
+            if line:
+                return line.startswith("(component")
+    return False
+
+
 def oracles():
     """The assemblers to compare against.  Each is (name, assemble, print)."""
     out = [("wasm-tools", [WASM_TOOLS, "parse"], [WASM_TOOLS, "print"])]
@@ -436,7 +448,7 @@ def main():
         if base == skip or base.startswith(skip + os.sep):
             continue
         for f in files:
-            if f.endswith(".wat"):
+            if f.endswith(".wat") and not component_text(os.path.join(base, f)):
                 wats.append(os.path.join(base, f))
     wats.sort()
 

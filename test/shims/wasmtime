@@ -4,8 +4,9 @@ it was asked the same before: under wasmtime's version, every argument, the
 contents of every file an argument names and what came in on stdin.  A run
 whose result is more than its output and exit status -- a preopened
 directory it may write, a network, a subcommand other than run, a stdin
-that is not a file or /dev/null -- goes to wasmtime every time, and so does
-a run that did not end on its own.  A run that must not be an earlier one's
+that is not a file or /dev/null, a standard output or error that is a pipe
+nobody reads, which the program is told of where this would not be -- goes
+to wasmtime every time, and so does a run that did not end on its own.  A run that must not be an earlier one's
 again -- one that checks two draws of random_get differ -- sets
 WARMC_NO_TESTCACHE=1.  run_all.sh puts a wrapper that runs this first on
 PATH ($BUILD/shims/wasmtime), naming the real one in WARMC_SHIM_REAL."""
@@ -57,10 +58,26 @@ def stdin_data():
     return None
 
 
+def unread(fd):
+    """whether fd is a pipe whose reader is gone: a write to it fails, which
+    wasmtime's program sees and one whose output is kept and written out
+    here would not"""
+    import select
+    import stat
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            return False
+        p = select.poll()
+        p.register(fd, select.POLLOUT)
+        return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in p.poll(0))
+    except (OSError, AttributeError):   # no such descriptor; no poll (Windows)
+        return False
+
+
 def main():
     wt = real()
     args = sys.argv[1:]
-    data = stdin_data() if keepable(args) else None
+    data = stdin_data() if keepable(args) and not unread(1) and not unread(2) else None
     if testcache.OFF or data is None:
         os.execv(wt, [wt] + args)
     parts = [testcache.File(a) if os.path.isfile(a) else a for a in args]
