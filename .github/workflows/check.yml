@@ -77,7 +77,7 @@ jobs:
         name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: 3.15.2
+          python-version: 3.15.3
 
       # The caches are keyed on what they hold -- the pinned versions, and
       # for LLVM which members of the release -- rather than on the text of
@@ -179,18 +179,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &toolcache |
-            ${{ runner.tool_cache }}/go/1.27.4
+            ${{ runner.tool_cache }}/go/1.27.5
             ${{ runner.tool_cache }}/tinygo/0.45.0
             ${{ runner.tool_cache }}/binaryen
-            ${{ runner.tool_cache }}/node/26.14.0
-          key: &toolcache-key toolcache-${{ runner.os }}-${{ runner.arch }}-go1.27.4-tinygo0.45.0-binaryen134.a-node26.14.0
+            ${{ runner.tool_cache }}/node/26.15.0
+          key: &toolcache-key toolcache-${{ runner.os }}-${{ runner.arch }}-go1.27.5-tinygo0.45.0-binaryen134.a-node26.15.0
 
       - &setup-go
         name: Install Go
         if: inputs.full
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: 1.27.4
+          go-version: 1.27.5
           cache: false
 
       - &setup-tinygo
@@ -213,7 +213,7 @@ jobs:
         if: inputs.full
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
 
       - &save-toolcache
         name: Save the toolchains
@@ -709,8 +709,8 @@ jobs:
           path: &toolcache-windows |
             ${{ runner.tool_cache }}/tinygo/0.45.0
             ${{ runner.tool_cache }}/binaryen
-            ${{ runner.tool_cache }}/node/26.14.0
-          key: &toolcache-windows-key toolcache-${{ runner.os }}-${{ runner.arch }}-tinygo0.45.0-binaryen134.a-node26.14.0
+            ${{ runner.tool_cache }}/node/26.15.0
+          key: &toolcache-windows-key toolcache-${{ runner.os }}-${{ runner.arch }}-tinygo0.45.0-binaryen134.a-node26.15.0
 
       - *setup-go
       - *setup-tinygo
