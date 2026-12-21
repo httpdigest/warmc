@@ -27,6 +27,8 @@ import struct
 import subprocess
 import sys
 
+import hostbuild
+
 BUILD = os.environ.get("BUILD", "build")
 EXE = os.path.join(BUILD, "dns_test")
 SOURCES = ("test/dns_test.c", "rt/wasip2name.inc", "rt/wasip2dns.inc")
@@ -263,8 +265,14 @@ def main():
     write_batch(batch, items)
     env = dict(os.environ, ASAN_OPTIONS="abort_on_error=1:detect_leaks=0",
                UBSAN_OPTIONS="abort_on_error=1:print_stacktrace=1")
-    r = subprocess.run([EXE, batch], capture_output=True, text=True, errors="replace", env=env,
-                       timeout=600)
+    # The simulated server never sleeps.  Under the full nightly load the
+    # batch can spend ten minutes waiting for a CPU on macOS.
+    try:
+        r = hostbuild.run_limited([EXE, batch], 600 if hostbuild.WINDOWS else 60, env=env)
+    except subprocess.TimeoutExpired as e:
+        cpu = "" if e.cpu is None else ", %.1f s of CPU" % e.cpu
+        print("FAIL[dns]: timed out after %.1f s%s" % (e.clock, cpu))
+        return 1
     bad = 0
     if r.returncode:
         bad += 1

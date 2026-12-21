@@ -321,7 +321,8 @@ sock_part() {   # part, what a pass has to have said, then the hosts' switches
   local rcr=$?
   if [ "$rcr" != 0 ] || [ -s "$o.ref.err" ]; then
     echo "FAIL[wasip2/sockets/$tag]: wasmtime does not run it through (exit $rcr):"
-    head -3 "$o.ref.err" | sed 's/^/    /'
+    tail -3 "$o.ref.out" | sed 's/^/    /'
+    tail -20 "$o.ref.err" | sed 's/^/    /'
     fail=1
   elif [ "$rcw" != 0 ] || [ -s "$o.err" ] || ! cmp -s "$o.out" "$o.ref.out"; then
     echo "FAIL[wasip2/sockets/$tag]: exit $rcw, and of what wasmtime prints:"

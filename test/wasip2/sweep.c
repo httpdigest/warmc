@@ -694,7 +694,6 @@ static void polls(void) {
   poll_own_pollable_t far = monotonic_clock_subscribe_duration(3600ull * 1000000000ull);
   poll_own_pollable_t never = monotonic_clock_subscribe_instant(~0ull);
   poll_own_pollable_t huge = monotonic_clock_subscribe_duration(~0ull);
-  poll_own_pollable_t soon = monotonic_clock_subscribe_duration(20000000ull);
   printf("ready: an hour %d, the last instant %d, "
          "the longest duration %d\n",
          poll_method_pollable_ready(poll_borrow_pollable(far)),
@@ -710,8 +709,10 @@ static void polls(void) {
   show_indices(&out);
   printf("\n");
   wasip2_list_u32_free(&out);
-  /* a wait that ends at a timer */
+  /* The duration starts at subscription, even if the runner preempts us
+     before we get to poll. */
   uint64_t t0 = monotonic_clock_now();
+  poll_own_pollable_t soon = monotonic_clock_subscribe_duration(20000000ull);
   poll_borrow_pollable_t l2[3] = { poll_borrow_pollable(far), poll_borrow_pollable(soon),
                                    poll_borrow_pollable(never) };
   in.ptr = l2;
