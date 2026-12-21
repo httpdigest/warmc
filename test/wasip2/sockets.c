@@ -237,11 +237,6 @@ static tcp_t state_make(int fam, int st) {
     must(tcp_method_tcp_socket_start_connect(T(s), NET, refused ? &dead[fam] : &lst_addr[fam],
                                              &e),
          e, "start-connect");
-    if (st == ST_CONNECT_ASKED) {
-      bool ok = tcp_method_tcp_socket_finish_connect(T(s), &io, &e);
-      if (ok || e != NETWORK_ERROR_CODE_WOULD_BLOCK)
-        printf("setup: the first finish-connect: %s\n", ok ? "ok" : ec(e));
-    }
     if (st == ST_CONNECT_DONE || st == ST_REFUSED_DONE)
       block(tcp_method_tcp_socket_subscribe(T(s)));
     if (st == ST_CONNECTED || st == ST_HALF_SHUT) {
@@ -503,6 +498,27 @@ static void state_after(tcp_t s) {
   say(tcp_method_tcp_socket_finish_listen(T(s), &e), e);
 }
 
+/* Even the first finish-connect can complete on loopback.  For the row
+   that observes would-block and the rows that follow it, we need a socket
+   still connecting.  Give back both streams before trying a fresh one. */
+static tcp_error_code_t first_finish(int fam, tcp_t *s) {
+  tcp_tuple2_own_input_stream_own_output_stream_t io;
+  tcp_error_code_t e = 0;
+  for (int attempt = 0; attempt < 16; attempt++) {
+    *s = state_make(fam, ST_TO_CONNECT);
+    if (!tcp_method_tcp_socket_finish_connect(T(*s), &io, &e)) {
+      must(e == NETWORK_ERROR_CODE_WOULD_BLOCK, e, "first finish-connect");
+      return e;
+    }
+    streams_input_stream_drop_own(io.f0);
+    streams_output_stream_drop_own(io.f1);
+    tcp_tcp_socket_drop_own(*s);
+    listener_drain(fam);
+  }
+  printf("setup: the first finish-connect never said would-block\n");
+  exit(1);
+}
+
 static void states(void) {
   for (int fam = 0; fam < 2; fam++) {
     if (fam && !have_v6) break;
@@ -510,7 +526,11 @@ static void states(void) {
     for (int st = 0; st < N_STATES; st++) {
       for (int call = 0;; call++) {
         listener_drain(fam);
-        tcp_t s = state_make(fam, st);
+        tcp_t s;
+        bool first = st == ST_TO_CONNECT && call == 3;
+        tcp_error_code_t e = 0;
+        if (st == ST_CONNECT_ASKED || first) e = first_finish(fam, &s);
+        else s = state_make(fam, st);
         printf("%s %s: ", FAM[fam], STATE[st]);
         /* whether a connect the host was asked for a moment ago is done by
            now is the kernel's and each host's own business */
@@ -519,7 +539,9 @@ static void states(void) {
           state_drop(s);
           continue;
         }
-        if (!state_call(fam, s, call)) {
+        if (first) {
+          printf("finish-connect: %s", ec(e));
+        } else if (!state_call(fam, s, call)) {
           printf("-\n");
           state_drop(s);
           break;
