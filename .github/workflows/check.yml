@@ -196,7 +196,7 @@ jobs:
       - &setup-tinygo
         name: Install TinyGo
         if: inputs.full
-        uses: acifani/setup-tinygo@f51bf108c9895381060398804ce6cf6f62692106 # v3.0.1
+        uses: acifani/setup-tinygo@38000e61e8dc05c6bb81e674cb8cbc5e4bfc7d99 # v3.0.2
         with:
           tinygo-version: 0.45.0
           binaryen-version: 134.a
@@ -613,7 +613,7 @@ jobs:
       # install-msys2.sh installs in setup-msys2's two passes.  See
       # .github/scripts/pin-msys2.sh for what they are and how to pin anew.
       - name: Set up MSYS2
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: CLANG64
           update: false
