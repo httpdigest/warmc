@@ -325,13 +325,16 @@ trap. The host uses the following codes for its own errors.
 <details>
 <summary>Path resolution, file operations and errors</summary>
 
-**Paths.** The host resolves each path relative to a preopened directory,
-one component at a time. It rejects absolute paths and any `..` that would
-leave that directory. A lookup can follow up to 40 symlinks, including the
-final one. Following a 41st returns `ELOOP`. Creating or following a symlink
-with an absolute target returns `EPERM`. Names can be up to 4,095 bytes long.
-Empty paths and empty symlink targets return `ENOENT`. Invalid UTF-8 in a
-path, directory entry or symlink target returns `EILSEQ`.
+**Paths.** The host resolves paths one component at a time, starting from
+a preopened directory. It rejects absolute paths and any `..` that would
+leave that directory. You can create a relative symlink that points outside
+the directory, but following it returns `EPERM`. Creating or following a
+symlink with an absolute target also returns `EPERM`. A lookup can follow
+up to 40 symlinks, including the final one. The 41st returns `ELOOP`.
+
+Names can be up to 4,095 bytes long. Empty paths and empty symlink targets
+return `ENOENT`. Invalid UTF-8 in a path, directory entry or symlink target
+returns `EILSEQ`.
 
 A trailing slash requires a directory. Creating, removing or renaming a
 directory operates on the entry itself, so removing `link/` won't remove a

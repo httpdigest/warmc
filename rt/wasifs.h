@@ -90,7 +90,11 @@ extern int fstatat(int, const char *, void *, int);
 extern int mkdirat(int, const char *, unsigned int);
 extern int unlinkat(int, const char *, int);
 extern int renameat(int, const char *, int, const char *);
+#if defined(WARMC_WINDOWS)
+extern int warmc_win_symlinkat(const char *, int, const char *, int);
+#else
 extern int symlinkat(const char *, int, const char *);
+#endif
 extern long readlinkat(int, const char *, char *, usz);
 extern int linkat(int, const char *, int, const char *, int);
 extern int fsync(int);
