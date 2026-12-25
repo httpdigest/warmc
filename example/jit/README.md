@@ -1,55 +1,45 @@
 # Embedding the JIT
 
-Hosts of libwarmc, the JIT, in ten languages. Each one compiles the module
-[`guest.wat`](guest.wat) in its own process, through the standard
-WebAssembly C API (`include/wasm.h`) and warmc's additions
-(`include/warm.h`). It gives the module a host function written in the host's
-language, `host.log`, which reads a string out of the guest's memory. It then
-calls the guest's exports: `greet`, which calls `host.log`; `fib`; `div`,
-which traps when it divides by zero; and `peek`, which traps when it loads
-past the end of the guest's one page of memory. That last trap is a fault on
-the guard pages beyond the memory, which libwarmc's signal handler turns into
-a wasm trap beside whatever the host language's runtime does with signals.
-Every host prints the same lines, [`expected.out`](expected.out):
+Each example uses [libwarmc](../../README.md#the-libwarmc-jit) to compile
+and run [guest.wat](guest.wat) in the host process. All ten hosts use the
+[WebAssembly C API](../../include/wasm.h) and [warmc extensions](../../include/warm.h).
 
-```
-log: Hello from wasm!
-fib(90) = 2880067194370816120
-div(7, 2) = 3
-div(1, 0) trapped: integer divide by zero
-peek(16) = 72
-peek(65536) trapped: out of bounds memory access
-```
+## Build and run
 
-Build the library first, from the top of the tree: `make jit` makes
-`build/libwarmc.dylib` on macOS, `build/libwarmc.so` on Linux, and
-`build/libwarmc.dll` with its import library `build/libwarmc.dll.a` on
-Windows. The commands below are macOS's, run from the top of the tree unless
-they say otherwise; on Linux use `libwarmc.so`, and on Windows link
-`build/libwarmc.dll.a` and put `build/` on the `PATH`.
+From the repository root, run `make jit`, then the commands for your language.
 
-| Language | Host | How it calls C | Needs |
-|---|---|---|---|
-| C | [`c/host.c`](c/host.c) | `wasm.h` itself | a C compiler |
-| C++ | [`cpp/host.cpp`](cpp/host.cpp) | `wasm.h`, each object owned by a `std::unique_ptr`, the host function a lambda | C++17 |
-| Java | [`java/Host.java`](java/Host.java) | the foreign function API (`java.lang.foreign`), the host function an upcall stub | Java 22 or later |
-| Kotlin | [`kotlin/Host.kt`](kotlin/Host.kt) | the JVM's foreign function API, as Java's | Kotlin for the JVM, Java 22 or later |
-| Haskell | [`haskell/Host.hs`](haskell/Host.hs) | GHC's FFI, the host function a `wrapper`, `wasm_func_call` a `safe` call so that wasm can call back into Haskell | GHC |
-| Go | [`go/`](go/) | cgo; the host function is a Go function `//export`ed to a C callback | Go |
-| Node.js | [`node/host.mjs`](node/host.mjs) | `node:ffi` (experimental), the host function a registered callback | Node 26 or later |
-| Bun | [`bun/host.js`](bun/host.js) | `bun:ffi`, the host function a `JSCallback` | Bun |
-| Zig | [`zig/`](zig/) | `wasm.h` translated to Zig by `build.zig` (`addTranslateC`) | Zig 0.16 or later |
-| Rust | [`rust/`](rust/) | `extern "C"` declarations and `#[repr(C)]` structs, `build.rs` linking the library | Rust (edition 2024) |
+- On macOS, use the commands below as written.
+- On Linux, replace `libwarmc.dylib` with `libwarmc.so`.
+- On Windows, link against `build/libwarmc.dll.a` and add `build/` to `PATH`
+  so the host can load `libwarmc.dll`. Only the C and C++ examples have been
+  tested on Windows.
+
+| Host | Requirements | How it calls C |
+|---|---|---|
+| [C](c/host.c) | C compiler | Calls the API directly |
+| [C++](cpp/host.cpp) | C++17 | Manages objects with `std::unique_ptr` and uses a lambda for the callback |
+| [Java](java/Host.java) | Java 22+ | Uses `java.lang.foreign` and an upcall stub |
+| [Kotlin](kotlin/Host.kt) | Kotlin/JVM and Java 22+ | Uses the same foreign function API as Java |
+| [Haskell](haskell/Host.hs) | GHC | Wraps the callback with `wrapper` and marks `wasm_func_call` as `safe` to allow re-entry |
+| [Go](go/) | Go with cgo | Exposes a Go callback to C with `//export` |
+| [Node.js](node/host.mjs) | Node 26+ | Registers a callback with the experimental `node:ffi` module |
+| [Bun](bun/host.js) | Bun | Creates a `JSCallback` with `bun:ffi` |
+| [Zig](zig/) | Zig 0.16+ | Translates `wasm.h` with `addTranslateC` in `build.zig` |
+| [Rust](rust/) | Rust 2024 edition | Declares functions with `extern "C"`, uses `#[repr(C)]` for structs and links libwarmc in `build.rs` |
 
 ```sh
-# C and C++
+# C
 clang -Iinclude -o host example/jit/c/host.c -Lbuild -lwarmc -Wl,-rpath,build
 ./host example/jit/guest.wat
+
+# C++
 clang++ -std=c++17 -Iinclude -o host example/jit/cpp/host.cpp -Lbuild -lwarmc -Wl,-rpath,build
 ./host example/jit/guest.wat
 
-# Java, as a single-file program, and Kotlin
+# Java
 java --enable-native-access=ALL-UNNAMED example/jit/java/Host.java build/libwarmc.dylib example/jit/guest.wat
+
+# Kotlin
 kotlinc example/jit/kotlin/Host.kt -include-runtime -d host.jar
 java --enable-native-access=ALL-UNNAMED -jar host.jar build/libwarmc.dylib example/jit/guest.wat
 
@@ -60,16 +50,41 @@ ghc -O -outputdir build/hs -o host example/jit/haskell/Host.hs -Lbuild -lwarmc -
 # Go
 (cd example/jit/go && go build -o host . && ./host ../guest.wat)
 
-# Node.js and Bun
+# Node.js
 node --no-warnings example/jit/node/host.mjs build/libwarmc.dylib example/jit/guest.wat
+
+# Bun
 bun example/jit/bun/host.js build/libwarmc.dylib example/jit/guest.wat
 
-# Zig and Rust
+# Zig
 (cd example/jit/zig && zig build -Doptimize=ReleaseSafe && zig-out/bin/host ../guest.wat)
+
+# Rust
 (cd example/jit/rust && cargo run --release -- ../guest.wat)
 ```
 
-`test/run_jit_examples.py`, a row of `make check`, builds and runs each host
-whose toolchain is installed, and checks what it prints against
-`expected.out`, on macOS and Linux; on Windows it runs the C and C++ hosts
-alone, the only ones tried there.
+## Expected output
+
+Every host prints the same [six lines](expected.out).
+
+```text
+log: Hello from wasm!
+fib(90) = 2880067194370816120
+div(7, 2) = 3
+div(1, 0) trapped: integer divide by zero
+peek(16) = 72
+peek(65536) trapped: out of bounds memory access
+```
+
+`greet` calls `host.log` with the address and length of a string in guest
+memory. The host reads and prints the string, then calls `fib` and `div`.
+After catching the divide-by-zero trap, it can still call `peek`.
+
+The guest has one 64 KiB page. Offset 16 holds the first byte of the
+greeting (`H`, or 72). Offset 65536 is one byte past the end. libwarmc
+turns the guard-page fault into a Wasm trap and passes unrelated faults
+on to the host's handlers.
+
+Run `python3 test/run_jit_examples.py` to check every example you can
+build locally. The [test script](../../test/run_jit_examples.py) also runs
+as part of `make check`.
