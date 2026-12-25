@@ -51,8 +51,8 @@ WARMC = os.path.join(ROOT, BUILD, "warmc") + (".exe" if os.name == "nt" else "")
 WASM_TOOLS = os.path.join(ROOT, BUILD, "tools", "bin",
                           "wasm-tools.exe" if os.name == "nt" else "wasm-tools")
 WORK = os.path.join(ROOT, BUILD, "canon")
-SPEC_COMMIT = "fcdecfa312c904f46546ab9bc68a686a5c4157f9"
-SPEC_SHA256 = "e0b607c56b62de412a9ad7a97bb4d259a4e6acbef82bca8a8d05c21a193aaa1b"
+SPEC_COMMIT = "5a1a972d35f3583bc818577cf787ecf21f8bc0a2"
+SPEC_SHA256 = "3f65f74fdb3c34865ad2ba144e691fdf7e5c51d3bee195ba4b3bddb0582f4883"
 SPEC_DIR = os.path.join(ROOT, BUILD, "canon-ref", SPEC_COMMIT)
 SPEC = os.path.join(SPEC_DIR, "definitions.py")
 SPEC_URL = ("https://raw.githubusercontent.com/WebAssembly/component-model/"
@@ -160,7 +160,7 @@ _RESOURCES = {}
 
 def resource_type(d, i):
     if i not in _RESOURCES:
-        _RESOURCES[i] = d.ResourceType(None, "i32")
+        _RESOURCES[i] = d.ResourceType()
     return _RESOURCES[i]
 
 def handle_index(p):

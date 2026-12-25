@@ -441,7 +441,7 @@ check-encoder: $(BUILD)/a64_test$(EXE) $(BUILD)/x64_test$(EXE)
 # fetches again instead of testing against whatever an older pin left behind.
 # Every file downloaded here goes through test/fetch.sh, which checks it
 # against the SHA-256 test/fetch.sha256 records for its URL.
-TESTSUITE_COMMIT := 5d0c1b450fa8c1adfe2224a045c84f04156b08b2
+TESTSUITE_COMMIT := 8e2554a5363cfc97c12b99604cde12bd04c4e11c
 TESTSUITE_STAMP  := $(BUILD)/testsuite/.commit-$(TESTSUITE_COMMIT)
 
 $(TESTSUITE_STAMP):

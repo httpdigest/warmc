@@ -353,9 +353,7 @@ def handle_ops(d, rc, rng, n, src_at, dst_at):
     the other, and an implementation that used one table for both would pass
     every test that only ever looked at one.
     """
-    rts = [d.ResourceType(None, "i32"), d.ResourceType(None, "i32")]
-    for i, rt in enumerate(rts):
-        rc._RESOURCES[900 + i] = rt
+    rts = [rc.resource_type(d, i) for i in (900, 901)]
     tables = {"src": d.Table(), "dst": d.Table()}
     addrs = {"src": src_at, "dst": dst_at}
     live = {"src": [], "dst": []}
