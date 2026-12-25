@@ -1434,6 +1434,8 @@ static void io(void) {
       uint64_t all = n, m = 0, had = 0;
       wasip2_list_u8_t l = { calloc(1, all), all };
       ok = streams_method_output_stream_write(OUT(c), &l, &se);
+      /* An empty write succeeds even while the first write is pending. */
+      do_write("pending", &c, "");
       bool ok2 = streams_method_output_stream_check_write(OUT(c), &m, &se);
       printf("a write of %llu with nobody reading: %d, check-write %d %llu", (unsigned long long)all,
              ok, ok2, (unsigned long long)m);
@@ -2179,15 +2181,6 @@ static int trap(const char *what) {
            (unsigned long long)n, ready_now(streams_method_output_stream_subscribe(OUT(c))));
     fflush(stdout);
     streams_method_output_stream_write(OUT(c), &x, &se);
-  } else if (!strcmp(what, "tcp-write-nothing-while-writing")) {
-    /* ... nor is a write of nothing */
-    wasip2_list_u8_t none = { (uint8_t *)"", 0 };
-    streams_method_output_stream_check_write(OUT(c), &n, &se);
-    wasip2_list_u8_t l = { calloc(1, n), n };
-    bool ok = streams_method_output_stream_write(OUT(c), &l, &se);
-    printf("after one write: %d\n", ok);
-    fflush(stdout);
-    streams_method_output_stream_write(OUT(c), &none, &se);
   } else if (!strcmp(what, "tcp-write-after-wait")) {
     /* the write is done once the peer has read it all, and the stream is
        ready then -- for a check-write, not for a write */

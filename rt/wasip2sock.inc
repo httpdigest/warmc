@@ -656,12 +656,13 @@ static int tcp_check(TcpSock *t, u64 *permit, u32 *ec) {
   return SK_OK;
 }
 
-/* write: within the permit, which is spent by it.  What the kernel takes
-   at once is written; the rest is kept and the write is under way. */
+/* An empty write leaves the permit and any pending write alone.
+   A nonempty write spends the permit. Queue any bytes the kernel can't
+   accept immediately. */
 static int tcp_out(TcpSock *t, const void *p, u64 n, u32 *ec) {
   if (t->wr == WR_CLOSED) return tcp_wr_closed(t, ec);
-  if (t->wr != WR_READY || n > t->permit) contract("a write that no check-write permits");
   if (!n) return SK_OK;
+  if (t->wr != WR_READY || n > t->permit) contract("a write that no check-write permits");
   u64 done = 0;
   int e = 0;
   while (done < n) {

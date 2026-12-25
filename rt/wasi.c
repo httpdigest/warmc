@@ -990,8 +990,8 @@ static u64 wasi_path_symlink(WarmInstance *vm, u64 old_, u64 oldn_, u64 fd_,
   if (rc) return rc;
   rc = copy_path(vm, p_, n_, path);
   if (rc) return rc;
-  /* A link to an absolute target is not made on any host, and wasmtime says
-     so before it looks at the link's own name. */
+  /* Like Wasmtime, check the target before resolving the link name. */
+  if (!target[0]) return WASI_ENOENT;
   if (target[0] == '/') return WASI_EPERM;
 #if defined(WARMC_WINDOWS)
   /* Win32 has to be told when a link is made whether its target is a

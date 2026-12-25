@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# The pinned release binaries the jobs need besides LLVM, for this host:
-# wasmtime and wabt, which the test suite checks warmc against, and ccache,
-# which the build compiles through, each into build/ci/<tool> and onto the
-# job's PATH; and wasm-tools where `make check` looks for it, so that it is
-# never built with cargo here.
+# Install Wasmtime, WABT and ccache under build/ci and add them to PATH.
+# Put wasm-tools where `make check` looks for it so CI can skip the Cargo build.
 #
-# The versions are pinned (wabt 1.0.42 is the release whose proposals
-# test/hostenv.sh expects) and every download is checked against its SHA-256
-# before use.  Each tool directory holds a stamp naming its version, and a
-# tool whose directory a restored cache brought back is not downloaded again.
+# Reuse cached tools when the version stamp matches. Check the SHA-256 of
+# each download before unpacking it. If you update WABT, check the proposal
+# flags in test/hostenv.sh.
 
 set -euo pipefail
 
-WASMTIME_VERSION=51.0.1
+WASMTIME_VERSION=52.0.1
 WABT_VERSION=1.0.42
 CCACHE_VERSION=4.14.4
 # Must match the Makefile's WASM_TOOLS_VERSION; where it does not, make builds
@@ -22,7 +18,7 @@ WASM_TOOLS_VERSION=1.264.0
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-aarch64-macos.tar.xz
-    wasmtime_sha=6f6de2edcc20725a531ecd148e33e6ec548eb498d99aaf9040829e2c54738790
+    wasmtime_sha=3b4db97627b6f58737f9fda994a861a49a38044382eaf357625233361fa57ef3
     wabt_asset=wabt-$WABT_VERSION-macos-arm64.tar.gz
     wabt_sha=3f654779b436c628db3ca4323c51538815f5fbc887a6d5f3bb1c18d36281e240
     ccache_asset=ccache-$CCACHE_VERSION-darwin.tar.gz
@@ -32,7 +28,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   Linux/aarch64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-aarch64-linux.tar.xz
-    wasmtime_sha=84646ecd42823fb3cbec4479d0c0c629f0e99bf441a73e3bbee0366658ca729a
+    wasmtime_sha=58149ae79333e859908004dfeeac34648bf47b69a82e255a7971693365f829ca
     wabt_asset=wabt-$WABT_VERSION-linux-arm64.tar.gz
     wabt_sha=a7632c1cc66f70886441842ecf5a2ffa91a98c79e026059458451234ad013ea8
     ccache_asset=ccache-$CCACHE_VERSION-linux-aarch64-glibc.tar.gz
@@ -42,7 +38,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   MINGW64_NT*/x86_64|CLANG64_NT*/x86_64|MSYS_NT*/x86_64)
     wasmtime_asset=wasmtime-v$WASMTIME_VERSION-x86_64-windows.zip
-    wasmtime_sha=061da7dbbe4ddba72b531e9b7b151e43dfb9136a45e1da440843937f37e2fec5
+    wasmtime_sha=7dd398f6c5347d5f0b421fb13c3805ee0e1c08198d2fc499cdcedb539bb986c6
     wabt_asset=wabt-$WABT_VERSION-windows-x64.tar.gz
     wabt_sha=62f1eb2b51aa57cf0f0b8ba333bf2c72a049930aa9c5de01dcad271c4fe48c88
     ccache_asset=ccache-$CCACHE_VERSION-windows-x86_64.zip
