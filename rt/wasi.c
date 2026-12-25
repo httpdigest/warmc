@@ -947,35 +947,24 @@ static u64 wasi_path_remove_directory(WarmInstance *vm, u64 fd_, u64 p_, u64 n_)
 }
 
 #if defined(WARMC_WINDOWS)
-/* Whether a link at `path` (under the preopen) to `target` would point out of
-   the preopen: an absolute target, or one whose `..`s climb above it from the
-   link's own directory.  Read lexically, as both are written. */
-static int link_leaves(const char *path, const char *target) {
-  if (target[0] == '/' || target[0] == '\\' || (target[0] && target[1] == ':'))
-    return 1;
-  int depth = 0, last = 0;
-  for (const char *p = path; *p;) {
-    const char *q = p;
-    while (*q && *q != '/' && *q != '\\') q++;
-    usz n = (usz)(q - p);
-    if (n == 2 && p[0] == '.' && p[1] == '.') depth--;
-    else if (n && !(n == 1 && p[0] == '.')) depth++;
-    last = n && !(n == 1 && p[0] == '.') && !(n == 2 && p[0] == '.' && p[1] == '.');
-    p = *q ? q + 1 : q;
-  }
-  if (last) depth--;
-  for (const char *p = target; *p;) {
-    const char *q = p;
-    while (*q && *q != '/' && *q != '\\') q++;
-    usz n = (usz)(q - p);
-    if (n == 2 && p[0] == '.' && p[1] == '.') {
-      if (--depth < 0) return 1;
-    } else if (n && !(n == 1 && p[0] == '.')) {
-      depth++;
-    }
-    p = *q ? q + 1 : q;
-  }
-  return 0;
+/* Windows needs the link type at creation. Look up the target relative to
+   the link's parent, using the same directory limits as any other lookup.
+   If we can't resolve the target, create a file link. */
+static int link_target_is_dir(int root, const char *path, const char *target) {
+  char probe[PATHMAX * 2], leaf[PATHMAX];
+  usz n = cstrlen(path);
+  while (n && path[n - 1] != '/') n--;
+  __builtin_memcpy(probe, path, n);
+  for (; *target; target++) probe[n++] = *target == '\\' ? '/' : *target;
+  probe[n] = 0;
+
+  int dir;
+  if (walk_leaf(root, probe, &dir, leaf, 1)) return 0;
+  u8 st[ST_SIZE];
+  int is_dir = fstatat(dir, leaf[0] ? leaf : ".", st, H_AT_NOFOLLOW) == 0 &&
+               st_filetype(st) == FT_DIR;
+  walk_done(root, dir);
+  return is_dir;
 }
 #endif
 
@@ -994,18 +983,19 @@ static u64 wasi_path_symlink(WarmInstance *vm, u64 old_, u64 oldn_, u64 fd_,
   if (!target[0]) return WASI_ENOENT;
   if (target[0] == '/') return WASI_EPERM;
 #if defined(WARMC_WINDOWS)
-  /* Win32 has to be told when a link is made whether its target is a
-     directory, and finding out for a target outside the preopen means
-     looking outside it.  So a link whose target climbs out of the preopen is
-     refused here as well, as wasmtime refuses it on Windows; POSIX hosts
-     make that one and refuse to follow it instead. */
-  if (link_leaves(path, target)) return WASI_EPERM;
+  if (target[0] == '\\' || target[1] == ':') return WASI_EPERM;
 #endif
   int dir;
   rc = walk(d->host, path, &dir, leaf);
   if (rc) return rc;
 
-  int r = symlinkat(target, dir, leaf[0] ? leaf : ".");
+  const char *name = leaf[0] ? leaf : ".";
+#if defined(WARMC_WINDOWS)
+  int is_dir = link_target_is_dir(d->host, path, target);
+  int r = warmc_win_symlinkat(target, dir, name, is_dir);
+#else
+  int r = symlinkat(target, dir, name);
+#endif
   walk_done(d->host, dir);
   return r < 0 ? to_wasi_errno(h_errno) : WASI_ESUCCESS;
 }

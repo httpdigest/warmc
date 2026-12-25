@@ -898,32 +898,14 @@ int linkat(int fromfd, const char *from, int tofd, const char *to, int flags) {
   return CreateHardLinkW(wt, wf, 0) ? 0 : fail_last();
 }
 
-int symlinkat(const char *target, int dirfd, const char *name) {
+int warmc_win_symlinkat(const char *target, int dirfd, const char *name,
+                        int is_dir) {
   u16 wp[WPATH], wt[WPATH];
   if (resolve(dirfd, name, wp)) return -1;
   if (wide_of(target, wt, WPATH)) return -1;
 
-  /* Win32 needs to be told at creation time whether the target is a
-     directory, so a relative target is resolved against the link's own
-     directory first.  A dangling target is assumed to be a file, which is
-     what a guest that creates one and never follows it cannot tell apart. */
   u32 flags = SYMLINK_FLAG_UNPRIV;
-  u16 probe[WPATH];
-  usz cut = 0, n = wlen(wp);
-  for (usz i = 0; i < n; i++) if (wp[i] == '\\') cut = i + 1;
-  usz tn = wlen(wt);
-  if (tn && (wt[1] == ':' || wt[0] == '\\')) {
-    for (usz i = 0; i <= tn; i++) probe[i] = wt[i];
-  } else if (cut + tn < WPATH) {
-    for (usz i = 0; i < cut; i++) probe[i] = wp[i];
-    for (usz i = 0; i <= tn; i++) probe[cut + i] = wt[i];
-  } else {
-    probe[0] = 0;
-  }
-  u32 attr = probe[0] ? GetFileAttributesW(probe) : ATTR_INVALID;
-  if (attr != ATTR_INVALID && (attr & ATTR_DIRECTORY))
-    flags |= SYMLINK_FLAG_DIRECTORY;
-
+  if (is_dir) flags |= SYMLINK_FLAG_DIRECTORY;
   if (CreateSymbolicLinkW(wp, wt, flags)) return 0;
   u32 e = GetLastError();
   /* Before Windows 10 1703 the unprivileged-create bit is not a valid flag. */
