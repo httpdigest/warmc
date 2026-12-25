@@ -55,14 +55,14 @@ fc6986815165fc9506eb6a01ace00942f5c91c993102355ab01cea3e2de9736d  https://github
 # make engines: WasmEdge, Wasmer, and WAMR -- its source, its compiler as
 # released for x86-64 macOS, and the zstd that compiler loads (checked
 # against the .sha256 its release carries)
-32165a058abee03718f8fa3b7ffd64e5133443486f54a5b79221910fb1ae0628  https://github.com/WasmEdge/WasmEdge/releases/download/0.18.1/WasmEdge-0.18.1-darwin_arm64.tar.gz
+ff468efd15ce4851f597a9c28c58bdcfddf328afdda1f975ab1d2d06ce81d168  https://github.com/WasmEdge/WasmEdge/releases/download/0.19.0/WasmEdge-0.19.0-darwin_arm64.tar.gz
 d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a  https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-darwin-arm64.tar.gz
 6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62  https://github.com/bytecodealliance/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.6.tar.gz
 fad5adc9c22338a5454ddd7558482310ae2e19a7b7843a3cea16726e8df85556  https://github.com/bytecodealliance/wasm-micro-runtime/releases/download/WAMR-2.4.6/wamrc-2.4.6-x86_64-macos-15-intel.tar.gz
 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8  https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
 
 # make simde
-ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb  https://github.com/simd-everywhere/simde/archive/refs/tags/v0.8.2.tar.gz
+922bd25ef695f5e518418170c9b91f14255eee9216447d63bc2bb61d92d39cd0  https://github.com/simd-everywhere/simde/archive/refs/tags/v0.8.4.tar.gz
 
 # test/capi/run.py: the WebAssembly C API's examples, and the wasm.h of the
 # same commit, which include/wasm.h must be a copy of

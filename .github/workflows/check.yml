@@ -182,8 +182,8 @@ jobs:
             ${{ runner.tool_cache }}/go/1.27.5
             ${{ runner.tool_cache }}/tinygo/0.45.0
             ${{ runner.tool_cache }}/binaryen
-            ${{ runner.tool_cache }}/node/26.15.0
-          key: &toolcache-key toolcache-${{ runner.os }}-${{ runner.arch }}-go1.27.5-tinygo0.45.0-binaryen134.a-node26.15.0
+            ${{ runner.tool_cache }}/node/26.15.1
+          key: &toolcache-key toolcache-${{ runner.os }}-${{ runner.arch }}-go1.27.5-tinygo0.45.0-binaryen134.a-node26.15.1
 
       - &setup-go
         name: Install Go
@@ -213,7 +213,7 @@ jobs:
         if: inputs.full
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
 
       - &save-toolcache
         name: Save the toolchains
@@ -603,15 +603,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # CLANG64 is one of the MSYS2 shells the Makefile and test/hostenv.sh
-      # know, and its LLVM is the one the job builds with.  The Windows PATH
-      # is inherited, so the toolchains the setup actions install are found
-      # from inside it.  setup-msys2 installs on D:, which is faster than the
-      # image's own MSYS2 on C:, from the installer its release pins, and is
-      # not let upgrade it: the upgrade and the job's packages are the files
-      # .github/msys2-packages.txt pins, each by its SHA-256, which
-      # install-msys2.sh installs in setup-msys2's two passes.  See
-      # .github/scripts/pin-msys2.sh for what they are and how to pin anew.
+      # Use CLANG64's LLVM and inherit PATH so the shell can find the other
+      # toolchains. Install MSYS2 on the faster D: drive. Leave updates to
+      # install-msys2.sh, which checks the hashes in .github/msys2-packages.txt
+      # and installs the packages in two passes. Regenerate the list with
+      # .github/scripts/pin-msys2.sh when the base installer changes.
       - name: Set up MSYS2
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
@@ -709,8 +705,8 @@ jobs:
           path: &toolcache-windows |
             ${{ runner.tool_cache }}/tinygo/0.45.0
             ${{ runner.tool_cache }}/binaryen
-            ${{ runner.tool_cache }}/node/26.15.0
-          key: &toolcache-windows-key toolcache-${{ runner.os }}-${{ runner.arch }}-tinygo0.45.0-binaryen134.a-node26.15.0
+            ${{ runner.tool_cache }}/node/26.15.1
+          key: &toolcache-windows-key toolcache-${{ runner.os }}-${{ runner.arch }}-tinygo0.45.0-binaryen134.a-node26.15.1
 
       - *setup-go
       - *setup-tinygo

@@ -602,7 +602,7 @@ temurin: $(TEMURIN_STAMP)
 # source, and its compiler, wamrc, is the x86-64 release run under Rosetta --
 # it compiles for whatever target it is told -- beside a zstd built for
 # x86-64, which it loads from a path of Homebrew's.
-WASMEDGE_VERSION := 0.18.1
+WASMEDGE_VERSION := 0.19.0
 WASMER_VERSION   := 7.6.0
 WAMR_VERSION     := 2.4.6
 ZSTD_VERSION     := 1.6.0
@@ -727,7 +727,7 @@ wasi-sdk: $(WASI_SDK_STAMP)
 
 # SIMDe, the portable SIMD headers wasm2c's C for SIMD kernels needs, for
 # test/llvm_compare.py
-SIMDE_VERSION := 0.8.2
+SIMDE_VERSION := 0.8.4
 SIMDE_STAMP   := $(BUILD)/tools/simde-$(SIMDE_VERSION)/.fetched
 
 $(SIMDE_STAMP):
