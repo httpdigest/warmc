@@ -101,11 +101,9 @@ CASES = {
     ],
 }
 
-# Calls wasmtime cannot make, with the answer their fixture is built to give:
-# wasmtime 51.0.1 refuses a resource whose representation is an i64 (cm64)
-# unless given -W component-model-memory64, and with that panics compiling
-# it, on an assertion in its Cranelift trampolines that a representation is
-# an i32.
+# Wasmtime 52.0.1 rejects i64 resource representations by default. With
+# -W component-model-memory64, Cranelift still asserts that the type is i32.
+# Check this call against the expected result from the fixture.
 FIXED = {
     ("restable64", "run"): "111111",
 }

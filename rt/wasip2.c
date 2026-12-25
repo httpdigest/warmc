@@ -1651,9 +1651,8 @@ static u64 p2_symlink_at(WarmInstance *vm, u64 self, u64 op, u64 on, u64 np,
   char old[PATHMAX];
   u32 ec = read_path(vm, op, on, old);
   if (ec) { res_err(vm, ret, 1, ec); return 0; }
-  /* A link to an absolute target is not made, and wasmtime says so before it
-     looks at the link's own name.  One whose target climbs is made, and is
-     not followed out of the preopen. */
+  /* Check the target before resolving the link name, as in preview 1. */
+  if (!old[0]) { res_err(vm, ret, 1, EC_NOENT); return 0; }
   if (old[0] == '/') { res_err(vm, ret, 1, EC_PERM); return 0; }
   int dir = -1;
   char leaf[PATHMAX];

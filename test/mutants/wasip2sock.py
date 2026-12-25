@@ -263,14 +263,14 @@ M = {
  'check_permit': m('  if (fd_now(t->fd, 4)) t->permit = IO_FILE_MAX;', '  if (fd_now(t->fd, 4)) t->permit = IO_FILE_MAX - 1;'),
  # a write found done only by a pollable
  'check_observe': m('  net_pump();\n  tcp_observe(t);\n  *permit = 0;', '  net_pump();\n  *permit = 0;'),
- 'write_closed': m('  if (t->wr == WR_CLOSED) return tcp_wr_closed(t, ec);\n  if (t->wr != WR_READY || n > t->permit)',
-                   '  if (t->wr != WR_READY || n > t->permit)'),
- # nothing, written while a write is under way
- 'write_state': m('  if (t->wr != WR_READY || n > t->permit) contract(', '  if (n > t->permit) contract('),
+ 'write_closed': m('  if (t->wr == WR_CLOSED) return tcp_wr_closed(t, ec);\n  if (!n) return SK_OK;',
+                   '  if (!n) return SK_OK;'),
+ # Reject an empty write while another write is pending.
+ 'write_state': m('  if (!n) return SK_OK;', '  if (!n && t->wr == WR_READY) return SK_OK;'),
  'write_permit': m('  if (t->wr != WR_READY || n > t->permit) contract(', '  if (t->wr != WR_READY) contract('),
  'write_permit_off': m('  if (t->wr != WR_READY || n > t->permit) contract(', '  if (t->wr != WR_READY || n >= t->permit) contract('),
  # the permit spent by a write of nothing, and kept by a write
- 'write_nothing': m('  if (!n) return SK_OK;\n  u64 done = 0;', '  u64 done = 0;'),
+ 'write_nothing': m('  if (!n) return SK_OK;', '  if (!n) { t->permit = 0; return SK_OK; }'),
  'write_spends': m('  t->permit = 0;\n  if (done == n) return SK_OK;', '  if (done == n) return SK_OK;'),
  # a peer that is gone an operation that failed
  'write_pipe': m('    t->wr = WR_CLOSED;\n    t->wr_failed = e != E_PIPE;', '    t->wr = WR_CLOSED;\n    t->wr_failed = 1;'),

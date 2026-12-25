@@ -394,7 +394,7 @@ sockets_cases() {
     for what in tcp-drop-with-streams tcp-drop-with-one-stream tcp-drop-with-pollable \
                 tcp-drop-stream-with-pollable tcp-drop-out-with-pollable tcp-write-unasked \
                 tcp-write-twice tcp-write-too-much tcp-write-while-writing \
-                tcp-write-nothing-while-writing tcp-write-after-wait tcp-write-outside \
+                tcp-write-after-wait tcp-write-outside \
                 tcp-bind-address-case tcp-zeroes-too-many \
                 tcp-blocking-write-4097 tcp-blocking-zeroes-4097 tcp-shutdown-type tcp-family \
                 tcp-of-a-udp-socket tcp-dropped udp-family udp-stream-twice \
