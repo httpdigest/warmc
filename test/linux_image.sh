@@ -1,13 +1,10 @@
-# The Debian the Linux container rows run in (test/run_gc_linux.sh,
-# run_wasi_linux.sh and run_gowasi_linux.sh), pinned: trixie-slim by its
-# digest, and what the images add from snapshot.debian.org's archive as it was
-# at one moment, which fixes every version apt can pick.  The images built
-# from it are tagged with both, so that a new pin builds anew rather than
-# finding the old image under the name.  Sourced, not run.
+# The Linux tests source this file to build their containers. The digest
+# pins the Debian base image and the snapshots pin the packages apt installs.
+# The tag includes the base digest and the main snapshot date.
 
-LINUX_BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-LINUX_SNAPSHOT=20261214T082922Z
-LINUX_SECURITY_SNAPSHOT=20261213T221547Z
+LINUX_BASE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+LINUX_SNAPSHOT=20261225T083048Z
+LINUX_SECURITY_SNAPSHOT=20261224T154318Z
 LINUX_TAG=trixie-${LINUX_BASE##*sha256:}
 LINUX_TAG=${LINUX_TAG:0:19}-$LINUX_SNAPSHOT
 

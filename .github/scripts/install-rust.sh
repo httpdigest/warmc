@@ -1,27 +1,24 @@
 #!/usr/bin/env bash
-# Rust, pinned, with the WASI targets the Rust corpora build for.  The
-# workflows cache rustup's toolchains under this version, so a restored cache
-# installs nothing.  rustup itself is pinned too, and installed from its
-# release's rustup-init, checked against its SHA-256, rather than taken from
-# whatever the runner image carries; rustup checks every toolchain component
-# it downloads against the release manifest's hashes.
+# Install Rust and the WASI targets used by the tests. CI caches the
+# toolchain by version. We verify the SHA-256 of rustup-init, then rustup
+# checks each component against the Rust release manifest.
 
 set -euo pipefail
 
-RUST_VERSION=1.100.1
-RUSTUP_VERSION=1.29.3
+RUST_VERSION=1.101.0
+RUSTUP_VERSION=1.29.4
 
 exe=
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     triple=aarch64-apple-darwin
-    sha=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
+    sha=217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8 ;;
   Linux/aarch64)
     triple=aarch64-unknown-linux-gnu
-    sha=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+    sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
   MINGW64_NT*/x86_64|CLANG64_NT*/x86_64|MSYS_NT*/x86_64)
     triple=x86_64-pc-windows-msvc exe=.exe
-    sha=38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db ;;
+    sha=0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b ;;
   *)
     echo "install-rust: no pinned rustup for $(uname -s)/$(uname -m)" >&2
     exit 1 ;;

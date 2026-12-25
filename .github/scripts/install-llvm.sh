@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# The pinned LLVM release for macOS and Linux arm64 -- for each the newest
-# that has a tarball for it, which 23.1.7 has not for macOS -- unpacked into
-# build/ci/llvm with only what the build and the test suite run: clang and
-# its resource directory (headers and the sanitizer runtimes), lld under the
-# names the tests call it by, the binary tools the encoder and Mach-O checks
-# use, llvm-nm, which lists the runtime's symbols for the JIT, and on macOS the libLTO that ld64 links clang's ThinLTO objects with.
-# The release is 1.6-1.8 GB, almost all of it static libraries and tools
-# nothing here runs; this is about a third of that, and a restored cache
-# holding this version is not downloaded again.  Windows takes MSYS2's LLVM.
+# Install the latest LLVM release with an ARM64 archive for each host.
+# LLVM 23.1.8 has no macOS archive. Windows gets LLVM from MSYS2.
+#
+# To keep the CI cache small, extract only the tools and libraries the
+# build and tests need. These include the Clang headers and sanitizers,
+# llvm-nm for the JIT and, on macOS, libLTO for ThinLTO links with ld64.
 
 set -euo pipefail
 
-LLVM_VERSION=23.1.7
+LLVM_VERSION=23.1.8
 LLVM_MACOS_VERSION=23.1.5
 
 case "$(uname -s)/$(uname -m)" in
@@ -22,7 +19,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
   Linux/aarch64)
     asset=LLVM-$LLVM_VERSION-Linux-ARM64.tar.xz
-    sha=66cef051e42dd9b131130495079886549a51c6c03766636a7ec3d505c04ff153
+    sha=958455419baa6365f0cf410432cc909787a39a23ad36a94b1feef65fef7f5b2b
     ;;
   *)
     echo "install-llvm: no pinned LLVM for $(uname -s)/$(uname -m)" >&2
