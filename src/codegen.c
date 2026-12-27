@@ -345,10 +345,32 @@ static void seal_tests(IrFunc *f) {
   }
 }
 
-/* One produce_body, run a second time when the first has measured the loops
-   it aligns and wants to place them again knowing their sizes (4).  The
-   sizes are for that code only, so they go once the second run has used
-   them. */
+/* A converted reference is the reference it was made of, as another type:
+   what reads the one reads the other, now that nothing asks for types any
+   more -- the optimiser's passes, the test of what they assumed
+   (ir_check_assumed), and seal_tests' look for nulls are over.  Left as
+   values of their own, the two took a register each wherever the first is
+   read after the second is made, and a move each time round a loop that
+   casts: x3 = x0 ahead of every read of a field in Java's and Kotlin's
+   (WARMC_NO_FREE_CONV keeps them).  Not at -O0, whose code follows the
+   module's. */
+static void free_converts(IrFunc *f) {
+  if (warmc_getenv("WARMC_NO_FREE_CONV")) return;
+  bool any = false;
+  for (uint32_t bi = 0; bi < f->nblocks; bi++) {
+    Block *b = &f->blocks[bi];
+    for (uint32_t i = 0; i < b->ninsts; i++) {
+      Ref v = b->insts[i];
+      Inst *in = &f->insts[v];
+      if (in->op != I_REF_CONVERT || in->nargs != 1) continue;
+      ir_replace(f, v, ir_args(f, v)[0]);
+      ir_make_nop(in);
+      any = true;
+    }
+  }
+  if (any) ir_apply_subst(f);
+}
+
 /* The copies loop_consts makes, by header and constant: an open-addressed
    table, never more than half full. */
 typedef struct { uint64_t *key; Ref *val; uint32_t cap, n; } LcMap;
@@ -481,6 +503,10 @@ static void loop_consts(IrFunc *f) {
   xfree(m.key); xfree(m.val); xfree(inner);
 }
 
+/* One produce_body, run a second time when the first has measured the loops
+   it aligns and wants to place them again knowing their sizes (4).  The
+   sizes are for that code only, so they go once the second run has used
+   them. */
 static int produce_once(IrFunc *f, ObjBuilder *obj, const OptOpts *opt,
                         uint32_t out_bytes, FuncOut *fout, bool far,
                         SplitCtl *sc, bool collect) {
@@ -568,6 +594,7 @@ static void produce_whole(IrFunc *f, ObjBuilder *obj, const OptOpts *opt,
      for a register and its loads now issue early. */
   if (opt->regalloc) ir_compact(f);
   seal_tests(f);
+  if (opt->regalloc) free_converts(f);
   if (opt->regalloc) loop_consts(f);
   sc.full = warmc_getenv("WARMC_SPLIT") != NULL;
   bool collect = opt->regalloc && (opt->split || sc.full) && !warmc_getenv("WARMC_RA2");

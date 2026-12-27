@@ -17375,23 +17375,23 @@ static void gc_way_add(const GcWay *w, Ref y, Ref *set, uint32_t *n,
 }
 
 /* Clears redundant GC checks a dominating proof already answered.  Null
-   checks: an earlier flagged access on the same object (it trapped or it
-   passed), the ref.as_non_null trap, the allocation that defined it, the
-   non-null arm of a br_on_null, or a passed non-nullable ref.test -- the
-   build sets GCF_NULLCHK from static nullability alone, so all
-   flow-sensitive redundancy survives to here.  Tests and casts: the true
-   arm of a ref.test's branch and the code past a cast's trap know their
-   object's type, and the false arm of a nullable test that it is not null;
-   a later ref.test those facts decide becomes its answer (gc_test_known),
-   so the cast Kotlin repeats after each `is` -- the same test again, made
-   nullable -- folds to 1 and its trap goes.  Where ways meet -- a block
-   more than one reaches, or the arms of a branch on a merge's param, which
-   is what `x != null && x is T` makes -- an object is what every way that
-   gets there proves (gc_join_ways, gc_merge_cond).  Bounds checks: a
-   dominating branch on idx <u array.len(o) -- lengths are fixed at
-   allocation, so the proof survives anything in between, including calls,
-   as an object's type does.  Same dominator-inheritance shape as pass_bce:
-   sets copy from the idom in RPO, so membership means a strictly
+   checks: a type that says so (gc_typed_nonnull: an allocation's does), an
+   earlier flagged access on the same object (it trapped or it passed), the
+   ref.as_non_null trap, the non-null arm of a br_on_null, or a passed
+   non-nullable ref.test -- the build sets GCF_NULLCHK from static
+   nullability alone, so all flow-sensitive redundancy survives to here.
+   Tests and casts: the true arm of a ref.test's branch and the code past a
+   cast's trap know their object's type, and the false arm of a nullable
+   test that it is not null; a later ref.test those facts decide becomes its
+   answer (gc_test_known), so the cast Kotlin repeats after each `is` -- the
+   same test again, made nullable -- folds to 1 and its trap goes.  Where
+   ways meet -- a block more than one reaches, or the arms of a branch on a
+   merge's param, which is what `x != null && x is T` makes -- an object is
+   what every way that gets there proves (gc_join_ways, gc_merge_cond).
+   Bounds checks: a dominating branch on idx <u array.len(o) -- lengths are
+   fixed at allocation, so the proof survives anything in between, including
+   calls, as an object's type does.  Same dominator-inheritance shape as
+   pass_bce: sets copy from the idom in RPO, so membership means a strictly
    dominating (or earlier same-block) proof; branch facts ride single-pred
    edges. */
 /* ---- Versioning: a loop whose counter i, stepping up from start, is
@@ -18288,7 +18288,7 @@ static bool pass_gc_nullchk(IrFunc *f) {
         case I_ARRAY_SET: case I_ARRAY_LEN: case I_I31_GET:
           obj = gc_ref_root(f, ir_args(f, v)[0]);
           if (in->imm2 & GCF_NULLCHK) {
-            bool known = false;
+            bool known = gc_typed_nonnull(f, ir_args(f, v)[0]);
             for (uint32_t k = 0; k < counts[bi] && !known; k++)
               known = sets[bi][k] == obj;
             if (known) {
@@ -18351,8 +18351,7 @@ static bool pass_gc_nullchk(IrFunc *f) {
             /* a ref.as_non_null of what its type or the way here says is
                no null cannot trap: luawasm's of a metatable it has just
                tested for nil, to the type a call takes, and of `self` */
-            ValType xt = (ValType)f->insts[ir_resolve(f, ir_args(f, v)[0])].type;
-            bool known = vt_is_ref(xt) && !vt_nullable(xt);
+            bool known = gc_typed_nonnull(f, ir_args(f, v)[0]);
             for (uint32_t k = 0; k < counts[bi] && !known; k++)
               known = sets[bi][k] == obj;
             if (known && nt_on) {
@@ -18398,9 +18397,6 @@ static bool pass_gc_nullchk(IrFunc *f) {
           g_stats.checks_removed++;
           break;
         }
-        case I_STRUCT_NEW: case I_ARRAY_NEW: case I_ARRAY_NEW_SEG:
-          obj = v;
-          break;
         default: break;
       }
       if (obj != REF_NONE) gc_root_add(sets[bi], &counts[bi], CAP, obj);

@@ -26,6 +26,11 @@ C = 'src/isel_core.inc'
 P = 'src/opt.c'
 G = 'src/codegen.c'
 def m(path, old, new): return (path, [(old, new)])
+# the null trap's, not the accesses' above it, which reads the same
+TYPED = 'gc_typed_nonnull(f, ir_args(f, v)[0])'
+NT = '''               tested for nil, to the type a call takes, and of `self` */
+            bool known = %s;
+''' % TYPED
 M = {
  'nb_fuse': m(I, '      if (op == I_REF_IS_NULL && f->insts[c].nargs == 1) s->fused[c] = 1;\n',
               '      (void)0;\n'),
@@ -85,11 +90,10 @@ M = {
  'np_nullable': m(P, '    if (!vt_is_ref(pt) || !vt_nullable(pt)) continue;\n    bool ok = true;',
                   '    if (!vt_is_ref(pt)) continue;\n    bool ok = true;'),
 
- 'nn_type': m(P, '  if (vt_is_ref(t) && !vt_nullable(t)) return true;\n  Ref r = gc_ref_root(f, x);\n  for (uint32_t d = bi;',
-              '  Ref r = gc_ref_root(f, x);\n  for (uint32_t d = bi;'),
+ 'nn_type': m(P, '  if (gc_typed_nonnull(f, x)) return true;\n  Ref r = gc_ref_root(f, x);\n', '  Ref r = gc_ref_root(f, x);\n'),
  'nn_access': m(P, '      if (on && gc_ref_root(f, ir_args(f, u)[0]) == r) return true;',
                 '      if (0 && on && gc_ref_root(f, ir_args(f, u)[0]) == r) return true;'),
- 'nn_trapif': m(P, '          on = ui->imm == TRAP_NULL_REF && ui->nargs == 1;', '          on = false;'),
+ 'nn_trapif': m(P, '          on = ui->imm == TRAP_NULL_REF;\n', '          on = false;\n'),
  'nn_curblock': m(P, '    uint32_t end = d == bi ? pos : b->ninsts;', '    uint32_t end = b->ninsts;'),
  'nn_edge': m(P, '      if (e && gc_edge_nonnull(f, b->preds[0], e, r)) return true;', '      (void)e;'),
  'nn_dom': m(P, '  for (uint32_t d = bi; d != REF_NONE && d < f->nblocks; d = f->blocks[d].idom) {',
@@ -100,10 +104,10 @@ M = {
  'nn_param_edge': m(P, '    if (gc_edge_nonnull(f, q, e, gc_ref_root(f, a))) continue;\n', ''),
 
  'nt_off': m(P, '            if (known && nt_on) {', '            if (0) {'),
- 'nt_type': m(P, '            bool known = vt_is_ref(xt) && !vt_nullable(xt);', '            bool known = false;'),
- 'nt_all': m(P, '            bool known = vt_is_ref(xt) && !vt_nullable(xt);', '            bool known = true;'),
- 'nt_sets': m(P, '            bool known = vt_is_ref(xt) && !vt_nullable(xt);\n            for (uint32_t k = 0; k < counts[bi] && !known; k++)\n              known = sets[bi][k] == obj;',
-              '            bool known = vt_is_ref(xt) && !vt_nullable(xt);'),
+ 'nt_type': m(P, NT, NT.replace(TYPED, 'false')),
+ 'nt_all': m(P, NT, NT.replace(TYPED, 'true')),
+ 'nt_sets': m(P, NT + '            for (uint32_t k = 0; k < counts[bi] && !known; k++)\n              known = sets[bi][k] == obj;\n            if (known && nt_on)',
+              NT + '            if (known && nt_on)'),
 
  'st_off': m(G, '  if (nn_on)\n    for (uint32_t oi', '  if (0)\n    for (uint32_t oi'),
  'st_nullable': m(G, '        in->imm = (in->imm & ~(uint64_t)RTK_NULLABLE) | RTK_NONNULL;',

@@ -12,6 +12,9 @@
 ;;   far      5000 i64s, element 4500 (proven in bounds): 8 + 36000 bytes,
 ;;            past a scaled immediate's reach, in a register (the store's:
 ;;            the read after it is the value stored, opt.c pass_gc_rle)
+;;   farloop  far's element read in a loop that writes others: its index made
+;;            once, before the loop (its offset no immediate, the index is
+;;            none of the access: isel.c imm_ok_a64)
 ;;   bytes    5000 i8s, element 4000 (4008 fits) and 4090 (4098 does not)
 ;;   bigk     an index of 4096 with a bounds check: past cmp's 12 bits
 ;;   sizes    an i16, an i32, an f64 and a v128 element, set and read again
@@ -32,6 +35,8 @@
 ;; shape: loaded b\.ls=2
 ;; shape: far uxtw=1
 ;; shape: far mov\s+w\d+, #0x1194=1
+;; loop: farloop mov\s+w\d+, #0x1194=0
+;; shape: farloop mov\s+w\d+, #0x1194=1
 ;; shape: lenarg cmp\s+w\d+, #0x3=1
 ;; shape: lenarg ldr\s+w\d+, \[x\d+, #0x4\]=1
 ;; shape: bytes uxtw=2
@@ -48,6 +53,9 @@
 ;; run: loaded 5 => i32:0
 ;; run: loaded 3 => trap: out of bounds array access
 ;; run: far 7 => i32:14
+;; run: farloop 5 => i32:10
+;; run: farloop 5000 => i32:2254502
+;; run: farloop 5001 => trap: out of bounds array access
 ;; run: bytes 3 => i32:7
 ;; run: bigk 4097 => i32:33
 ;; run: bigk 4096 => trap: out of bounds array access
@@ -82,6 +90,17 @@
     (local.set $a (array.new_default $i64s (i32.const 5000)))
     (array.set $i64s (local.get $a) (i32.const 4500) (i64.extend_i32_u (local.get $n)))
     (i32.mul (i32.wrap_i64 (array.get $i64s (local.get $a) (i32.const 4500))) (i32.const 2)))
+  ;; 4500 is written when i comes to it: the reads after it add 4500 each
+  (func $farloop (export "farloop") (param $n i32) (result i32)
+    (local $a (ref $i64s)) (local $i i32) (local $t i64)
+    (local.set $a (array.new_default $i64s (i32.const 5000)))
+    (array.set $i64s (local.get $a) (i32.const 4500) (i64.const 2))
+    (loop $l
+      (local.set $t (i64.add (local.get $t) (array.get $i64s (local.get $a) (i32.const 4500))))
+      (array.set $i64s (local.get $a) (local.get $i) (i64.extend_i32_u (local.get $i)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
+    (i32.wrap_i64 (local.get $t)))
   (func $bytes (export "bytes") (param $n i32) (result i32)
     (local $a (ref $i8s))
     (local.set $a (array.new_default $i8s (i32.const 5000)))
