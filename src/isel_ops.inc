@@ -309,6 +309,8 @@ static bool sel_fuses(Isel *s, Ref v, uint64_t *imm) {
   SF_ADD(ca[0]);
   *imm = UINT64_MAX;
   if (value || ci->op == I_EQZ) *imm = 0;
+  /* the compare cond_of(s, c) is the condition of */
+  else if (is_min_cmp(s, c)) *imm = 1;
   else if (is_imm_at(s, c, 1, ca[1])) {
     uint64_t k = imm_of(s, ca[1]) & m;
     uint32_t i12;
