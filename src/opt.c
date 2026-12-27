@@ -12018,10 +12018,19 @@ static bool df_known(int64_t o) { return o != DF_UNK && o != DF_UNKIN; }
 static int64_t df_vague(int64_t o) {
   return o == DF_UNKIN || (df_known(o) && o < 0) ? DF_UNKIN : DF_UNK;
 }
+/* o moved on by c.  A stack pointer and what is made from it are i32s whose
+   sums wrap, extended or not, so an offset is known modulo 2^32 and kept as
+   the one of least size: sp - 2^31 - 2^31 is sp, not 4 GiB below it. */
+static int64_t df_add(int64_t o, uint64_t c) {
+  return df_known(o) ? (int32_t)((uint32_t)o + (uint32_t)c) : o;
+}
 static int64_t df_meet(int64_t a, int64_t b) {
   if (a == b) return a;
   return df_vague(a) == DF_UNKIN && df_vague(b) == DF_UNKIN ? DF_UNKIN : DF_UNK;
 }
+/* Whether bytes [lo, hi) from the stack pointer are below it, and not above,
+   in a caller's frame, as far below may be too: modulo 2^32. */
+static bool df_below(int64_t lo, int64_t hi) { return lo >= -FRAME_SPAN && hi <= 0; }
 static bool df_is_cmp(uint16_t op) {
   return (op >= I_EQ && op <= I_EQZ) || (op >= I_FEQ && op <= I_FGE);
 }
@@ -12079,20 +12088,17 @@ static void df_derive(IrFunc *f, DfVals *dv, Ref v) {
     return;
   Ref *a = ir_args(f, v);
   uint32_t n = f->ninsts;
-  bool w64 = vt_is_64((ValType)in->type);
   for (uint32_t j = 0; j < in->nargs; j++) {
     Ref x = a[j];
     if (x >= n || dv->kind[x] == DF_NONE) continue;
     int64_t o = dv->off[x], r = DF_UNK;
     Ref y = in->nargs == 2 ? a[1 - j] : REF_NONE;
     bool yc = y != REF_NONE && y < n && f->insts[y].op == I_CONST;
-    int64_t c = yc ? (w64 ? (int64_t)f->insts[y].imm : (int64_t)(int32_t)f->insts[y].imm) : 0;
+    uint64_t c = yc ? f->insts[y].imm : 0;
     switch (in->op) {
-      case I_ADD: r = yc ? (df_known(o) ? o + c : o) : df_vague(o); break;
-      case I_SUB: r = j == 0 && yc ? (df_known(o) ? o - c : o) : DF_UNK; break;
-      case I_MEM_ADDR: case I_MEM_PTR:
-        r = j == 0 && df_known(o) ? o + (int64_t)in->imm : j == 0 ? o : DF_UNK;
-        break;
+      case I_ADD: r = yc ? df_add(o, c) : df_vague(o); break;
+      case I_SUB: r = j == 0 && yc ? df_add(o, 0 - c) : DF_UNK; break;
+      case I_MEM_ADDR: case I_MEM_PTR: r = j == 0 ? df_add(o, in->imm) : DF_UNK; break;
       case I_WRAP: case I_EXTENDU: case I_EXTENDS: r = o; break;
       default: break;
     }
@@ -12137,7 +12143,7 @@ static void df_scan_read(DfFunc *d, uint8_t k, uint8_t id, int64_t at, int64_t w
        may be one walking up the stack from a local's address, as a
        conservative collector does: it is not told from an array's */
     if (df_known(at) && at + w > 0) d->above |= 1ull << id;
-    else if (!df_known(at)) d->uncertain |= 1ull << id;
+    else if (!df_known(at) || !df_below(at, at + w)) d->uncertain |= 1ull << id;
   } else if (k == DF_LATER) {
     d->uncertain |= 1ull << id;
   }
@@ -12271,7 +12277,7 @@ static void df_scan(Module *m, IrFunc *g, uint32_t fi) {
         if (x >= n || dv.kind[x] == DF_NONE || dv.kind[x] == DF_MIXED) continue;
         uint8_t k = dv.kind[x], id = dv.id[x];
         int64_t o = dv.off[x];
-        int64_t at = df_known(o) ? o + (int64_t)in->imm : o;
+        int64_t at = df_add(o, in->imm);
         switch (in->op) {
           case I_LOAD:
             if (j == 0) df_scan_read(d, k, id, at, (int64_t)1 << MEMF_SIZE(in->imm2));
@@ -12408,7 +12414,7 @@ static void df_resolve(Module *m) {
           ((df_func[c].unk | df_func[c].esc) >> x->arg & 1))
         safe = false;
       else if (df_func[c].lo[x->arg] < df_func[c].hi[x->arg] &&
-               x->off + df_func[c].hi[x->arg] > 0)
+               !df_below(x->off + df_func[c].lo[x->arg], x->off + df_func[c].hi[x->arg]))
         safe = false;
     }
     d->safe = safe;
@@ -12635,12 +12641,12 @@ static bool pass_dead_frames(IrFunc *f) {
           Ref x = a[j];
           if (x >= n || dv.kind[x] == DF_NONE) continue;
           bool ent = dv.kind[x] == DF_ENTRY && df_known(dv.off[x]);
-          int64_t at = ent ? dv.off[x] + (int64_t)in->imm : DF_UNK;
+          int64_t at = ent ? df_add(dv.off[x], in->imm) : DF_UNK;
           switch (in->op) {
             case I_LOAD: {
               int64_t w = (int64_t)1 << MEMF_SIZE(in->imm2);
-              if (MEMF_MEM(in->imm2) != 0 || (ent && at + w > 0)) { bail = true; break; }
-              if (phase == 1 && !after) { if (ent) DF_READ(i, at, at + w); else DF_ALLR(i); }
+              if (MEMF_MEM(in->imm2) != 0 || (df_known(at) && at + w > 0)) { bail = true; break; }
+              if (phase == 1 && !after) { if (df_known(at)) DF_READ(i, at, at + w); else DF_ALLR(i); }
               break;
             }
             case I_VLOAD: case I_VLDN:
@@ -12648,10 +12654,10 @@ static bool pass_dead_frames(IrFunc *f) {
               break;
             case I_STORE: {
               int64_t w = (int64_t)1 << MEMF_SIZE(in->imm2);
-              if (MEMF_MEM(in->imm2) != 0 || (ent && at + w > 0)) { bail = true; break; }
+              if (MEMF_MEM(in->imm2) != 0 || (df_known(at) && at + w > 0)) { bail = true; break; }
               if (j != 0) { DF_ESCAPE(i); break; }
               Ref y = a[1];
-              if (phase == 1 && !after && ent && at >= -FRAME_SPAN &&
+              if (phase == 1 && !after && at >= -FRAME_SPAN &&
                   !(y < n && dv.kind[y] != DF_NONE)) {
                 if (nc == cc) { cc = cc ? cc * 2 : 64; cd = xrealloc(cd, cc * sizeof(DfCand)); }
                 cd[nc++] = (DfCand){ bi, i, v, at, at + w };
@@ -12695,7 +12701,8 @@ static bool pass_dead_frames(IrFunc *f) {
               int64_t lo = df_func[c].lo[j], hi = df_func[c].hi[j];
               if (df_func[c].unk >> j & 1) DF_ALLR(i);
               else if (lo < hi) {
-                if (ent) DF_READ(i, dv.off[x] + lo, dv.off[x] + hi);
+                /* a sum past the largest i32 has come round to the frame */
+                if (ent && dv.off[x] + hi <= INT32_MAX) DF_READ(i, dv.off[x] + lo, dv.off[x] + hi);
                 else DF_ALLR(i);
               }
               break;
