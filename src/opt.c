@@ -1426,6 +1426,7 @@ static void ifc_init(void) {
 }
 
 static bool lh_can_trap(IrFunc *f, Ref v);
+static bool traps_otherwise(const Inst *in);
 
 /* The issue slots speculating v takes and the cycles its result takes
    (*lat), or -1 when v cannot run where its branch did not. */
@@ -15269,10 +15270,13 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
       Ref v = b->insts[i];
       Inst *in = &f->insts[v];
       Ref *a = ir_args(f, v);
-      /* -fexact-trap: a store before a trap has happened, so none is dead
-         that something after it can trap before -- a load, a division, a
-         check, a GC access.  A store has its own test, below. */
-      if (o->exact_trap && in->op != I_STORE && lh_can_trap(f, v)) npend = 0;
+      /* A store that a later one overwrites goes with its trap, which that
+         one has too: but past what traps with another code, that would be
+         the first to trap.  -fexact-trap: a store before a trap has happened,
+         so none is dead that anything after it can trap before -- a load, a
+         division, a check, a GC access.  A store has its own test, below. */
+      if (npend && (o->exact_trap ? in->op != I_STORE && lh_can_trap(f, v) : traps_otherwise(in)))
+        npend = 0;
       MemRan ran = { ent, nent, pend, npend, o->addr_nowrap };
       if (in->op == I_LOAD) {
         uint32_t size = (uint32_t)MEMF_SIZE(in->imm2);
@@ -15342,13 +15346,26 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
           continue;
         }
 
+        /* A store that goes takes its trap with it, so one is dead only
+           where this one, which stays, traps if it does: whether they are
+           at one place is asked from here back, given that this one ran.
+           (q + 8)[0] goes for q[8] after it, but q[8] not for (q + 8)[0],
+           which for q = -4 is at 4 where the first is past any memory.  No
+           other access may vouch for that, being perhaps a store that goes
+           as well.  With -fexact-trap this one must not trap either once
+           that one wrote, or its write would be missing. */
+        MemRan alone = { NULL, 0, NULL, 0, o->addr_nowrap };
         for (uint32_t k = 0; k < npend; k++) {
-          if (pend[k].kroot != key.root || pend[k].kt != key.t ||
-              !same_access_after(f, pend[k].addr, pend[k].off, pend[k].size, pend[k].mem,
-                           a[0], in->imm, size, mem, &ran))
+          const PendStore *p = &pend[k];
+          if (p->kroot != key.root || p->kt != key.t ||
+              !same_access_after(f, a[0], in->imm, size, mem, p->addr, p->off, p->size,
+                                 p->mem, &alone) ||
+              (o->exact_trap &&
+               !same_access_after(f, p->addr, p->off, p->size, p->mem, a[0], in->imm, size,
+                                  mem, &ran)))
             continue;
           if (apply) {
-            ir_make_nop(&f->insts[pend[k].inst]);
+            ir_make_nop(&f->insts[p->inst]);
             g_stats.stores_removed++;
             changed = true;
           }
@@ -18671,6 +18688,16 @@ static bool stops_with_other_code(const Inst *in) {
     case I_MEM_COPY: case I_MEM_FILL: case I_MEM_INIT:
       return false;
     default: return stops_block(in);
+  }
+}
+
+/* Whether it can trap with another code than an access of linear memory
+   does: some of what stops_block lists only has an effect. */
+static bool traps_otherwise(const Inst *in) {
+  switch (in->op) {
+    case I_GLOBAL_SET: case I_DATA_DROP: case I_ELEM_DROP: return false;
+    case I_FIELD_SET: case I_ARRAY_SET: return gc_op_traps(in);
+    default: return stops_with_other_code(in);
   }
 }
 

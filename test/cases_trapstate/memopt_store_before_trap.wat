@@ -7,7 +7,8 @@
 ;; field, ahead of the rest.  wstore8's store traps itself: on AArch64 a
 ;; wider one has its check before it with -fexact-trap, which keeps the
 ;; store as the load's trap does, but nothing tests one byte, and x64 tests
-;; nothing.
+;; nothing.  wwrap8 stores a byte at (p + 8)[0] and then over it at
+;; (p - 16)[24], which for p = 8 is not 16 but past the memory.
 ;; run: wstore:70000 r => trap 1
 ;; run: wload:70000 r => trap 1
 ;; run: wfar:70000 r => trap 1
@@ -15,6 +16,8 @@
 ;; run: wtrunc:0x7fc00000 r => trap 1
 ;; run: wstore:20 r => 0 2
 ;; run: wstore8:70000 r => trap 1
+;; run: wwrap8:8 r => trap 1
+;; run: wwrap8:16 => 0
 ;; run: wset:0 r => trap 1
 ;; run: wget:0 r => trap 1
 ;; run: wset:1 wget:1 r => 0 0 2
@@ -56,6 +59,10 @@
     (i32.store (i32.const 16) (i32.const 1))
     (i32.store8 (local.get $p) (i32.const 5))
     (i32.store (i32.const 16) (i32.const 2))
+    (i32.const 0))
+  (func (export "wwrap8") (param $p i32) (result i32)
+    (i32.store8 (i32.add (local.get $p) (i32.const 8)) (i32.const 1))
+    (i32.store8 offset=24 (i32.sub (local.get $p) (i32.const 16)) (i32.const 2))
     (i32.const 0))
   (func (export "wstore") (param $p i32) (result i32)
     (i32.store (i32.const 16) (i32.const 1))
