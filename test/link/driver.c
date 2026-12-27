@@ -137,5 +137,11 @@ static int drive(int argc, char **argv) {
   /* And a chain that alternates between the two instances all the way down,
    * so the walk crosses the boundary at every second frame rather than once. */
   show("catch_across_alt", call(b, "catch_across_alt", 7, 1));
+
+  /* A's memory and its counter, which B imports twice each and cannot know
+   * to be one until it is linked: a store through the one name, then the
+   * other, and a read through the first. */
+  show("mem_twice", call(b, "mem_twice", 7, 1));
+  show("counter_twice", call(b, "counter_twice", 7, 1));
   return 0;
 }

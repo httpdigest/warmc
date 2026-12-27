@@ -862,6 +862,18 @@ static void test_host_objects(void) {
   CHECK(f && !wasm_func_call(f, &none, &frv) && fr.of.i32 == 3);
   if (e1) wasm_ref_delete(e1);
   CHECK(!wasm_table_grow(tab, 9, NULL) && wasm_table_grow(tab, 8, NULL));
+  /* the memory and the global, each for two imports: written through one name
+     and read through the other */
+  wasm_module_t *twice = module(s,
+    "(module (import \"\" \"m\" (memory $m 1)) (import \"\" \"n\" (memory $n 1))"
+    "  (import \"\" \"g\" (global $g (mut i64))) (import \"\" \"h\" (global $h (mut i64)))"
+    "  (func (export \"run\") (result i64)"
+    "    (global.set $g (i64.const 1)) (global.set $h (i64.const 7))"
+    "    (i64.store $m (i32.const 8) (i64.const 1)) (i64.store $n (i32.const 8) (global.get $g))"
+    "    (i64.load $m (i32.const 8))))");
+  wasm_extern_t *both[4] = { imps[0], imps[0], imps[1], imps[1] };
+  t = wasm_func_call(func(instance(s, twice, both, 4), 0), &none, &rv);
+  CHECK(!t && r.of.i64 == 7);
   wasm_tabletype_t *tt2 = wasm_table_type(tab);
   CHECK(wasm_tabletype_limits(tt2)->min == 10 && wasm_tabletype_limits(tt2)->max == 10);
   wasm_tabletype_delete(tt2);
@@ -870,6 +882,7 @@ static void test_host_objects(void) {
   wasm_global_delete(glob);
   wasm_global_delete(cglob);
   wasm_table_delete(tab);
+  wasm_module_delete(twice);
   wasm_module_delete(m);
   wasm_store_delete(s);
 }

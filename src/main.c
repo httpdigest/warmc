@@ -1281,6 +1281,7 @@ static int warmc_main(int argc, char **argv) {
       ObjBuilder co;
       memset(&co, 0, sizeof co);
       clink_compile(lp, &co, &opt);
+      if (opt.stats) print_stats();
       char cobj[4096];
       if (obj_only) snprintf(cobj, sizeof cobj, "%s", output ? output : "out.o");
       else snprintf(cobj, sizeof cobj, "%s.o", output ? output : outdef);

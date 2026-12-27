@@ -712,6 +712,10 @@ static void parse_import_desc(Module *m, Rd *r, Import *im, uint32_t index) {
       g->type = vt;
       g->mutable_ = mut;
       g->imported = true;
+      if (mut && m->nimported_globals < 64)
+        m->mut_imports[global_sort(vt)] |= (uint64_t)1 << m->nimported_globals;
+      else if (mut)
+        m->mut_imports_past[global_sort(vt)] = true;
       m->nimported_globals++;
       break;
     }

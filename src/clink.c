@@ -1347,6 +1347,49 @@ const char *clink_why_not(const LinkPlan *p) {
   return NULL;
 }
 
+/* A number for the memory or the global a binding gives: the instance it is
+   defined in, which one that exports what it imports is not, and its index
+   there. */
+static uint64_t bound_home(const LinkPlan *p, const LinkDef *d) {
+  for (;;) {
+    const LinkInst *in = &p->insts[d->inst];
+    const Module *m = p->modules[in->module].m;
+    uint32_t index = m->exports[d->exp].index, before = index, k = 0;
+    while (k < m->nimports && (m->imports[k].kind != d->sort || before--)) k++;
+    if (k == m->nimports)
+      return (uint64_t)d->inst << 32 | index << 1 | (d->sort == EK_GLOBAL);
+    d = &in->binds[k];
+  }
+}
+
+static int cmp_u64(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
+
+/* Whether no instance of module mi is given one memory, or one mutable
+   global, for two of its imports.  The adapter of a call between two
+   components imports both their memories, and copies parameters by the
+   vector where what it stores in the one changes nothing in the other. */
+static bool plan_imports_apart(const LinkPlan *p, uint32_t mi) {
+  const Module *m = p->modules[mi].m;
+  uint64_t *home = xmalloc((m->nimports ? m->nimports : 1) * sizeof *home);
+  bool apart = true;
+  for (uint32_t i = 0; i < p->ninsts && apart; i++) {
+    if (p->insts[i].module != mi) continue;
+    uint32_t n = 0, g = 0;
+    for (uint32_t k = 0; k < m->nimports; k++) {
+      ExternKind sort = m->imports[k].kind;
+      if (sort == EK_MEM || (sort == EK_GLOBAL && m->globals[g++].mutable_))
+        home[n++] = bound_home(p, &p->insts[i].binds[k]);
+    }
+    qsort(home, n, sizeof *home, cmp_u64);
+    for (uint32_t k = 1; k < n; k++) apart &= home[k] != home[k - 1];
+  }
+  xfree(home);
+  return apart;
+}
+
 void clink_compile(LinkPlan *p, ObjBuilder *o, const OptOpts *opts) {
 
   OptOpts mopts = *opts;
@@ -1355,6 +1398,7 @@ void clink_compile(LinkPlan *p, ObjBuilder *o, const OptOpts *opts) {
   for (uint32_t i = 0; i < p->nmodules; i++) {
     codegen_set_symbol_prefix(p->modules[i].prefix);
     codegen_rename_funcs(p->modules[i].m, p->modules[i].prefix);
+    p->modules[i].m->imports_apart = plan_imports_apart(p, i);
     compile_module(p->modules[i].m, o, &mopts);
   }
   codegen_set_symbol_prefix("warmc_comp");

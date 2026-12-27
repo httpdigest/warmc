@@ -78,6 +78,9 @@ WARMC_CHECK_TYPES=1, which tests what the optimiser took for granted -- that
 a reference is of its value's type, that an access left without its null or
 bounds check needs none -- and traps where it does not hold, though the
 answer be right.  A pass the module was written for is named in its header.
+A case may be a component, for what two modules linked to each other show: its
+exports are lifted functions, and it is a program of its own at every level,
+without shapes.
 wasm-tools assembles the modules, since several use garbage collection, which
 wabt does not read.
 
@@ -317,7 +320,7 @@ def check_all(cases, build, warmc, target, run, tmp):
     program of its own that never runs, and its shapes from the -O2 program,
     where its functions are CASE.FUNCTION."""
     wt = os.path.join(build, "tools", "bin", "wasm-tools")
-    fails, names, wasms = [], [], []
+    fails, names, wasms, components = [], [], [], []
     for c in cases:
         name = os.path.splitext(os.path.basename(c))[0]
         if not calls(c):
@@ -328,12 +331,23 @@ def check_all(cases, build, warmc, target, run, tmp):
         if r.returncode:
             fails.append("%s: not assembled: %s" % (name, r.stderr.strip()[:200]))
             continue
+        with open(wasm, "rb") as fh:
+            if fh.read(8)[4:] == b"\x0d\0\1\0":
+                components.append(((name, c), wasm))
+                if shapes(c):
+                    fails.append("%s: a component's shapes are not looked at" % name)
+                continue
         names.append((name, c))
         wasms.append(wasm)
 
+    def env_of(level):
+        return dict(VERIFY, WARMC_CHECK_TYPES="1") if level == CHECKED else VERIFY
+
     def program(level):
+        if not wasms:
+            return None, []
         exe = hostbuild.exe(os.path.join(tmp, "all" + level.replace(" ", "-")))
-        env = dict(VERIFY, WARMC_CHECK_TYPES="1") if level == CHECKED else VERIFY
+        env = env_of(level)
         opt = level.split()[0]
         r = subprocess.run([warmc, opt] + target + ["-o", exe] + wasms,
                            capture_output=True, text=True, timeout=600, env=env)
@@ -410,7 +424,8 @@ def check_all(cases, build, warmc, target, run, tmp):
     width = os.cpu_count() or 4
     with concurrent.futures.ThreadPoolExecutor(width) as ex:
         progs = dict(zip(LEVELS + [CHECKED], ex.map(program, LEVELS + [CHECKED])))
-        jobs = [(nc, w, lv, want) for nc, w in zip(names, wasms)
+        cores = list(zip(names, wasms))
+        jobs = [(nc, w, lv, want) for nc, w in cores + components
                 for lv, want in stats(nc[1]).items()]
         for f in ex.map(counted, jobs):
             fails += f
@@ -426,14 +441,17 @@ def check_all(cases, build, warmc, target, run, tmp):
             for name, c in names:
                 runs += [(exe, level, name, e, a, x, len(names) == 1)
                          for e, a, x in calls(c, level.split()[0])]
-        # a module's own flag sets, each a program of the module alone
-        for (name, c), wasm in zip(names, wasms):
-            for n, flags in enumerate(flag_sets(c)):
+        # a module's own flag sets, each a program of the module alone, and a
+        # component's levels
+        for (name, c), wasm in cores + components:
+            own = [(" ".join(flags), flags) for flags in flag_sets(c)]
+            if (name, c) not in names:
+                own += [(level, level.split()[:1]) for level in LEVELS + [CHECKED]]
+            for n, (label, flags) in enumerate(own):
                 exe = hostbuild.exe(os.path.join(tmp, "%s.flags%d" % (name, n)))
-                env, opts = settings(flags)
+                env, opts = (env_of(label), flags) if label == CHECKED else settings(flags)
                 r = subprocess.run([warmc] + opts + target + ["-o", exe, wasm],
                                    capture_output=True, text=True, timeout=120, env=env)
-                label = " ".join(flags)
                 if r.returncode:
                     fails.append("%s %s: warmc: %s" % (name, label, r.stderr.strip()[:300]))
                     continue

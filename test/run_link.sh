@@ -74,10 +74,12 @@ catch_across_all=6007
 catch_across_ref=7007
 catch_across_shielded=8007
 catch_across_tail=9007
-catch_across_alt=11077'
+catch_across_alt=11077
+mem_twice=7
+counter_twice=7'
 
 if [ "$got" = "$want" ]; then
-  echo "link: 35 cross-module checks passed"
+  echo "link: 37 cross-module checks passed"
 else
   echo "FAIL[link]: output differs"
   diff <(echo "$want") <(echo "$got") | head -20
@@ -101,7 +103,7 @@ BUILD="$BUILD" python3 test/hostbuild.py link "$WORK/bat" "$WORK/bat.drv.o" "$WO
 LINKED=$(python3 test/hostbuild.py exe "$WORK/bat")
 got=$(wruntimeout $WARMC_RUN "$LINKED" 2>&1)
 if [ "$got" = "$want" ]; then
-  echo "link: the same 35 with the three modules in one object"
+  echo "link: the same 37 with the three modules in one object"
 else
   echo "FAIL[link]: output differs with the three modules in one object"
   diff <(echo "$want") <(echo "$got") | head -20

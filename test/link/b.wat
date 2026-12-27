@@ -22,6 +22,9 @@
   (import "A" "raise_r" (func $raise_r (param i32) (result i32)))
   (import "A" "rethrow" (func $rethrow (param exnref)))
   (import "A" "call_slot1" (func $call_slot1 (param i32) (result i32)))
+  ;; A's memory and its counter again, each with an index of its own here.
+  (import "A" "mem" (memory $mem_too 1))
+  (import "A" "counter" (global $counter_too (mut i32)))
 
   ;; An export naming a function this module did not define.  There is no code
   ;; here to point at, so the descriptor carries the index and the runtime
@@ -91,6 +94,16 @@
     drop
     call $bump)
   (func (export "set_counter") (param i32) local.get 0 global.set $counter)
+
+  ;; What is written through one name of either is there through the other.
+  (func (export "mem_twice") (param i32) (result i32)
+    (i32.store (i32.const 16) (i32.const 1))
+    (i32.store $mem_too (i32.const 16) (local.get 0))
+    (i32.load (i32.const 16)))
+  (func (export "counter_twice") (param i32) (result i32)
+    (global.set $counter (i32.const 1))
+    (global.set $counter_too (local.get 0))
+    (global.get $counter))
 
   ;; An immutable imported global, and one of our own, to be sure the two
   ;; kinds of slot are not confused.

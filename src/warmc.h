@@ -376,6 +376,12 @@ typedef struct {
   bool imported;
 } Global;
 
+/* What of its type a mutable global's imports have to agree in: a number
+   for each of the number types and v128, and one for every reference, which
+   can be spelled two ways. */
+#define GLOBAL_SORTS 6
+static inline uint32_t global_sort(ValType t) { return vt_is_ref(t) ? 5u : VT_I32 - t; }
+
 typedef struct {
   uint32_t type_index;
   bool imported;
@@ -473,6 +479,14 @@ typedef struct {
   Memory *memories; uint32_t nmemories;
   Global *globals;  uint32_t nglobals;
   uint32_t nimported_globals;
+  /* the imported globals that are mutable, by global_sort of their type:
+     those below 64 as a mask, and whether there is one past them (opt.c
+     global_twins) */
+  uint64_t mut_imports[GLOBAL_SORTS];
+  bool mut_imports_past[GLOBAL_SORTS];
+  /* no instance of the module has one memory or one global for two of its
+     imports, as the links of the component it is in say (clink.c) */
+  bool imports_apart;
   Tag *tags;        uint32_t ntags;
   uint32_t nimported_tags;
   /* some body has a throw_ref: a module with no tag to throw throws on with

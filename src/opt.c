@@ -10869,12 +10869,44 @@ static void access_root(IrFunc *f, Ref addr, Ref *root, int64_t *off) {
   *off = acc;
 }
 
+/* Two imports may be bound to one definition: a memory or a mutable global
+   of another instance's, or of the host's, that the module imports twice,
+   and then what it writes through one index it reads through the other.  Two
+   tags may be one too (pass_local_throw).  Nothing the module defines itself
+   can be, nor imports whose types differ; nor any where the bindings are
+   known (Module.imports_apart).
+
+   Whether memories a and b may be one. */
+static bool mem_may_be(const Module *m, uint32_t a, uint32_t b) {
+  return a == b || (!m->imports_apart && a < m->nmemories && b < m->nmemories &&
+                    m->memories[a].imported && m->memories[b].imported &&
+                    m->memories[a].index64 == m->memories[b].index64);
+}
+
+/* Whether another index may name global g: one that nothing writes needs no
+   telling apart. */
+static bool global_shared(const Module *m, uint32_t g) {
+  return !m->imports_apart && m->globals[g].imported && m->globals[g].mutable_;
+}
+
+/* Whether globals a and b may be one. */
+static bool global_may_be(const Module *m, uint32_t a, uint32_t b) {
+  return a == b || (global_shared(m, a) && global_shared(m, b) &&
+                    global_sort(m->globals[a].type) == global_sort(m->globals[b].type));
+}
+
+/* The others below 64 that global g may be. */
+static uint64_t global_twins(const Module *m, uint32_t g) {
+  if (!global_shared(m, g)) return 0;
+  return m->mut_imports[global_sort(m->globals[g].type)] & ~(g < 64 ? (uint64_t)1 << g : 0);
+}
+
 static bool may_alias(IrFunc *f, Ref addr_a, uint64_t imm_a, uint32_t size_a,
                       uint32_t mem_a,
                       Ref addr_b, uint64_t imm_b, uint32_t size_b,
                       uint32_t mem_b) {
 
-  if (mem_a != mem_b) return false;
+  if (!mem_may_be(f->m, mem_a, mem_b)) return false;
   Ref ra, rb;
   int64_t oa, ob;
   access_root(f, addr_a, &ra, &oa);
@@ -11023,9 +11055,9 @@ static MemKey mem_key(IrFunc *f, Ref addr, uint64_t imm) {
 
 /* may_alias of an access at root + off (1 << size bytes of memory mem) and
    the one k is the key of */
-static bool key_may_alias(Ref root, int64_t off, uint32_t size, uint32_t mem,
+static bool key_may_alias(const Module *m, Ref root, int64_t off, uint32_t size, uint32_t mem,
                           const MemKey *k, uint32_t size_b, uint32_t mem_b) {
-  if (mem != mem_b) return false;
+  if (!mem_may_be(m, mem, mem_b)) return false;
   if (root != k->root) return true;
   int64_t d = off - k->off;
   int64_t wa = (int64_t)1 << size, wb = (int64_t)1 << size_b;
@@ -11070,9 +11102,11 @@ static uint64_t gc_off_bit(uint64_t off) {
 
 #define FX_GBITS 64
 
-static void fx_mark_global(uint64_t *mask, bool *any, uint32_t g) {
+static void fx_mark_global(const Module *m, uint64_t *mask, bool *any, uint32_t g) {
   if (g < FX_GBITS) *mask |= (uint64_t)1 << g;
   else *any = true;
+  *mask |= global_twins(m, g);
+  if (global_shared(m, g) && m->mut_imports_past[global_sort(m->globals[g].type)]) *any = true;
 }
 
 #define FX_MAX_DEPTH 32
@@ -11779,11 +11813,11 @@ static void fx_scan_direct(Module *m, const OptOpts *o, uint32_t fi) {
 
           writes_globals = true;
           frame_only = false;
-          fx_mark_global(&gmask, &gany, (uint32_t)in->imm);
+          fx_mark_global(m, &gmask, &gany, (uint32_t)in->imm);
           break;
         case I_GLOBAL_GET:
 
-          fx_mark_global(&gmask, &gany, (uint32_t)in->imm);
+          fx_mark_global(m, &gmask, &gany, (uint32_t)in->imm);
           break;
         case I_MEM_GROW: case I_MEM_COPY: case I_MEM_FILL: case I_MEM_INIT:
           writes_mem = true;
@@ -14969,11 +15003,11 @@ static Ref global_value_at(SpInfo *si, const OptOpts *o, uint32_t bi,
   uint32_t nclobber = 0;
   for (uint32_t k = 0; k < si->nsite; k++) {
     uint32_t ob = si->site_block[k], i = si->site_idx[k];
-    if (si->site_glob[k] != SP_ANY_GLOBAL && si->site_glob[k] != g) continue;
+    if (si->site_glob[k] != SP_ANY_GLOBAL && !global_may_be(f->m, si->site_glob[k], g)) continue;
     bool before = (ob == bi) ? (i < idx) : (si->reach[ob] != 0);
     if (!before && !si->reach[ob]) continue;
     if (++nclobber > 1) return REF_NONE;
-    if (si->site_val[k] == REF_NONE) return REF_NONE;
+    if (si->site_glob[k] != g) return REF_NONE;
     if (!dominates(f, ob, bi)) return REF_NONE;
     if (ob == bi && i >= idx) return REF_NONE;
     found = si->site_val[k];
@@ -15136,6 +15170,7 @@ static bool global_dse(IrFunc *f) {
         live |= (uint64_t)1 << g;
       } else if (in->op == I_GLOBAL_GET) {
         if (g < MAX_TRACKED_GLOBALS) live &= ~((uint64_t)1 << g);
+        live &= ~global_twins(f->m, g);
       } else if (!gdse_transparent(in->op)) {
         live = 0;
       }
@@ -15296,7 +15331,7 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
         MemKey key = mem_key(f, a[0], in->imm);
 
         for (uint32_t k = 0; k < npend;) {
-          if (key_may_alias(pend[k].kroot, pend[k].koff, pend[k].size, pend[k].mem, &key, size, mem))
+          if (key_may_alias(f->m, pend[k].kroot, pend[k].koff, pend[k].size, pend[k].mem, &key, size, mem))
             pend[k] = pend[--npend];
           else k++;
         }
@@ -15389,7 +15424,7 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
         if (npend < MEMOPT_ENTS)
           pend[npend++] = (PendStore){ a[0], in->imm, size, mem, v, key.root, key.t, key.off };
         for (uint32_t k = 0; k < nent; k++)
-          if (key_may_alias(ent[k].kroot, ent[k].koff, ent[k].size, ent[k].mem, &key, size, mem))
+          if (key_may_alias(f->m, ent[k].kroot, ent[k].koff, ent[k].size, ent[k].mem, &key, size, mem))
             ent[k].valid = false;
 
         uint32_t vw = vt_width((ValType)f->insts[a[1]].type);
@@ -15472,7 +15507,7 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
         MemKey key = mem_key(f, root, in->imm);
         if (!fresh)
           for (uint32_t k = 0; k < nent; k++)
-            if (key_may_alias(ent[k].kroot, ent[k].koff, ent[k].size, ent[k].mem, &key, size, GC_FIELD_MEM))
+            if (key_may_alias(f->m, ent[k].kroot, ent[k].koff, ent[k].size, ent[k].mem, &key, size, GC_FIELD_MEM))
               ent[k].valid = false;
         if (vt_width((ValType)f->insts[a[1]].type) == (1u << size)) {
           bool found = false;
@@ -15503,6 +15538,7 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
         }
       } else if (in->op == I_GLOBAL_SET) {
         uint32_t g = (uint32_t)in->imm;
+        gok &= ~global_twins(f->m, g);
         if (g < MAX_TRACKED_GLOBALS) { gval[g] = a[0]; gok |= (uint64_t)1 << g; }
       } else if (in->op == I_VLOAD || in->op == I_VLDN) {
         /* it reads what a pending store wrote, which is then no longer
@@ -18602,7 +18638,7 @@ static void loop_effects(IrFunc *f, const OptOpts *o, const uint32_t *lblk,
           lf->writes_mem = lf->writes_anywhere = lf->may_grow = true;
           break;
         case I_GLOBAL_SET:
-          fx_mark_global(&lf->glob_mask, &lf->glob_any,
+          fx_mark_global(f->m, &lf->glob_mask, &lf->glob_any,
                          (uint32_t)f->insts[v].imm);
           break;
         case I_FIELD_SET:
@@ -19842,20 +19878,22 @@ static bool pass_global_ssa(IrFunc *f, const OptOpts *o) {
   xfree(seen);
   if (!ok) return false;
 
-  uint64_t reads = 0, writes = 0;
+  /* twins: those an access here of another global may be an access of */
+  uint64_t reads = 0, writes = 0, twins = 0;
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     Block *b = &f->blocks[f->order[oi]];
     for (uint32_t i = 0; i < b->ninsts; i++) {
       Inst *in = &f->insts[b->insts[i]];
       if (in->op != I_GLOBAL_GET && in->op != I_GLOBAL_SET) continue;
       uint32_t g = (uint32_t)in->imm;
+      twins |= global_twins(f->m, g);
       if (g >= FX_GBITS) continue;
       if (vt_is_ref(f->m->globals[g].type)) continue;
       if (in->op == I_GLOBAL_GET) reads |= (uint64_t)1 << g;
       else writes |= (uint64_t)1 << g;
     }
   }
-  uint64_t want = reads & writes;
+  uint64_t want = reads & writes & ~twins;
 
   if (!want) return false;
 
@@ -20657,7 +20695,7 @@ static bool gl_exit_reads(IrFunc *f, uint32_t t, uint32_t gidx) {
   for (uint32_t i = 0; i < b->ninsts; i++) {
     Inst *in = &f->insts[b->insts[i]];
     if (is_call_op(in->op) || in->op == I_THROW || in->op == I_THROW_REF) return true;
-    if (in->op == I_GLOBAL_GET && (uint32_t)in->imm == gidx) return true;
+    if (in->op == I_GLOBAL_GET && global_may_be(f->m, (uint32_t)in->imm, gidx)) return true;
   }
   return false;
 }
@@ -20879,8 +20917,11 @@ static bool pass_global_loop(IrFunc *f, const OptOpts *o) {
           }
           continue;
         }
-        if (in->op != I_GLOBAL_SET) continue;
+        if (in->op != I_GLOBAL_GET && in->op != I_GLOBAL_SET) continue;
         uint32_t g = (uint32_t)in->imm;
+        /* what it may be besides is touched here as by a call */
+        callmask |= global_twins(f->m, g);
+        if (in->op != I_GLOBAL_SET) continue;
 
         if (vt_is_ref(f->m->globals[g].type)) { clear = false; break; }
         bool seen = false;
@@ -21546,7 +21587,10 @@ static bool pass_loop_hoist(IrFunc *f) {
         Block *b = &f->blocks[lblk[li]];
         for (uint32_t i = 0; i < b->ninsts; i++) {
           Inst *gi = &f->insts[b->insts[i]];
-          if (gi->op == I_GLOBAL_SET && gi->imm < f->m->nglobals) gsetbuf[gi->imm] = 1;
+          if (gi->op != I_GLOBAL_SET || gi->imm >= f->m->nglobals) continue;
+          gsetbuf[gi->imm] = 1;
+          for (uint32_t g = 0; g < f->m->nimported_globals; g++)
+            if (global_may_be(f->m, (uint32_t)gi->imm, g)) gsetbuf[g] = 1;
         }
       }
       gset = gsetbuf;
@@ -25966,7 +26010,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       VGroup *A = &ctx.grp[g], *Bg = &ctx.grp[g2];
       if (!A->store && !Bg->store) continue;
 
-      if (A->mem != Bg->mem) continue;
+      if (!mem_may_be(f->m, A->mem, Bg->mem)) continue;
 
       bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;
       /* Two groups apart by a constant stay that far apart only when they
