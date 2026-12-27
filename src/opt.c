@@ -5230,13 +5230,10 @@ static void es_point(EsObj *o, EsPt **pt, uint32_t *npt, uint32_t *cpt,
   o->npts++;
 }
 
-/* An edge out of a block that goes elsewhere too has an escape point of
+/* An edge out of a block that goes elsewhere too -- to a handler, from a
+   call that can raise and has to end its block -- has an escape point of
    its own, not the block's end, which every way out would pass. */
-static bool es_edge_alone(const Block *b) {
-  uint32_t k = 0;
-  for (uint32_t s = 0; s < b->nsuccs; s++) if (!b->succs[s].eh) k++;
-  return k > 1;
-}
+static bool es_edge_alone(const Block *b) { return b->nsuccs > 1; }
 
 /* The object made real at an escape point, at position *at of block bi:
    the allocation, then the stores of its fields as cur has them -- those
