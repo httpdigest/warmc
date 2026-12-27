@@ -15805,11 +15805,18 @@ static bool gc_idx_wide(IrFunc *f, Ref fx, Ref flen, Ref idx, Ref *n32) {
   return true;
 }
 
+/* The ways into blocks one question about a block's parameter looks at, at
+   most.  It asks the same of what each way in hands over, so merges of
+   merges are their ways in to the power of their number: hours, for five
+   switches of 24 cases in a row. */
+#define GC_WAYS 512
+
 /* The pairs of bound and object a proof through block parameters
    (gc_len_covers) is in the middle of: met again round a loop, they hold
-   (the way in proves them first, each way round keeps them). */
+   (the way in proves them first, each way round keeps them).  And the ways
+   in it may look at yet. */
 #define GC_COV_MAX 24
-typedef struct { Ref L[GC_COV_MAX], obj[GC_COV_MAX]; int n; } GcCov;
+typedef struct { Ref L[GC_COV_MAX], obj[GC_COV_MAX]; int n, ways; } GcCov;
 
 static int gc_param_index(const Block *b, Ref p) {
   for (uint32_t k = 0; k < b->nparams; k++)
@@ -15827,8 +15834,11 @@ static bool gc_len_covers_in(IrFunc *f, Ref L, Ref obj, Ref alen, int depth, GcC
 /* The one object a block's parameter is on every way in that gives it no
    null (a null fails the access before its bounds matter), or the
    parameter itself: luawasm's view of a table's array, merged after a slow
-   path with the same array or the null its first load left. */
-static Ref gc_phi_root(IrFunc *f, Ref obj, int depth) {
+   path with the same array or the null its first load left.  Not an object
+   made below the parameter, which a loop hands back: that is the one of
+   the round before, `prev = cur` of a cur made anew each time, and its
+   length another. */
+static Ref gc_phi_root_in(IrFunc *f, Ref obj, int depth, int *ways) {
   obj = gc_ref_root(f, ir_resolve(f, obj));
   const Inst *oi = &f->insts[obj];
   if (depth <= 0 || oi->op != I_PARAM || oi->block == f->entry || warmc_getenv("WARMC_NO_BCE_PHI")) return obj;
@@ -15838,20 +15848,26 @@ static Ref gc_phi_root(IrFunc *f, Ref obj, int depth) {
   if (k < 0) return obj;
   Ref one = REF_NONE;
   for (uint32_t p = 0; p < B->npreds; p++) {
+    if (p && B->preds[p] == B->preds[p - 1]) continue;
     const Block *P = &f->blocks[B->preds[p]];
     for (uint32_t s = 0; s < P->nsuccs; s++) {
       const Edge *e = &P->succs[s];
       if (e->target != oi->block) continue;
-      if (e->eh || (uint32_t)k >= e->nargs) return obj;
+      if (e->eh || (uint32_t)k >= e->nargs || --*ways < 0) return obj;
       Ref a = gc_ref_root(f, ir_resolve(f, e->args[k]));
       if (a == obj || gc_is_null_const(f, a)) continue;
-      a = gc_phi_root(f, a, depth - 1);
+      a = gc_phi_root_in(f, a, depth - 1, ways);
       if (a == obj) continue;
       if (one == REF_NONE) one = a;
       else if (one != a) return obj;
     }
   }
-  return one != REF_NONE ? one : obj;
+  return one == REF_NONE || dominates(f, oi->block, f->insts[one].block) ? obj : one;
+}
+
+static Ref gc_phi_root(IrFunc *f, Ref obj, int depth) {
+  int ways = GC_WAYS;
+  return gc_phi_root_in(f, obj, depth, &ways);
 }
 
 /* A bound that is a block's parameter: at most its object's length on
@@ -15878,11 +15894,13 @@ static bool gc_len_covers_param(IrFunc *f, Ref L, Ref obj, int depth, GcCov *cv)
   cv->n++;
   bool ok = true;
   for (uint32_t p = 0; p < B->npreds && ok; p++) {
+    if (p && B->preds[p] == B->preds[p - 1]) continue;
     const Block *P = &f->blocks[B->preds[p]];
     for (uint32_t s = 0; s < P->nsuccs && ok; s++) {
       const Edge *e = &P->succs[s];
       if (e->target != li->block) continue;
-      if (e->eh || (uint32_t)kL >= e->nargs || (kO >= 0 && (uint32_t)kO >= e->nargs)) { ok = false; break; }
+      if (e->eh || (uint32_t)kL >= e->nargs || (kO >= 0 && (uint32_t)kO >= e->nargs) ||
+          --cv->ways < 0) { ok = false; break; }
       Ref le = ir_resolve(f, e->args[kL]);
       Ref oe = kO >= 0 ? gc_ref_root(f, ir_resolve(f, e->args[kO])) : obj;
       if (gc_is_null_const(f, oe)) continue;
@@ -15902,6 +15920,7 @@ static bool gc_len_covers_param(IrFunc *f, Ref L, Ref obj, int depth, GcCov *cv)
 static bool gc_len_covers(IrFunc *f, Ref L, Ref obj, Ref alen, int depth) {
   GcCov cv;
   cv.n = 0;
+  cv.ways = GC_WAYS;
   return gc_len_covers_in(f, L, obj, alen, depth + 3, &cv);
 }
 
