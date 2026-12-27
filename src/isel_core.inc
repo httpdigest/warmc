@@ -309,7 +309,7 @@ typedef struct {
   Ref cmp_ref;
   int cmp_cc;
   uint32_t cmp_epoch;
-  Ref cmp_bare;   /* a compare left in the flags only, never made a 0/1 */
+  Ref cmp_bare;   /* the last compare left in the flags only, never made a 0/1 */
 
   int rc_reg[2];
   uint32_t rc_slot[2];   /* slot + 1, or RC_CONST | the constant */

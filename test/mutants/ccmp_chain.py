@@ -7,6 +7,7 @@ function's ccmps, ccmns, ccmps of a register and csets -- and by
 test/run_a64_test.sh, the encodings against llvm-mc."""
 I, O, A = 'src/isel.c', 'src/isel_ops.inc', 'src/a64.c'
 def m(old, new, path=I): return (path, [(old, new)])
+MASK = 'return !(s->folded[m] && s->f->insts[m].op == I_SELECT);'
 M = {
  # which chains
  'off': m('  find_cmp_chains(s, uses, blocked);\n', ''),
@@ -51,12 +52,31 @@ M = {
            '  int sf = SF32;\n  /* an immediate form', O),
  'value_cset': m('    if (!bare) a64_cset(B, SF32, d, cc);\n    commit(s, v, d);\n    s->cmp_ref = v;',
                  '    if (bare) a64_cset(B, SF32, d, cc);\n    commit(s, v, d);\n    s->cmp_ref = v;', O),
- 'value_flags': m('    s->cmp_ref = v; s->cmp_cc = cc; s->cmp_epoch = B->flags_epoch;\n    s->cmp_bare = bare ? v : REF_NONE;\n    return;',
-                  '    s->cmp_bare = bare ? v : REF_NONE;\n    return;', O),
+ 'value_flags': m('    s->cmp_ref = v; s->cmp_cc = cc; s->cmp_epoch = B->flags_epoch;\n    if (bare) s->cmp_bare = v;\n    return;',
+                  '    if (bare) s->cmp_bare = v;\n    return;', O),
  'sel_value': m('  if (s->cchain && s->cchain[c]) return false;\n', '', O),
  # the selects after a compare
  'keeps_sub': m('    case I_ADD: case I_SUB: case I_MUL:', '    case I_ADD: case I_MUL:', O),
- 'keeps_all': m('  switch (s->f->insts[u].op) {\n    case I_ADD: case I_SUB:', '  return true;\n  switch (s->f->insts[u].op) {\n    case I_ADD: case I_SUB:', O),
+ 'keeps_mul': m('    case I_ADD: case I_SUB: case I_MUL:', '    case I_ADD: case I_SUB:', O),
+ 'keeps_shl': m('    case I_SHL: case I_SHRS: case I_SHRU: case I_CONST:\n    case I_EXTENDU:',
+                '    case I_SHRS: case I_SHRU: case I_CONST:\n    case I_EXTENDU:', O),
+ 'keeps_shrs': m('    case I_SHL: case I_SHRS: case I_SHRU: case I_CONST:\n    case I_EXTENDU:',
+                 '    case I_SHL: case I_SHRU: case I_CONST:\n    case I_EXTENDU:', O),
+ 'keeps_shru': m('    case I_SHL: case I_SHRS: case I_SHRU: case I_CONST:\n    case I_EXTENDU:',
+                 '    case I_SHL: case I_SHRS: case I_CONST:\n    case I_EXTENDU:', O),
+ 'keeps_extu': m('    case I_EXTENDU: case I_EXTENDS: case I_WRAP:\n      return true;\n    default:\n      return false;',
+                 '    case I_EXTENDS: case I_WRAP:\n      return true;\n    default:\n      return false;', O),
+ 'keeps_exts': m('    case I_EXTENDU: case I_EXTENDS: case I_WRAP:\n      return true;\n    default:\n      return false;',
+                 '    case I_EXTENDU: case I_WRAP:\n      return true;\n    default:\n      return false;', O),
+ 'keeps_wrap': m('    case I_EXTENDU: case I_EXTENDS: case I_WRAP:\n      return true;\n    default:\n      return false;',
+                 '    case I_EXTENDU: case I_EXTENDS:\n      return true;\n    default:\n      return false;', O),
+ 'keeps_all': m('  switch (s->f->insts[u].op) {\n    case I_AND:', '  return true;\n  switch (s->f->insts[u].op) {\n    case I_AND:', O),
+ 'keeps_later': m('  if (s->folded[u]) return true;\n  if (s->fa', '  if (s->fa', O),
+ 'keeps_chain': m('  if (s->cchain && s->cchain[u]) return false;\n', '', O),
+ 'keeps_mask': m(MASK, 'return true || m;', O),
+ 'keeps_no_logic': m(MASK, 'return false && m;', O),
+ 'keeps_folded': m(MASK, 'return !s->folded[m];', O),
+ 'keeps_made': m(MASK, 'return s->f->insts[m].op != I_SELECT;', O),
  # encodings
  'ccmn_op': m('  condcmp(b, sf, 0, rn, imm5, 1, nzcv, cond);', '  condcmp(b, sf, 1, rn, imm5, 1, nzcv, cond);', A),
  'reg_bit': m('  condcmp(b, sf, 1, rn, (uint32_t)rm, 0, nzcv, cond);', '  condcmp(b, sf, 1, rn, (uint32_t)rm, 1, nzcv, cond);', A),
@@ -70,5 +90,5 @@ EQUIVALENT = {
  'holds_gt': "the search takes the least flags that give the answer: 0 for gt's true and 1 for its "
              "false, neither of which has z set, the half of gt the mutant drops",
 }
-SUITES = (('optcases', ['python3', 'test/run_optcases.py'], {}),
+SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'ccmp_chain'], {}),
           ('a64', ['./test/run_a64_test.sh'], {}))

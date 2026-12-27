@@ -312,6 +312,57 @@ SPECIAL = [
 ]
 
 
+# m, then t, then two selects on m, which read m's flags, or its cset where
+# what makes t writes the flags.  (name, what makes t, its wat, the compares
+# in it, what it adds to the selects by whether those hold, shapes)
+M = leaf("lt_s", I, "a", "b")
+CD, XY, NOC = leaf("lt_u", I, "c", "d"), leaf("lt_u", "i64", "x", "y"), leaf("eqz", I, "c")
+CHAIN3 = ("or", ("and", CD, XY), NOC)
+A, C, D, X = [wat_operand(v, None) for v in "acdx"]
+KEPT, MADE = ["\\scmp\\s=1", "\\scset\\s=0"], ["\\scset\\s=1"]
+
+
+def op(name, l, r, ty=I):
+    return "(%s.%s %s %s)" % (ty, name, l, r if isinstance(r, str) else "(%s.const %d)" % (ty, r))
+
+
+def mask_of(e, yes, no, ty=I):
+    return "(select (%s.const %d) (%s.const %d) %s)" % (ty, yes, ty, no, wat(e))
+
+
+BETWEEN = [
+    ("w_and", "an and of compares, a chain", wat(("and", CD, NOC)), ("and", CD, NOC),
+     lambda e, r: r, ["\\sccmp\\s=1", "\\scset\\s=2"]),
+    ("w_or", "a chain of three", wat(CHAIN3), CHAIN3, lambda e, r: r, ["\\sccmp\\s=2", "\\scset\\s=2"]),
+    ("w_mand", "an and with a compare's mask", op("and", C, mask_of(CD, -1, 0)), CD,
+     lambda e, r: e["c"] if r else 0, MADE),
+    ("w_mor", "an or with the mask of its failing", op("or", C, mask_of(CD, 0, -1)), CD,
+     lambda e, r: e["c"] if r else M32, MADE),
+    ("w_mxor", "a xor whose first operand is the mask", op("xor", mask_of(CD, -1, 0), C), CD,
+     lambda e, r: e["c"] ^ (M32 if r else 0), MADE),
+    ("w_mand64", "an i64 and with one",
+     "(i32.wrap_i64 %s)" % op("and", X, mask_of(XY, -1, 0, "i64"), "i64"), XY,
+     lambda e, r: e["x"] if r else 0, MADE),
+    ("k_arith", "a product, shifts and a sub",
+     op("xor", op("mul", C, D), op("sub", op("shl", C, D), op("xor", op("shr_s", A, D), op("shr_u", A, D)))), CD,
+     lambda e, r: e["c"] * e["d"] ^ (e["c"] << e["d"]) - (signed(e["a"], 32) >> e["d"] ^ e["a"] >> e["d"]), KEPT),
+    ("k_logic", "an and, an or and a xor", op("or", op("and", C, D), op("xor", C, 254)), CD,
+     lambda e, r: e["c"] & e["d"] | e["c"] ^ 254, KEPT),
+    ("k_folded", "an or that takes in a shift and an and that takes in a not",
+     op("and", op("or", C, op("shl", D, 3)), op("xor", D, -1)), CD,
+     lambda e, r: (e["c"] | e["d"] << 3) & ~e["d"], KEPT),
+    ("k_ext", "extensions and a wrap",
+     "(i32.wrap_i64 %s)" % op("shr_u", op("xor", op("mul", X, "(i64.extend_i32_s %s)" % A, "i64"),
+                                          op("mul", X, "(i64.extend_i32_u %s)" % A, "i64"), "i64"), 7, "i64"), CD,
+     lambda e, r: (e["x"] * signed(e["a"], 32) ^ e["x"] * e["a"]) >> 7, KEPT),
+    ("k_later", "a compare made at the select after them that reads it", wat(CD), CD,
+     lambda e, r: 3 if r else e["d"], ["\\scmp\\s=2", "\\scset\\s=0"]),
+    ("k_mask", "an and with a mask made ahead of the compare, in a register",
+     op("add", op("and", C, "(local.get $k)"), op("shl", "(local.get $k)", 2)), CD,
+     lambda e, r: e["c"] - 4 if r else 0, ["\\scmp\\s=2", "\\scset\\s=0"]),
+]
+
+
 def main():
     out = []
     w = out.append
@@ -323,11 +374,14 @@ def main():
     w(";; or 1 (v_, a cset); the near misses keep their csets.  The shapes count")
     w(";; the ccmps, ccmns and the ccmps of a register: the compare a chain makes")
     w(";; as its ccmp is one whose constant takes no register where it can be.")
+    w(";; Selects read the flags of a compare ahead of them too, past what leaves")
+    w(";; the flags alone (k_), and test its cset past what writes them (w_).")
     w(";; Made by test/gen_ccmp.py, which works out every answer.")
     w(";;")
     nch = sum(model(e)[2] for _, e, _ in CHAINS + NEAR)
-    # each chain in s_, b_ and v_; and one in each of two, clob, apart and armsel
-    w(";; stats -O2 a64: ccmp_chains=%d" % (3 * nch + 4))
+    # each chain in s_, b_ and v_; one in each of two, clob, apart and armsel;
+    # w_and's one and w_or's two
+    w(";; stats -O2 a64: ccmp_chains=%d" % (3 * nch + 4 + 3))
     w(";;")
     shapes, calls, funcs = [], [], []
     for name, e, why in CHAINS + NEAR:
@@ -368,6 +422,25 @@ def main():
                 env.setdefault(v, vals[i % len(vals)] & M32)
             calls.append(";; run: %s => i32:%d" % (args_line(name, env),
                                                     signed(ans(env, ev(e, env)) & M32, 32)))
+    for name, why, tw, e, add, shs in BETWEEN:
+        funcs.append("  ;; between a compare and two selects on it: %s" % why)
+        funcs.append("  (func $%s (export \"%s\") %s (result i32)\n"
+                     "    (local $m i32) (local $t i32) (local $k i32)\n%s"
+                     "    (local.set $m %s)\n"
+                     "    (local.set $t %s)\n"
+                     "    (i32.add (i32.add (i32.mul (select %s %s (local.get $m)) (i32.const 31))\n"
+                     "                      (i32.mul (select (i32.const 7) %s (local.get $m)) (i32.const 17)))\n"
+                     "             %s))"
+                     % (name, name, SIG,
+                        "    (local.set $k %s)\n" % mask_of(CD, -1, 0) if name == "k_mask" else "",
+                        wat(M), tw, C, D, C,
+                        "(select (i32.const 3) %s (local.get $t))" % D if name == "k_later" else "(local.get $t)"))
+        shapes += ["%s %s" % (name, sh) for sh in shs]
+        for a, b in ((-3, 2), (2, -3)):
+            for c, d, x, y in ((3, 4, 7, 1 << 40), (4, 3, 1 << 40, 7), (0, 5, 9, 9)):
+                env = dict(a=a & M32, b=b & M32, c=c, d=d, x=x, y=y)
+                v = (c if a < b else d) * 31 + (7 if a < b else c) * 17 + add(env, ev(e, env))
+                calls.append(";; run: %s => i32:%d" % (args_line(name, env), signed(v & M32, 32)))
     for sh in shapes:
         w(";; shape: %s" % sh)
     w(";;")

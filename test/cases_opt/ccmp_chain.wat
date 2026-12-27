@@ -6,9 +6,11 @@
 ;; or 1 (v_, a cset); the near misses keep their csets.  The shapes count
 ;; the ccmps, ccmns and the ccmps of a register: the compare a chain makes
 ;; as its ccmp is one whose constant takes no register where it can be.
+;; Selects read the flags of a compare ahead of them too, past what leaves
+;; the flags alone (k_), and test its cset past what writes them (w_).
 ;; Made by test/gen_ccmp.py, which works out every answer.
 ;;
-;; stats -O2 a64: ccmp_chains=91
+;; stats -O2 a64: ccmp_chains=94
 ;;
 ;; shape: s_eqz_and \sccmp\s=1
 ;; shape: s_eqz_and \sccmn\s=0
@@ -296,6 +298,26 @@
 ;; shape: shared \sccm[pn]\s=0
 ;; shape: cross \sccm[pn]\s=0
 ;; shape: tstand \sccm[pn]\s=0
+;; shape: w_and \sccmp\s=1
+;; shape: w_and \scset\s=2
+;; shape: w_or \sccmp\s=2
+;; shape: w_or \scset\s=2
+;; shape: w_mand \scset\s=1
+;; shape: w_mor \scset\s=1
+;; shape: w_mxor \scset\s=1
+;; shape: w_mand64 \scset\s=1
+;; shape: k_arith \scmp\s=1
+;; shape: k_arith \scset\s=0
+;; shape: k_logic \scmp\s=1
+;; shape: k_logic \scset\s=0
+;; shape: k_folded \scmp\s=1
+;; shape: k_folded \scset\s=0
+;; shape: k_ext \scmp\s=1
+;; shape: k_ext \scset\s=0
+;; shape: k_later \scmp\s=2
+;; shape: k_later \scset\s=0
+;; shape: k_mask \scmp\s=2
+;; shape: k_mask \scset\s=0
 ;;
 ;; run: s_eqz_and 0 0 1 0 0 0 0x0000000000000000 0x0000000000000000 => i32:9
 ;; run: s_eqz_and 0 1 0 0 0 0 0x0000000000000000 0x0000000000000000 => i32:9
@@ -664,6 +686,78 @@
 ;; run: tstand 0 1 0 0 0 0 0x0000000000000000 0x0000000000000000 => i32:7
 ;; run: tstand 0 1 0 1 0 0 0x0000000000000000 0x0000000000000000 => i32:7
 ;; run: tstand 0 0 0 1 0 0 0x0000000000000000 0x0000000000000000 => i32:9
+;; run: w_and 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:212
+;; run: w_and 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: w_and 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:120
+;; run: w_and 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:175
+;; run: w_and 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: w_and 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:156
+;; run: w_or 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:213
+;; run: w_or 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: w_or 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:120
+;; run: w_or 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:176
+;; run: w_or 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: w_or 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:156
+;; run: w_mand 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:215
+;; run: w_mand 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: w_mand 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:119
+;; run: w_mand 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:178
+;; run: w_mand 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: w_mand 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:155
+;; run: w_mor 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:215
+;; run: w_mor 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:242
+;; run: w_mor 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:119
+;; run: w_mor 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:178
+;; run: w_mor 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:160
+;; run: w_mor 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:155
+;; run: w_mxor 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:208
+;; run: w_mxor 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:247
+;; run: w_mxor 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:118
+;; run: w_mxor 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:171
+;; run: w_mxor 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:165
+;; run: w_mxor 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:154
+;; run: w_mand64 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:219
+;; run: w_mand64 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: w_mand64 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:119
+;; run: w_mand64 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:182
+;; run: w_mand64 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: w_mand64 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:155
+;; run: k_arith 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:268435728
+;; run: k_arith 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:536871199
+;; run: k_arith 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:134217847
+;; run: k_arith 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:235
+;; run: k_arith 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:205
+;; run: k_arith 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:155
+;; run: k_logic 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:465
+;; run: k_logic 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:493
+;; run: k_logic 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:373
+;; run: k_logic 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:428
+;; run: k_logic 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:411
+;; run: k_logic 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:409
+;; run: k_folded 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:247
+;; run: k_folded 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:271
+;; run: k_folded 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:159
+;; run: k_folded 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:210
+;; run: k_folded 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:189
+;; run: k_folded 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:195
+;; run: k_ext 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:-234880812
+;; run: k_ext 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: k_ext 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:-301989769
+;; run: k_ext 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:175
+;; run: k_ext 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: k_ext 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:155
+;; run: k_later 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:215
+;; run: k_later 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:246
+;; run: k_later 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:122
+;; run: k_later 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:178
+;; run: k_later 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:164
+;; run: k_later 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:158
+;; run: k_mask 4294967293 2 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:211
+;; run: k_mask 4294967293 2 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:243
+;; run: k_mask 4294967293 2 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:115
+;; run: k_mask 2 4294967293 3 4 7 1099511627776 0x0000000000000000 0x0000000000000000 => i32:174
+;; run: k_mask 2 4294967293 4 3 1099511627776 7 0x0000000000000000 0x0000000000000000 => i32:161
+;; run: k_mask 2 4294967293 0 5 9 9 0x0000000000000000 0x0000000000000000 => i32:151
 
 (module
   (memory 1)
@@ -960,4 +1054,101 @@
     (select (i32.const 7) (i32.const 9)
             (i32.eqz (i32.and (i32.eq (local.get $a) (local.get $b))
                               (i32.lt_s (local.get $c) (local.get $d))))))
+  ;; between a compare and two selects on it: an and of compares, a chain
+  (func $w_and (export "w_and") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.and (i32.lt_u (local.get $c) (local.get $d)) (i32.eqz (local.get $c))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: a chain of three
+  (func $w_or (export "w_or") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.or (i32.and (i32.lt_u (local.get $c) (local.get $d)) (i64.lt_u (local.get $x) (local.get $y))) (i32.eqz (local.get $c))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: an and with a compare's mask
+  (func $w_mand (export "w_mand") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.and (local.get $c) (select (i32.const -1) (i32.const 0) (i32.lt_u (local.get $c) (local.get $d)))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: an or with the mask of its failing
+  (func $w_mor (export "w_mor") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.or (local.get $c) (select (i32.const 0) (i32.const -1) (i32.lt_u (local.get $c) (local.get $d)))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: a xor whose first operand is the mask
+  (func $w_mxor (export "w_mxor") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.xor (select (i32.const -1) (i32.const 0) (i32.lt_u (local.get $c) (local.get $d))) (local.get $c)))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: an i64 and with one
+  (func $w_mand64 (export "w_mand64") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.wrap_i64 (i64.and (local.get $x) (select (i64.const -1) (i64.const 0) (i64.lt_u (local.get $x) (local.get $y))))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: a product, shifts and a sub
+  (func $k_arith (export "k_arith") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.xor (i32.mul (local.get $c) (local.get $d)) (i32.sub (i32.shl (local.get $c) (local.get $d)) (i32.xor (i32.shr_s (local.get $a) (local.get $d)) (i32.shr_u (local.get $a) (local.get $d))))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: an and, an or and a xor
+  (func $k_logic (export "k_logic") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.or (i32.and (local.get $c) (local.get $d)) (i32.xor (local.get $c) (i32.const 254))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: an or that takes in a shift and an and that takes in a not
+  (func $k_folded (export "k_folded") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.and (i32.or (local.get $c) (i32.shl (local.get $d) (i32.const 3))) (i32.xor (local.get $d) (i32.const -1))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: extensions and a wrap
+  (func $k_ext (export "k_ext") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.wrap_i64 (i64.shr_u (i64.xor (i64.mul (local.get $x) (i64.extend_i32_s (local.get $a))) (i64.mul (local.get $x) (i64.extend_i32_u (local.get $a)))) (i64.const 7))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
+  ;; between a compare and two selects on it: a compare made at the select after them that reads it
+  (func $k_later (export "k_later") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.lt_u (local.get $c) (local.get $d)))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (select (i32.const 3) (local.get $d) (local.get $t))))
+  ;; between a compare and two selects on it: an and with a mask made ahead of the compare, in a register
+  (func $k_mask (export "k_mask") (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $x i64) (param $y i64) (param $p f64) (param $q f64) (result i32)
+    (local $m i32) (local $t i32) (local $k i32)
+    (local.set $k (select (i32.const -1) (i32.const 0) (i32.lt_u (local.get $c) (local.get $d))))
+    (local.set $m (i32.lt_s (local.get $a) (local.get $b)))
+    (local.set $t (i32.add (i32.and (local.get $c) (local.get $k)) (i32.shl (local.get $k) (i32.const 2))))
+    (i32.add (i32.add (i32.mul (select (local.get $c) (local.get $d) (local.get $m)) (i32.const 31))
+                      (i32.mul (select (i32.const 7) (local.get $c) (local.get $m)) (i32.const 17)))
+             (local.get $t)))
 )

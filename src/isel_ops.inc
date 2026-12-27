@@ -137,15 +137,21 @@ static bool describe_compare(Isel *s, Ref v, int *kind, Ref *ra, Ref *rb,
 static void emit_compare_raw(Isel *s, Ref v);
 
 /* Whether u, between a compare and the selects on it, leaves the flags as
-   they are: integer arithmetic none of whose forms writes them -- not an
-   add that makes its compare for a cinc -- or nothing emitted where it
-   stands. */
+   they are: integer arithmetic in a form that writes none -- not an add
+   that makes its compare for a cinc, an and or or that is a chain of
+   compares, nor an and, or or xor with a folded select of a mask, whose
+   compare it makes -- or nothing emitted where it stands. */
 static bool keeps_flags(Isel *s, Ref u) {
   if (s->folded[u]) return true;
   if (s->fa && s->fa[u]) return false;
   if (s->cinc && s->cinc[u]) return false;
+  if (s->cchain && s->cchain[u]) return false;
   switch (s->f->insts[u].op) {
-    case I_ADD: case I_SUB: case I_MUL: case I_AND: case I_OR: case I_XOR:
+    case I_AND: case I_OR: case I_XOR: {
+      Ref m = ir_args(s->f, u)[1];
+      return !(s->folded[m] && s->f->insts[m].op == I_SELECT);
+    }
+    case I_ADD: case I_SUB: case I_MUL:
     case I_SHL: case I_SHRS: case I_SHRU: case I_CONST:
     case I_EXTENDU: case I_EXTENDS: case I_WRAP:
       return true;
@@ -740,7 +746,7 @@ static void emit_inst(Isel *s, Ref v) {
     if (!bare) a64_cset(B, SF32, d, cc);
     commit(s, v, d);
     s->cmp_ref = v; s->cmp_cc = cc; s->cmp_epoch = B->flags_epoch;
-    s->cmp_bare = bare ? v : REF_NONE;
+    if (bare) s->cmp_bare = v;
     return;
   }
 
@@ -1035,7 +1041,7 @@ static void emit_inst(Isel *s, Ref v) {
       if (!bare) a64_cset(B, SF32, d, cc);
       commit(s, v, d);
       s->cmp_ref = v; s->cmp_cc = cc; s->cmp_epoch = B->flags_epoch;
-      s->cmp_bare = bare ? v : REF_NONE;
+      if (bare) s->cmp_bare = v;
       break;
     }
 
