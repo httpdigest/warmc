@@ -21,13 +21,13 @@
 ;; nor a float's four lanes taken as two doubles.  Not a sum 32 adds deep,
 ;; nor where a lane reads what another lane stored, nor a lane's value or
 ;; load is read elsewhere, nor where a memory.fill, a store or a load that
-;; may touch a lane stands between, in the stores' block or the loads', nor
-;; for lanes loaded in two blocks, nor one vector load for two loads of an
-;; address with a store to it between, nor across a gap, a misaligned
-;; offset, two pointers or two memories, nor a 64-bit add of a constant past
-;; 2^32, nor a lane's add below lane 0's, which only the scalars trap at
-;; where lane 0's wraps, nor where lane 0's address is made after another
-;; lane's load, nor lanes loaded just after a call handed their address, or
+;; may touch a lane stands between, in the stores' block or the loads', also
+;; the vector load of another group or of a loop, nor for lanes loaded in two
+;; blocks, nor one vector load for two loads of an address with a store to it
+;; between, nor across a gap, a misaligned offset, two pointers or two
+;; memories, nor a 64-bit add of a constant past 2^32, nor a lane's add below
+;; lane 0's, which only the scalars trap at where lane 0's wraps, nor where
+;; lane 0's address is made after another lane's load, nor lanes loaded just after a call handed their address, or
 ;; it plus a constant, which wrote them one at a time, nor for loads
 ;; narrower than their lanes, one lane's alone, from two pointers or a
 ;; stride apart, nor products made in the block before, nor for stores
@@ -133,6 +133,9 @@
 ;; shape: sharestore \sfadd\.2d\s=1
 ;; shape: sharestore \sfmul\.2d\s=1
 ;; shape: sharestore \sldr\s+q\d+=2
+;; shape: nextround \sfmul\.2d\s=2
+;; shape: pastloop \sldu?r\s+q\d+=2
+;; shape: pastloop \sstu?r\s+q\d+=0
 ;; shape: wide64 \sstu?r\s+q\d+=0
 ;; shape: aftercall \sldu?r\s+q\d+=0
 ;; shape: aftercall2 \sldu?r\s+q\d+=0
@@ -244,6 +247,10 @@
 ;; run: splitload 0 0 1 6 => f64:0x4038000000000000
 ;; run: sharestore 0 0 8 => f64:0x404d000000000000
 ;; run: sharestore 0 64 8 => f64:0x5ac69d4c3c6f239b
+;; run: nextround 0 0 8 => f64:0x4055900000000000
+;; run: nextround 0 1024 8 => f64:0x403c000000000000
+;; run: pastloop 64 64 => i32:-820724582
+;; run: pastloop 128 128 => i32:-1566854978
 ;; run: wide64 0 => trap: out of bounds memory access
 ;; run: aftercall 0 0 640 0 6 => f64:0x4016000000000000
 ;; run: aftercall2 0 0 0 -10 => f64:0xc01a000000000000
@@ -812,6 +819,34 @@
     (f64.store offset=16 (local.get $p) (f64.mul (local.get $a2) (local.get $k)))
     (f64.store offset=24 (local.get $p) (f64.mul (local.get $b2) (local.get $k)))
     (call $fs (local.get $q) (i32.const 4)))
+  (func $nextround (export "nextround") (param $p i32) (param $q i32) (param $ki i32) (result f64)
+    (local $a f64) (local $b f64) (local $c f64) (local $d f64) (local $e f64)
+    (local $k f64)
+    (local.set $k (f64.div (f64.convert_i32_s (local.get $ki)) (f64.const 4)))
+    (local.set $e (f64.mul (local.get $k) (f64.load offset=648 (local.get $p))))
+    (f64.store offset=0 (local.get $p) (f64.mul (local.get $k) (f64.load offset=640 (local.get $p))))
+    (local.set $a (f64.mul (local.get $k) (f64.load offset=0 (local.get $q))))
+    (local.set $b (f64.mul (local.get $k) (f64.load offset=8 (local.get $q))))
+    (local.set $c (f64.mul (local.get $k) (f64.load offset=512 (local.get $p))))
+    (local.set $d (f64.mul (local.get $k) (f64.load offset=520 (local.get $p))))
+    (f64.store offset=256 (local.get $p) (local.get $a))
+    (f64.store offset=264 (local.get $p) (local.get $b))
+    (f64.store offset=384 (local.get $p) (local.get $c))
+    (f64.store offset=392 (local.get $p) (local.get $d))
+    (f64.store offset=8 (local.get $p) (local.get $e))
+    (f64.add (f64.add (call $fs (local.get $q) (i32.const 2))
+      (call $fs (i32.add (local.get $q) (i32.const 256)) (i32.const 2)))
+      (call $fs (i32.add (local.get $q) (i32.const 384)) (i32.const 2))))
+  (func $pastloop (export "pastloop") (param $p i32) (param $q i32) (result i32)
+    (local $s i32) (local $i i32)
+    (i32.store offset=0 (local.get $p) (i32.const 51))
+    (i32.store offset=4 (local.get $p) (i32.const 52))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load offset=64 (i32.shl (local.get $i) (i32.const 2)))))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 8))))
+    (i32.store offset=8 (local.get $p) (i32.const 53))
+    (i32.store offset=12 (local.get $p) (i32.const 54))
+    (i32.add (i32.mul (local.get $s) (i32.const 7)) (call $h (local.get $q) (i32.const 4))))
   (func $wide64 (export "wide64") (param $x i64) (result i32)
     (i32.store $w offset=0 (local.get $x) (i32.const 51))
     (i32.store $w offset=4 (local.get $x) (i32.const 52))

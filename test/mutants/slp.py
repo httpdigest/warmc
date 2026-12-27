@@ -166,6 +166,4 @@ EQUIVALENT = {
   "-fexact-trap differs only in what memory holds when a trap ends the program, and no suite looks at memory after a trap",
  'a_add_type':
   "only a 64-bit memory's addresses are 64-bit adds, and each of its accesses comes after its own bounds check, which no group's store moves past (slp.wat's wide64)",
- 'x_vload':
-  "I_VLOAD comes only from the loop vectoriser, whose vector body has no scalar stores to group",
 }

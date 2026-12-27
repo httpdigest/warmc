@@ -937,6 +937,49 @@ case('sharestore', '(param $p i32) (param $q i32) (param $k f64) (result f64)',
          fsum(m, q, 4))[-1])(ld(m, p + 520), ld(m, p + 528)))[-1])(ld(m, p + 520), ld(m, p + 528)),
      [(0, 0, 2.0), (0, 64, 2.0)], [(r'\sfadd\.2d\s', 1), (r'\sfmul\.2d\s', 1), (r'\sldr\s+q\d+', 2)])
 
+# three groups: the second and the third cross each other, so the third waits
+# for a round in which the second's loads are one vector's; the first, whose
+# lane 0 is stored before those loads, which may read it, is no group in any
+case('nextround', '(param $p i32) (param $q i32) (param $k f64) (result f64)',
+     '\n    (local $a f64) (local $b f64) (local $c f64) (local $d f64) (local $e f64)'
+     '\n    (local.set $e (f64.mul (local.get $k) (f64.load offset=648 (local.get $p))))'
+     '\n    (f64.store offset=0 (local.get $p) (f64.mul (local.get $k) (f64.load offset=640 (local.get $p))))'
+     '\n    (local.set $a (f64.mul (local.get $k) (f64.load offset=0 (local.get $q))))'
+     '\n    (local.set $b (f64.mul (local.get $k) (f64.load offset=8 (local.get $q))))'
+     '\n    (local.set $c (f64.mul (local.get $k) (f64.load offset=512 (local.get $p))))'
+     '\n    (local.set $d (f64.mul (local.get $k) (f64.load offset=520 (local.get $p))))'
+     '\n    (f64.store offset=256 (local.get $p) (local.get $a))'
+     '\n    (f64.store offset=264 (local.get $p) (local.get $b))'
+     '\n    (f64.store offset=384 (local.get $p) (local.get $c))'
+     '\n    (f64.store offset=392 (local.get $p) (local.get $d))'
+     '\n    (f64.store offset=8 (local.get $p) (local.get $e))'
+     '\n    (f64.add (f64.add (call $fs (local.get $q) (i32.const 2))'
+     '\n      (call $fs (i32.add (local.get $q) (i32.const 256)) (i32.const 2)))'
+     '\n      (call $fs (i32.add (local.get $q) (i32.const 384)) (i32.const 2)))',
+     lambda m, p, q, k: (lambda e: (st(m, p, k * ld(m, p + 640)), (lambda a, b, c, d: (
+         st(m, p + 256, a), st(m, p + 264, b), st(m, p + 384, c), st(m, p + 392, d), st(m, p + 8, e),
+         fsum(m, q, 2) + fsum(m, q + 256, 2) + fsum(m, q + 384, 2))[-1])(
+         k * ld(m, q), k * ld(m, q + 8), k * ld(m, p + 512), k * ld(m, p + 520)))[-1])(k * ld(m, p + 648)),
+     [(0, 0, 2.0), (0, 1024, 2.0)], [(r'\sfmul\.2d\s', 2)])
+
+# half of the lanes stored before a loop over the words at 64 and half after
+# it: the loop is vector loads by then, in the stores' block, and reads what
+# the first two store where p is 64
+case('pastloop', '(param $p i32) (param $q i32) (result i32)',
+     '\n    (local $s i32) (local $i i32)'
+     '\n    (i32.store offset=0 (local.get $p) (i32.const 51))'
+     '\n    (i32.store offset=4 (local.get $p) (i32.const 52))'
+     '\n    (loop $l'
+     '\n      (local.set $s (i32.add (local.get $s) (i32.load offset=64 (i32.shl (local.get $i) (i32.const 2)))))'
+     '\n      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 8))))'
+     '\n    (i32.store offset=8 (local.get $p) (i32.const 53))'
+     '\n    (i32.store offset=12 (local.get $p) (i32.const 54))'
+     '\n    (i32.add (i32.mul (local.get $s) (i32.const 7)) (call $h (local.get $q) (i32.const 4)))',
+     lambda m, p, q: (st32(m, p, 51), st32(m, p + 4, 52), (lambda s: (
+         st32(m, p + 8, 53), st32(m, p + 12, 54), (s * 7 + h32(m, q, 4)) & M32)[-1])(
+         sum(ld32(m, 64 + 4 * i) for i in range(8))))[-1],
+     [(64, 64), (128, 128)], [(r'\sldu?r\s+q\d+', 2), (r'\sstu?r\s+q\d+', 0)])
+
 # a 64-bit memory's stores, each after its bounds check, which a store may
 # not move past; lane 3's add of a constant past 2^32 is no add in 32 bits
 # either, so not 12 bytes on from lane 0 but past the memory, where the
@@ -1038,13 +1081,13 @@ def main():
 ;; nor a float's four lanes taken as two doubles.  Not a sum 32 adds deep,
 ;; nor where a lane reads what another lane stored, nor a lane's value or
 ;; load is read elsewhere, nor where a memory.fill, a store or a load that
-;; may touch a lane stands between, in the stores' block or the loads', nor
-;; for lanes loaded in two blocks, nor one vector load for two loads of an
-;; address with a store to it between, nor across a gap, a misaligned
-;; offset, two pointers or two memories, nor a 64-bit add of a constant past
-;; 2^32, nor a lane's add below lane 0's, which only the scalars trap at
-;; where lane 0's wraps, nor where lane 0's address is made after another
-;; lane's load, nor lanes loaded just after a call handed their address, or
+;; may touch a lane stands between, in the stores' block or the loads', also
+;; the vector load of another group or of a loop, nor for lanes loaded in two
+;; blocks, nor one vector load for two loads of an address with a store to it
+;; between, nor across a gap, a misaligned offset, two pointers or two
+;; memories, nor a 64-bit add of a constant past 2^32, nor a lane's add below
+;; lane 0's, which only the scalars trap at where lane 0's wraps, nor where
+;; lane 0's address is made after another lane's load, nor lanes loaded just after a call handed their address, or
 ;; it plus a constant, which wrote them one at a time, nor for loads
 ;; narrower than their lanes, one lane's alone, from two pointers or a
 ;; stride apart, nor products made in the block before, nor for stores
