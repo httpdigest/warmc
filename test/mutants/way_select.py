@@ -16,7 +16,7 @@ DEC = '              bool zero = e.n && !e.lo[0], only = e.n == 1 && !e.hi[0];'
 UND = '              if (zero && !only) { ok = false; break; }'
 TAKE = '              d.q[d.ne] = q; d.s[d.ne] = s; d.take[d.ne] = zero ? 1 : 0;'
 LOOP = '          for (int k = 0; k < 2 && differ && ok; k++) {\n'
-KCLONE = '              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, 0);'
+KCLONE = '              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, gi->imm2);'
 ACLONE = ('                if (f->insts[ga[a]].block == d->bi)\n'
           '                  ga[a] = ir_emit_at_end(f, d->q[e], I_CONST, (ValType)f->insts[ga[a]].type, NULL, 0,\n'
           '                                         f->insts[ga[a]].imm, 0);')
@@ -45,7 +45,8 @@ M = {
  'made_first_way': m(GCLONE, GCLONE.replace('d->q[e]', 'd->q[0]')),
  'made_count': m('            ir_make_nop(&f->insts[arm[k]]);\n            g_stats.way_select_made++;', '            ir_make_nop(&f->insts[arm[k]]);'),
  # a constant of the block's own
- 'const_shared': m('            if (gi->op == I_CONST) {\n' + KCLONE, '            if (gi->op == I_CONST) {'),
+ 'const_shared': m(KCLONE, ''),
+ 'const_lower': m(KCLONE, KCLONE.replace('gi->imm2', '0')),
  'const_first_way': m(KCLONE, KCLONE.replace('d->q[e]', 'd->q[0]')),
  'const_after_call': m(KCLONE, '              g = ir_emit(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, 0);'),
  'always_param': m('          d.param = differ;', '          d.param = true;'),

@@ -43,8 +43,13 @@
 ;;   foldboth  each way picks one of those
 ;;   foldzero  one folded to a constant: that way's own
 ;;   foldless  an and that clears a bit the value may have: made on its way
+;;   vupper vlower vboth
+;;             constants of sixteen bytes that differ in the upper half,
+;;             the lower or both: whole on the way that picks them
+;;   vabove    one of them beside a vector from above
+;;   vehconst  and ahead of a call that a handler stands behind
 ;;
-;; stats -O2: way_selects=21 way_select_made=6 way_folds=7
+;; stats -O2: way_selects=26 way_select_made=6 way_folds=7
 ;; stats -O2 -fno-fold: way_selects=0
 ;; shape: find \scs(el|inv|inc|neg)\s=0
 ;; shape: three \scs(el|inv|inc|neg)\s=0
@@ -75,6 +80,11 @@
 ;; shape: foldlong \scs(el|inv|inc|neg)\s=0
 ;; shape: foldzero \scs(el|inv|inc|neg)\s=0
 ;; shape: foldless \scs(el|inv|inc|neg)\s=0
+;; shape: vupper \scs(el|inv|inc|neg)\s=0
+;; shape: vlower \scs(el|inv|inc|neg)\s=0
+;; shape: vboth \scs(el|inv|inc|neg)\s=0
+;; shape: vabove \scs(el|inv|inc|neg)\s=0
+;; shape: vehconst \scs(el|inv|inc|neg)\s=0
 ;;
 ;; run: find 0 3 => i32:2
 ;; run: find 0 200 => i32:3
@@ -224,6 +234,17 @@
 ;; run: foldless 255 2147483649 4 => i32:127
 ;; run: foldless 0 2147483649 0 => i32:-2147483647
 ;; run: foldless 256 5 1 => i32:-7
+;; run: vupper 0 5 => i32:31
+;; run: vupper 1 5 => i32:26
+;; run: vlower 0 5 => i32:11
+;; run: vlower 1 5 => i32:10
+;; run: vboth 0 5 => i32:2147483631
+;; run: vboth 1 5 => i32:-1202590856
+;; run: vabove 0 5 => i32:94
+;; run: vabove 1 -5 => i32:-80
+;; run: vehconst 0 5 => i32:19
+;; run: vehconst 1 5 => i32:69
+;; run: vehconst 3 5 => i32:-7
 
 (module
   (type $t1 (func (param i32)))
@@ -511,4 +532,31 @@
       (then (i32.store (i32.const 232) (local.get $y)))
       (else (i32.store (i32.const 240) (local.get $x))))
     (select (i32.and (local.get $x) (i32.const 127)) (local.get $y) (local.get $c)))
+  (func $words (param $v v128) (result i32)
+    (i32.add
+      (i32.add (i32x4.extract_lane 0 (local.get $v)) (i32.mul (i32x4.extract_lane 1 (local.get $v)) (i32.const 3)))
+      (i32.add (i32.mul (i32x4.extract_lane 2 (local.get $v)) (i32.const 5))
+               (i32.mul (i32x4.extract_lane 3 (local.get $v)) (i32.const 7)))))
+  (func $vupper (export "vupper") (param $c i32) (param $k i32) (result i32)
+    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))
+    (call $words (select (v128.const i64x2 1 5) (v128.const i64x2 1 6) (local.get $c))))
+  (func $vlower (export "vlower") (param $c i32) (param $k i32) (result i32)
+    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))
+    (call $words (select (v128.const i64x2 5 1) (v128.const i64x2 6 1) (local.get $c))))
+  (func $vboth (export "vboth") (param $c i32) (param $k i32) (result i32)
+    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))
+    (call $words (select (v128.const i64x2 18446744073709551615 81985529216486895) (v128.const i64x2 9223372036854775808 18446744073709551614) (local.get $c))))
+  (func $vabove (export "vabove") (param $c i32) (param $k i32) (result i32)
+    (local $v v128)
+    (local.set $v (i32x4.splat (local.get $k)))
+    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))
+    (call $words (select (local.get $v) (v128.const i64x2 0 0x700000009) (local.get $c))))
+  (func $vehconst (export "vehconst") (param $c i32) (param $a i32) (result i32)
+    (block $h
+      (try_table (catch_all $h)
+        (if (local.get $c)
+          (then (call_indirect (type $t1) (local.get $c) (i32.load8_u (i32.const 220))))
+          (else (i32.store8 (i32.const 230) (local.get $a))))
+        (return (call $words (select (v128.const i64x2 4 0x500000006) (v128.const i64x2 4 3) (local.get $c))))))
+    (i32.const -7))
 )

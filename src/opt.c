@@ -8301,7 +8301,7 @@ static bool pass_bit_facts(IrFunc *f) {
             const Inst *gi = &f->insts[g];
             ValType gt = (ValType)gi->type;
             if (gi->op == I_CONST) {
-              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, 0);
+              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, gi->imm2);
             } else {
               Ref ga[2];
               uint32_t gn = gi->nargs;

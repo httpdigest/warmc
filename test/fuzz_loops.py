@@ -20,8 +20,9 @@ instruction.  A module is made of
     condition, or one of the shapes compilers know by name: copies up and
     down with overlap, saturating and widening arithmetic, sums of
     differences, searches, table lookups, interleaving, pairs read and
-    written in any order, prefix sums.  Half of the functions on whole
-    numbers are plain: one element type, and only what vectors can do;
+    written in any order, prefix sums, constants of sixteen bytes picked by
+    a test and stored.  Half of the functions on whole numbers are plain:
+    one element type, and only what vectors can do;
   * accesses that leave the memory or the array at some round, in a share of
     them;
   * `state`, a hash of all there is in memory, arrays and globals.
@@ -529,12 +530,31 @@ class Module:
         k = self.conv("(local.get $k)", "i32", t)
         return [self.put(d, i, "(%s.add %s (%s.mul %s %s))" % (t, self.elem(d, i), t, k, ea()))]
 
+    def st_sixteen(self, f):
+        """one of two constants of sixteen bytes, by a test that a branch has
+        made too, or not"""
+        r = self.r
+        d, c, v = self.place(f, False), f["tmp"]("i32"), f["tmp"]("v128")
+        half = (0, 1, 1, -1, 1 << 63, 0x0123456789abcdef)
+        k = lambda: "(v128.const i64x2 %d %d)" % (r.choice(half), r.choice(half))
+        s = ["(local.set $%s %s)" % (c, self.cond(f, 1))]
+        if self.p(.7):
+            s.append("(if (local.get $%s) (then %s))" % (c, " ".join(self.st_store(f))))
+        w = "(select %s %s (local.get $%s))" % (k(), k() if self.p(.7) else "(local.get $%s)" % v, c)
+        if self.p(.3):
+            w = "(if (result v128) (local.get $%s) (then %s) (else %s))" % (c, k(), k())
+        if self.p(.5):
+            w = "(%s %s %s)" % (r.choice(("v128.xor", "i64x2.add", "i8x16.sub", "v128.or")),
+                                "(v128.load %s)" % self.where(d, (f["i"], 0)) if self.p(.5) else
+                                "(i32x4.splat %s)" % self.read(f, "i32"), w)
+        return s + ["(local.set $%s %s)" % (v, w), "(v128.store %s (local.get $%s))" % (self.where(d, (f["i"], 0)), v)]
+
     def body(self, f):
         s = []
         for _ in range(self.r.choice((1, 1, 1, 2, 2, 3, 4))):
             s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
-                                 self.st_exit, self.st_global),
-                                (6, 5, 5, 2) + ((0, 0, 0) if f["plain"] else (1.5, .8, .5)))[0](f)
+                                 self.st_exit, self.st_global, self.st_sixteen),
+                                (6, 5, 5, 2) + ((0, 0, 0, 0) if f["plain"] else (1.5, .8, .5, self.kind == "int")))[0](f)
         return s
 
     # ---- the loops
@@ -654,6 +674,9 @@ class Module:
             if self.p(.15):                     # a second loop behind it
                 f["src"] = []
                 text += "\n    " + self.loop(f, "i", self.body(f)).replace("$d_i", "$d2").replace("$l_i", "$l2")
+        if self.kind == "int" and self.p(.25):  # behind the loops, where no pass takes a constant out
+            f["i"], f["src"] = "(i32.and (local.get $k) (i32.const 15))", []
+            text += "\n    " + "\n    ".join(self.st_sixteen(f))
         out = "(local.get $i)" if self.long else "(i64.extend_i32_u (local.get $i))"
         self.long = False
         for v, t in f["out"]:

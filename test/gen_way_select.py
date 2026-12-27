@@ -443,6 +443,47 @@ FOLDS = [
 ]
 
 
+# Constants of sixteen bytes that differ in one half or in both, picked by a
+# test the branch before has made, and the four words of what was picked.
+def vconst(name, a, b):
+    wat = ("  (func $%s (export \"%s\") (param $c i32) (param $k i32) (result i32)\n"
+           "    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))\n"
+           "    (call $words (select (v128.const i64x2 %d %d) (v128.const i64x2 %d %d) (local.get $c))))\n"
+           % (name, name, *a, *b))
+    return wat, lambda c, k: words(a if c else b)
+
+
+def words(v):
+    w = [v[0], v[0] >> 32, v[1], v[1] >> 32]
+    return sum((x & M32) * m for x, m in zip(w, (1, 3, 5, 7))) & M32
+
+
+WORDS = """  (func $words (param $v v128) (result i32)
+    (i32.add
+      (i32.add (i32x4.extract_lane 0 (local.get $v)) (i32.mul (i32x4.extract_lane 1 (local.get $v)) (i32.const 3)))
+      (i32.add (i32.mul (i32x4.extract_lane 2 (local.get $v)) (i32.const 5))
+               (i32.mul (i32x4.extract_lane 3 (local.get $v)) (i32.const 7)))))
+"""
+# ... beside a value from above, and on a way that ends in a call a handler
+# stands behind
+VABOVE = """  (func $vabove (export "vabove") (param $c i32) (param $k i32) (result i32)
+    (local $v v128)
+    (local.set $v (i32x4.splat (local.get $k)))
+    (if (local.get $c) (then (i32.store (i32.const 60) (local.get $k))))
+    (call $words (select (local.get $v) (v128.const i64x2 0 0x700000009) (local.get $c))))
+"""
+VEHCONST = EHWAY.replace("(select %(pick)s (local.get $a) (local.get $c))", "%(pick)s") % dict(
+    n="vehconst", pick="(call $words (select (v128.const i64x2 4 0x500000006) (v128.const i64x2 4 3) (local.get $c)))")
+
+
+def vabove(c, k):
+    return words([(k & M32) * 0x100000001] * 2 if c else [0, 0x700000009])
+
+
+def vehconst(c, a):
+    return -7 if c == 3 else words([4, 0x500000006] if c else [4, 3])
+
+
 CSEL = r"\scs(el|inv|inc|neg)\s"
 
 
@@ -483,6 +524,12 @@ def main(path):
     add("ehresult", EHRESULT, ehresult, [(0, 5), (1, 5), (0, 3), (1, 3), (0, 0x80000001)], 0)
     for a in FOLDS:
         add(*a)
+    funcs.append(WORDS)
+    for name, a, b in (("vupper", (1, 5), (1, 6)), ("vlower", (5, 1), (6, 1)),
+                       ("vboth", (-1, 0x0123456789abcdef), (1 << 63, -2))):
+        add(name, *vconst(name, [x & (1 << 64) - 1 for x in a], [x & (1 << 64) - 1 for x in b]), [(0, 5), (1, 5)], 0)
+    add("vabove", VABOVE, vabove, [(0, 5), (1, -5)], 0)
+    add("vehconst", VEHCONST, vehconst, [(0, 5), (1, 5), (3, 5)], 0)
     data = "".join("\\%02x" % b for b in MEM)
     with open(path, "w") as f:
         f.write(HEAD + "\n".join(shapes) + "\n;;\n" + "\n".join(runs) +
@@ -543,8 +590,13 @@ HEAD = """;; A select whose condition each way into its block decides is what th
 ;;   foldboth  each way picks one of those
 ;;   foldzero  one folded to a constant: that way's own
 ;;   foldless  an and that clears a bit the value may have: made on its way
+;;   vupper vlower vboth
+;;             constants of sixteen bytes that differ in the upper half,
+;;             the lower or both: whole on the way that picks them
+;;   vabove    one of them beside a vector from above
+;;   vehconst  and ahead of a call that a handler stands behind
 ;;
-;; stats -O2: way_selects=21 way_select_made=6 way_folds=7
+;; stats -O2: way_selects=26 way_select_made=6 way_folds=7
 ;; stats -O2 -fno-fold: way_selects=0
 """
 
