@@ -11997,15 +11997,16 @@ static void fx_scan_direct(Module *m, const OptOpts *o, uint32_t fi) {
    the frame that nothing can read before the function returns is gone.
 
    A module whose stack is not C's is left alone: Go's (a go:buildid
-   section), one asyncify unwinds and rewinds, and one where any function
-   reads or writes above the stack pointer it was entered with, as Go's and
-   GHC's do.  A callee that may read its callers' frames -- a collector
-   scanning the stack up from the stack pointer, a function reading off the
-   stack pointer where nothing bounds the offset, or one calling either --
-   reads the whole frame wherever it is called.  And a frame pointer that
-   escapes -- stored, returned, passed to an import, to an indirect call or
-   to a callee that keeps it or reads through it where the scan cannot
-   follow -- leaves the function's stores as they are. */
+   section), one asyncify unwinds and rewinds, one whose stack pointer may
+   have a second name, and one where any function reads or writes above the
+   stack pointer it was entered with, as Go's and GHC's do.  A callee that
+   may read its callers' frames -- a collector scanning the stack up from
+   the stack pointer, a function reading off it where nothing bounds the
+   offset, or one calling either -- reads the whole frame wherever it is
+   called.  And a frame pointer that escapes -- stored, returned, passed to
+   an import, to an indirect call or to a callee that keeps it or reads
+   through it where the scan cannot follow -- leaves the function's stores
+   as they are. */
 
 #define DF_UNK INT64_MIN            /* an offset not known */
 #define DF_UNKIN (INT64_MIN + 1)    /* not known, from a base inside the frame */
@@ -12339,6 +12340,15 @@ static void df_resolve(Module *m) {
   for (uint32_t gi = 0; gi < 64; gi++)
     if (count[gi] > best) { best = count[gi]; sp = gi; }
   if (sp == UINT32_MAX) return;
+  /* What goes through a second name is not seen.  A cell of the global
+     offset table, which position-independent C imports, is none: it holds
+     the address of a symbol. */
+  uint32_t g = 0;
+  for (uint32_t i = 0; i < m->nimports; i++) {
+    if (m->imports[i].kind != EK_GLOBAL) continue;
+    if (g != sp && global_may_be(m, g, sp) && strncmp(m->imports[i].module, "GOT.", 4)) return;
+    g++;
+  }
   uint64_t spb = 1ull << sp;
   for (uint32_t fi = 0; fi < m->nfuncs; fi++)
     if (df_func[fi].above & spb) return;
