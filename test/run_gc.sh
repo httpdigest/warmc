@@ -1080,7 +1080,8 @@ esac
 # had a turn (no cycle at all, CI of 2026-12-09), so it is not pinned
 # there, and a run there in which no mark met the walk is no verdict.  Nor
 # is one elsewhere, where the machine has too much to do for that thread to
-# get a turn in time: up to five runs until one is.
+# get a turn in time, or to look before the mark's end at what it is shown:
+# up to five runs until one passes, which none does that is shown nothing.
 case "${WARMC_GC_STRESS:-}${WARMC_GC_VERIFY:-}${WARMC_GC_RELOC:-}\
 ${WARMC_GC_CONC:-}${WARMC_GC_ROUNDS:-}${WARMC_GC_JITTER:-}${WARMC_GC_MIN_KB:-}\
 ${WARMC_GC_GROWTH:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_LAB:-}\
@@ -1097,7 +1098,8 @@ ${WARMC_GC_RELEASE:-}${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC
         shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
         sfast=$(printf '%s' "$out" | sed -n 's/.*objects shaded (\([0-9]*\) by the fast path).*/\1/p')
         atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
-        [ "${shaded:-0}" -gt 1000 ] && [ "${healed:-0}" -gt 1000 ] && break
+        [ "${shaded:-0}" -gt 1000 ] && [ "${healed:-0}" -gt 1000 ] &&
+          [ $((${atend:-0} * 2)) -lt "$shaded" ] && break
       done
       if [ "$A64" = 0 ] && [ "${shaded:-0}" -le 1000 ]; then
         :
