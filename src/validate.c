@@ -515,6 +515,7 @@ static void validate_body(V *v) {
       }
       case 0x0a: {
         pop_expect(v, vt_ref(true, HT_EXN));
+        atomic_store_explicit(&v->m->rethrows, true, memory_order_relaxed);
         mark_unreachable(v);
         break;
       }

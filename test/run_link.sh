@@ -306,6 +306,33 @@ else
   fail=1
 fi
 
+# An exception thrown on by a module that has no tag, out of a function and
+# a loop that set a global: its handler reads what they set.  At -O1 too,
+# which keeps globals in registers as -O2 does and inlines less.
+rethrowwant='straight=1007
+straight=1000
+loops=1005
+loops=1001
+loops=-1010'
+for m in a b; do
+  wat2wasm $WABT_FLAGS "test/link/rethrow_$m.wat" -o "$WORK/rt$m.wasm" || exit 1
+done
+rethrowok=1
+for lv in -O1 "${WARMC_FLAGS:--O2}"; do
+  for m in a b; do
+    wtimeout ./$BUILD/warmc $lv $WARMC_TARGET_FLAGS --symbol-prefix=rt$m \
+        -c -o "$WORK/rt$m.o" "$WORK/rt$m.wasm" || { echo "FAIL[link]: compiling rethrow_$m.wat at $lv"; exit 1; }
+  done
+  link_prog rtprog test/link/rethrowdriver.c "$WORK/rta.o" "$WORK/rtb.o" || exit 1
+  got=$(wruntimeout $WARMC_RUN "$LINKED" 2>&1)
+  if [ "$got" != "$rethrowwant" ]; then
+    echo "FAIL[link/rethrow]: output differs at $lv"
+    diff <(echo "$rethrowwant") <(echo "$got") | head -10
+    fail=1; rethrowok=0
+  fi
+done
+[ "$rethrowok" = 1 ] && echo "link: an exception thrown on by a module with no tag, 2 levels"
+
 WT="$BUILD/tools/bin/wasm-tools"
 if [ ! -x "$WT" ]; then
   echo "link: $WT not found, skipping the collection pair (run \`make wasm-tools\`)"

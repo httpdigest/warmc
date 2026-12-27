@@ -461,6 +461,10 @@ typedef struct {
   uint32_t nimported_globals;
   Tag *tags;        uint32_t ntags;
   uint32_t nimported_tags;
+  /* some body has a throw_ref: a module with no tag to throw throws on with
+     it what another module threw (set as the bodies are validated, on the
+     compiler's threads) */
+  _Atomic bool rethrows;
   Export *exports;  uint32_t nexports;
   ElemSeg *elems;   uint32_t nelems;
   DataSeg *datas;   uint32_t ndatas;

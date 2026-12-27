@@ -19746,8 +19746,14 @@ static bool gs_pays(IrFunc *f, const OptOpts *o, uint32_t gidx) {
   return pays;
 }
 
+/* Whether an exception can start in one of the module's own functions: what
+   catches it reads the globals as memory has them, and only a throw, or a
+   call whose effects tell of none, says where it left.  (One that starts in
+   another module comes out of a call that may read any global.) */
+static bool module_throws(const Module *m) { return m->ntags || m->rethrows; }
+
 static bool pass_global_ssa(IrFunc *f, const OptOpts *o) {
-  if (!f->m->nglobals || f->m->ntags || f->npads) return false;
+  if (!f->m->nglobals || module_throws(f->m) || f->npads) return false;
   {
     /* WARMC_GSSA_FUNCS=lo-hi limits the pass to those function indices, to
        bisect a module down to the function it changes. */
@@ -20750,7 +20756,7 @@ static bool pass_global_loop(IrFunc *f, const OptOpts *o) {
   uint32_t *stack = xmalloc(cap * sizeof(uint32_t));
   uint32_t nb = f->nblocks;
 
-  bool no_throw = f->m->ntags == 0;
+  bool no_throw = !module_throws(f->m);
   for (uint32_t hb = 0; hb < nb; hb++) {
 
     if (f->nblocks > cap) {
