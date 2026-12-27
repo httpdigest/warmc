@@ -3488,6 +3488,12 @@ static void analyse_immediates(Isel *s) {
       if (s->folded[a[0]] || s->folded[a[1]]) continue;
       uint64_t m = vt_is_64((ValType)in->type) ? ~0ull : 0xffffffffu;
       for (int slot = 1; slot >= 0; slot--) {
+        /* A constant that is an immediate to all its readers stays operand
+           1, where it is one to this.  Swapped, it would be none to any of
+           them when the function is emitted again, and they would fold in
+           other values than the allocation, kept, was made for
+           (ra_keep_take). */
+        if (slot == 0 && f->insts[a[1]].op == I_CONST && s->imm_fold[a[1]]) continue;
         Ref sel = a[slot];
         Inst *si = &f->insts[sel];
         if (si->op != I_SELECT || si->nargs != 3) continue;
@@ -3874,7 +3880,10 @@ static void analyse_wrap_alias(Isel *s) {
    run's allocation reads differs from the first's -- only where the loops
    land does -- so the second takes these back instead of allocating again,
    and adds the counters the first one's allocation added.  For a function
-   of 140,000 instructions that was a second of allocation repeated. */
+   of 140,000 instructions that was a second of allocation repeated.  The
+   analysis is made again, of a function the first may have changed -- a
+   fold swaps two operands -- and has to come to the same: skip is what took
+   no register in the first, kept with WARMC_VERIFY_RA=1 to compare. */
 typedef struct {
   int *loc;
   uint32_t nslots, used_gpr_cs, used_fpr_cs;
@@ -3893,6 +3902,7 @@ typedef struct {
   uint32_t nsp_vals, cap_sp_vals;
   uint32_t *lv_in_off, *lv_out_off;
   Ref *lv_in, *lv_out;
+  uint8_t *skip;
   OptStats added;
 } RaKeep;
 
@@ -3905,6 +3915,7 @@ static void ra_keep_drop(void *p) {
   xfree(k->pc_next); xfree(k->recomp);
   xfree(k->sp_first); xfree(k->sp_n); xfree(k->sp_vals);
   xfree(k->lv_in_off); xfree(k->lv_out_off); xfree(k->lv_in); xfree(k->lv_out);
+  xfree(k->skip);
   xfree(k);
 }
 
@@ -3943,6 +3954,10 @@ static void ra_keep_save(Isel *s, const OptStats *added) {
   k->ncsa_vals = s->ncsa_vals; k->cap_csa_vals = s->cap_csa_vals;
   k->npc = s->npc;
   k->nsp_vals = s->nsp_vals; k->cap_sp_vals = s->cap_sp_vals;
+  if (warmc_getenv("WARMC_VERIFY_RA")) {
+    k->skip = xmalloc(s->f->ninsts ? s->f->ninsts : 1);
+    for (uint32_t v = 0; v < s->f->ninsts; v++) k->skip[v] = skip_location(s, v);
+  }
   k->added = *added;
   s->f->ra_keep = k;
   s->f->ra_keep_drop = ra_keep_drop;
@@ -3951,6 +3966,10 @@ static void ra_keep_save(Isel *s, const OptStats *added) {
 static void ra_keep_take(Isel *s) {
   RaKeep *k = s->f->ra_keep;
   s->f->ra_keep = NULL;
+  for (uint32_t v = 0; k->skip && v < s->f->ninsts; v++)
+    if (k->skip[v] != skip_location(s, v))
+      warmc_fatal("internal: v%u in %s takes %s register when emitted again, and the first time %s", v,
+                  s->f->m->funcs[s->f->func_index].sym, k->skip[v] ? "a" : "no", k->skip[v] ? "none" : "one");
   xfree(s->loc);
   xfree(s->no_remat);
 #define MOVE(fld) do { s->fld = k->fld; k->fld = NULL; } while (0)
