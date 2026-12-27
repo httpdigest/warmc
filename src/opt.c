@@ -31205,11 +31205,12 @@ static bool tc_has_test(const IrFunc *f, Ref c, int depth) {
 }
 
 /* whether y is made in block u for one reader, with no effect: what a
-   block of its own can make instead */
+   block of its own can make instead.  No read of a global or of memory,
+   which would come after what u writes behind it. */
 static bool tc_movable(const IrFunc *f, const uint32_t *uses, uint32_t nuses, Ref y, uint32_t u) {
   if (y >= nuses || uses[y] != 1 || f->insts[y].block != u) return false;
   const Inst *in = &f->insts[y];
-  return ir_has_no_effect(in) && in->op != I_PARAM && in->op != I_CONST && in->op != I_NOP &&
+  return ir_is_pure(in) && in->op != I_PARAM && in->op != I_CONST && in->op != I_NOP &&
          in->nargs <= 3;
 }
 

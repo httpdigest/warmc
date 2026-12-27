@@ -35,15 +35,25 @@
 ;;           whichever it takes, and the and of it and 1 is the select
 ;;   testidx a test the index into an array of two: at most 1, so in the
 ;;           array, and its bound is not checked
+;;   flagset an and of a test and a compare of a global, which is written
+;;           between the and and the branch: the compare goes to the second
+;;           block, the read stays ahead of the write
+;;   flagor  an or of a test and the global itself: the test is the one that
+;;           goes
+;;   curset  the second test's object a global's, another one put there
+;;           ahead of the branch: the test goes, the read stays
+;;   cellset flagset with a word of memory, whose load stays as well
+;;   flagread flagset with nothing written: the same two branches
 ;;
 ;; (and x 1) of a test is the test: two's `1 & (y is a $b)` is one test.
 ;; Answers worked out by the model that made the module.
 ;;
-;; (stats: a chain each for two, orr, mixed, orbits, shared, castor and
-;; effect, two each for three and three2; the casts gone two's 2, mixed's 1,
-;; three's 3, shared's 1, castor's 2, three2's 3.)
+;; (stats: a chain each for two, orr, mixed, orbits, shared, castor, effect
+;; and the five with a global or a word of memory, two each for three and
+;; three2; the casts gone two's 2, mixed's 1, three's 3, shared's 1,
+;; castor's 2, three2's 3.)
 ;;
-;; stats -O2: test_chains=11 checks_removed=13
+;; stats -O2: test_chains=16 checks_removed=13
 ;; stats -O2 -fno-test-chain: test_chains=0 checks_removed=13
 ;;
 ;; shape: two \stst\s+w\d+, w\d+=0
@@ -129,6 +139,34 @@
 ;; run: testidx 4 => i32:600
 ;; run: testidx 1 => i32:500
 ;; run: testidx 0 => i32:500
+;; run: flagset 2 1 2 => i32:21
+;; run: flagset 2 2 1 => i32:12
+;; run: flagset 2 1 1 => i32:11
+;; run: flagset 1 1 2 => i32:22
+;; run: flagset 1 2 1 => i32:12
+;; run: flagset 0 2 2 => i32:22
+;; run: flagor 2 0 1 => i32:11
+;; run: flagor 2 1 0 => i32:1
+;; run: flagor 2 0 0 => i32:1
+;; run: flagor 1 0 1 => i32:12
+;; run: flagor 1 1 0 => i32:1
+;; run: flagor 0 1 1 => i32:11
+;; run: curset 2 3 2 => i32:1
+;; run: curset 2 2 3 => i32:12
+;; run: curset 4 3 0 => i32:1
+;; run: curset 1 3 3 => i32:12
+;; run: curset 0 0 3 => i32:12
+;; run: curset 2 0 2 => i32:2
+;; run: cellset 2 1 2 => i32:21
+;; run: cellset 2 2 1 => i32:12
+;; run: cellset 2 1 1 => i32:11
+;; run: cellset 1 1 2 => i32:22
+;; run: cellset 1 2 1 => i32:12
+;; run: cellset 0 2 2 => i32:22
+;; run: flagread 2 1 => i32:1
+;; run: flagread 2 0 => i32:2
+;; run: flagread 1 1 => i32:2
+;; run: flagread 0 0 => i32:2
 (module
   (type $base (sub (struct (field i32))))
   (type $a (sub $base (struct (field i32) (field i32))))
@@ -277,6 +315,63 @@
     (local $x (ref null $base))
     (local.set $x (array.get $objs (global.get $tab) (local.get $i)))
     (array.get $ints (global.get $pair) (ref.test (ref $a) (local.get $x))))
+  (memory 1)
+  (global $flag (mut i32) (i32.const 7))
+  (global $cur (mut (ref null $base)) (ref.null $base))
+  ;; the global and the word at 16 set to m, the object to y: recursively so
+  ;; that it is not inlined
+  (func $put (param $m i32) (param $j i32) (param $d i32)
+    (if (local.get $d)
+      (then (call $put (local.get $m) (local.get $j) (i32.sub (local.get $d) (i32.const 1))))
+      (else (global.set $flag (local.get $m)) (i32.store (i32.const 16) (local.get $m))
+            (global.set $cur (array.get $objs (global.get $tab) (local.get $j))))))
+  (func $flagset (export "flagset") (param $i i32) (param $m i32) (param $n i32) (result i32)
+    (local $x (ref null $base)) (local $c i32) (local $r i32)
+    (local.set $x (array.get $objs (global.get $tab) (local.get $i)))
+    (call $put (local.get $m) (i32.const 0) (i32.const 2))
+    (local.set $c (i32.and (ref.test (ref $a) (local.get $x)) (i32.eq (global.get $flag) (i32.const 1))))
+    (global.set $flag (local.get $n))
+    (if (local.get $c)
+      (then (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 1) (i32.const 2)) (i32.const 1000))))
+      (else (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 2) (i32.const 2)) (i32.const 1000)))))
+    (i32.add (local.get $r) (i32.mul (global.get $flag) (i32.const 10))))
+  (func $flagor (export "flagor") (param $i i32) (param $m i32) (param $n i32) (result i32)
+    (local $x (ref null $base)) (local $c i32) (local $r i32)
+    (local.set $x (array.get $objs (global.get $tab) (local.get $i)))
+    (call $put (local.get $m) (i32.const 0) (i32.const 2))
+    (local.set $c (i32.or (ref.test (ref $a) (local.get $x)) (global.get $flag)))
+    (global.set $flag (local.get $n))
+    (if (local.get $c)
+      (then (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 1) (i32.const 2)) (i32.const 1000))))
+      (else (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 2) (i32.const 2)) (i32.const 1000)))))
+    (i32.add (local.get $r) (i32.mul (global.get $flag) (i32.const 10))))
+  (func $curset (export "curset") (param $i i32) (param $j i32) (param $k i32) (result i32)
+    (local $x (ref null $base)) (local $z (ref null $base)) (local $c i32) (local $r i32)
+    (local.set $x (array.get $objs (global.get $tab) (local.get $i))) (local.set $z (array.get $objs (global.get $tab) (local.get $k)))
+    (call $put (i32.const 0) (local.get $j) (i32.const 2))
+    (local.set $c (i32.and (ref.test (ref $a) (local.get $x)) (ref.test (ref $b) (global.get $cur))))
+    (global.set $cur (local.get $z))
+    (if (local.get $c)
+      (then (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 1) (i32.const 2)) (i32.const 1000))))
+      (else (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 2) (i32.const 2)) (i32.const 1000)))))
+    (i32.add (local.get $r) (i32.mul (ref.test (ref $b) (global.get $cur)) (i32.const 10))))
+  (func $cellset (export "cellset") (param $i i32) (param $m i32) (param $n i32) (result i32)
+    (local $x (ref null $base)) (local $c i32) (local $r i32)
+    (local.set $x (array.get $objs (global.get $tab) (local.get $i)))
+    (call $put (local.get $m) (i32.const 0) (i32.const 2))
+    (local.set $c (i32.and (ref.test (ref $a) (local.get $x)) (i32.eq (i32.load (i32.const 16)) (i32.const 1))))
+    (i32.store (i32.const 16) (local.get $n))
+    (if (local.get $c)
+      (then (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 1) (i32.const 2)) (i32.const 1000))))
+      (else (local.set $r (i32.sub (call $slow (i32.const 0) (i32.const 2) (i32.const 2)) (i32.const 1000)))))
+    (i32.add (local.get $r) (i32.mul (i32.load (i32.const 16)) (i32.const 10))))
+  (func $flagread (export "flagread") (param $i i32) (param $m i32) (result i32)
+    (local $x (ref null $base))
+    (local.set $x (array.get $objs (global.get $tab) (local.get $i)))
+    (call $put (local.get $m) (i32.const 0) (i32.const 2))
+    (if (result i32) (i32.and (ref.test (ref $a) (local.get $x)) (i32.eq (global.get $flag) (i32.const 1)))
+      (then (i32.sub (call $slow (i32.const 0) (i32.const 1) (i32.const 2)) (i32.const 1000)))
+      (else (i32.sub (call $slow (i32.const 0) (i32.const 2) (i32.const 2)) (i32.const 1000)))))
   (func $castor (export "castor") (param $i i32) (param $j i32) (result i32)
     (local $x (ref null $base)) (local $y (ref null $base))
     (local.set $x (array.get $objs (global.get $tab) (local.get $i))) (local.set $y (array.get $objs (global.get $tab) (local.get $j)))
