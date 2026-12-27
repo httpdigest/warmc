@@ -12190,16 +12190,19 @@ static void df_scan(Module *m, IrFunc *g, uint32_t fi) {
       }
     }
   }
-  for (int round = 0; round < 16; round++) {
+  bool settled = false;
+  for (int round = 0; round < 16 && !settled; round++) {
     dv.changed = false;
     for (uint32_t bi = 0; bi < g->nblocks; bi++) {
       Block *b = &g->blocks[bi];
       for (uint32_t i = 0; i < b->ninsts; i++) df_derive(g, &dv, b->insts[i]);
       df_edges(g, &dv, bi);
     }
-    if (!dv.changed) break;
-    if (round == 15) { d->esc = 0xff; d->uncertain = ~0ull; }
+    settled = !dv.changed;
   }
+  /* What did not settle may still turn out another address: anything may be
+     read through it, and no global written is known to be put back. */
+  if (!settled) { d->esc = 0xff; d->uncertain = ~0ull; }
   for (uint32_t bi = 0; bi < g->nblocks; bi++) {
     Block *b = &g->blocks[bi];
     for (uint32_t i = 0; i < b->ninsts; i++) {
@@ -12208,7 +12211,7 @@ static void df_scan(Module *m, IrFunc *g, uint32_t fi) {
       if (is_call_op(in->op)) d->has_calls = true;
     }
   }
-  for (uint64_t gm = d->setg; gm; gm &= gm - 1) {
+  for (uint64_t gm = settled ? d->setg : 0; gm; gm &= gm - 1) {
     uint32_t gi = (uint32_t)__builtin_ctzll(gm);
     if (df_balanced(g, &dv, gi, false)) d->bal_calls |= 1ull << gi;
     if (df_balanced(g, &dv, gi, true)) d->bal_alone |= 1ull << gi;
