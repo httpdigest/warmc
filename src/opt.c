@@ -23642,8 +23642,10 @@ static bool v_affine(IrFunc *f, const uint8_t *inloop, Ref iv, Ref v, int depth,
 
       if (b0 != REF_NONE) return false;
 
+      /* (by its own type's amount: an i64's shift by 34 leaves nothing in
+         the 32 bits a wrap keeps) */
       uint64_t m = (in->op == I_SHL)
-                 ? (1ull << (s & (amask == ~0ull ? 63u : 31u))) : s;
+                 ? (1ull << (s & (vt_is_64((ValType)in->type) ? 63u : 31u))) : s;
       *base = REF_NONE;
       *coeff = (c0 * m) & amask;
       *off = (o0 * m) & amask;

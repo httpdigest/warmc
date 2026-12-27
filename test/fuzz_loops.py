@@ -13,8 +13,8 @@ instruction.  A module is made of
   * two to four functions of (n, k), each a loop -- counted up or down, by
     one or more, compared signed or not, tested at the top or the bottom or
     at the bottom alone, wherever the bound lies, a pointer in place of the
-    counter, one loop in another -- a search and nothing else, or a run of
-    neighbouring stores.  What a loop does is a few of: a store of a random
+    counter, a counter of 64 bits whose addresses are wrapped, one loop in
+    another -- a search and nothing else, or a run of neighbouring stores.  What a loop does is a few of: a store of a random
     expression, a reduction, a value carried to the next round, a store or an
     exit on a condition, or one of the shapes compilers know by name: copies
     up and down with overlap, saturating and widening arithmetic, sums of
@@ -78,6 +78,7 @@ ELEMS = {
     "f64": ("f64", 8, "f64.load", "f64.store", "d"),
 }
 INTS = ("i8s", "i8u", "i16s", "i16u", "i32", "i32", "i64", "l8u", "l16s", "l32s", "l32u")
+LONG = "(i32.wrap_i64 (local.get $i))"          # the number of a round that an i64 counts
 ARRS = ("i8s", "i8u", "i16s", "i16u", "i32", "i32", "i64", "f32", "f64")
 CONST = {
     "i32": (0, 1, 2, 3, 5, 7, 8, 15, 16, 31, 100, 127, 128, 255, 256, 1000, 32767, 32768, 65535,
@@ -105,6 +106,7 @@ class Module:
         self.unsigned = set()
         self.steps = 1                          # how often a loop may step by more than one
         self.turn = None                        # (start, step) of a loop that steps by a power of two
+        self.long = False                       # the loop's counter is an i64
 
     def p(self, q):
         return self.r.random() < q
@@ -131,8 +133,9 @@ class Module:
                 f["init"][a] = "(local.set $%s (global.get $%s))" % (a, a)
                 f["locals"][a] = "(ref null $%s)" % a[0]
             return {"e": e, "arr": a, "v": v}
+        turn = self.turn if self.p(.5) else None
         if self.kind == "int":
-            e = f["plain"] or (r.choice(INTS) if self.p(.6) or not f["types"] else r.choice(f["types"]))
+            e = f["plain"] or (r.choice(INTS) if self.p(.1 if turn else .6) or not f["types"] else r.choice(f["types"]))
         else:
             e = self.kind
         f["types"].append(e)
@@ -145,12 +148,12 @@ class Module:
             base = 1024 * r.randrange(1, 40) + size * r.choice((0, 0, 0, 1, 2, 3))
         if self.kind == "int" and self.p(.15):
             base += r.randrange(size)
-        if f["bases"] and self.p(.35):          # near another one: they overlap
+        if f["bases"] and self.p(.8 if turn else .35):      # near another one: they overlap
             base = max(0, r.choice(f["bases"]) + size * r.randrange(-5, 6))
             if self.kind != "int":
                 base -= base % size
         f["bases"].append(base)
-        m = {"e": e, "base": base, "mem": r.randrange(self.mems), "how": r.choice("cccopk")}
+        m = {"e": e, "base": base, "mem": r.randrange(self.mems), "how": r.choice("cccopk"), "turn": turn}
         if m["how"] in "pk":
             # the base in a local: a number, or one that k moves, which is
             # what the compiler cannot tell
@@ -195,6 +198,7 @@ class Module:
                     "(i32.sub %s (i32.const %d))" % (i, -c)
             return "%s %s" % (m["v"], i)
         size = ELEMS[m["e"]][1]
+        long = self.long and i == LONG and self.p(.5)
         w, ext = ("i64", "(i64.extend_i32_%s %%s)" % r.choice("su")) if self.mem64 else ("i32", "%s")
         off, base = 0, None
         if m["how"] in "pk":
@@ -208,18 +212,21 @@ class Module:
         elif c:
             if off + c * size >= 0 and off and self.p(.5):
                 off += c * size
-            else:
+            elif not long:
                 i = "(i32.add %s (i32.const %d))" % (i, c)
+        lg = {1: 0, 2: 1, 4: 2, 8: 3}[size]
+        if long:                                # the shift before the wrap, or one that leaves nothing for it
+            i = "(i64.add (local.get $i) (i64.const %d))" % c if c else "(local.get $i)"
+            i = "(i32.wrap_i64 (i64.shl %s (i64.const %d)))" % (i, lg + r.choice((0, 0, 0, 0, 0, 64, 32, 32)))
+            lg = 0
         i = ext % i
-        if size > 1:
-            lg = {2: 1, 4: 2, 8: 3}[size]
+        if lg:
             i = "(%s.shl %s (%s.const %d))" % (w, i, w, lg) if self.p(.7) else \
                 "(%s.mul %s (%s.const %d))" % (w, i, w, size)
         if base:
             i = "(%s.add %s %s)" % ((w, base, i) if self.p(.7) else (w, i, base))
-        if self.turn and not self.mem64 and self.p(.25):
-            # nothing, mod 2^32, but a step of its own to look at
-            start, step = self.turn
+        if m["turn"]:                           # nothing, mod 2^32, but a step of its own to look at
+            start, step = m["turn"]
             i = "(i32.add %s (i32.mul (i32.sub (local.get $i) (i32.const %d)) (i32.const %d)))" % (i, start, (1 << 32) // step)
         a = "" if size == 1 or self.p(.6) else " align=%d" % r.choice([x for x in (1, 2, 4, 8) if x <= size])
         return "%s%s%s %s" % ("$m1" if m["mem"] else "", " offset=%d" % off if off else "", a, i)
@@ -519,6 +526,7 @@ class Module:
         """`body` for the values of the counter $name under n, in one of the
         forms a compiler or a person writes; by: (start, step)"""
         r = self.r
+        t = "i64" if self.long else "i32"
         i, g = "$" + name, "(local.get $%s)" % name
         done, top = "$d_" + name, "$l_" + name
         step = r.choice((1, 1, 1, 1, 1, 1, 2, 3, 4)) if name == "i" and self.p(self.steps) else 1
@@ -527,32 +535,34 @@ class Module:
         su = r.choice("su")
         if su == "u" and n == "(local.get $n)":
             self.unsigned.add(self.idx)
+        if self.long:
+            n = "(i64.extend_i32_%s %s)" % (su, n)
         b = "\n      ".join(body)
-        inc = "(local.set %s (i32.add %s (i32.const %d)))" % (i, g, step)
+        inc = "(local.set %s (%s.add %s (%s.const %d)))" % (i, t, g, t, step)
         form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "ne") + (() if by else ("down",)))
-        init = "(local.set %s (i32.const %d))" % (i, start)
+        init = "(local.set %s (%s.const %d))" % (i, t, start)
         if form == "top":
-            return "%s (block %s (loop %s (br_if %s (i32.ge_%s %s %s))\n      %s\n      %s (br %s)))" % (
-                init, done, top, done, su, g, n, b, inc, top)
+            return "%s (block %s (loop %s (br_if %s (%s.ge_%s %s %s))\n      %s\n      %s (br %s)))" % (
+                init, done, top, done, t, su, g, n, b, inc, top)
         if form in ("bottom", "once"):
-            back = "(br_if %s (i32.lt_%s %s %s))" % (top, su, g, n)
+            back = "(br_if %s (%s.lt_%s %s %s))" % (top, t, su, g, n)
             if self.p(.4):
-                back = "(br_if %s (i32.lt_%s (local.tee %s (i32.add %s (i32.const %d))) %s))" % (
-                    top, su, i, g, step, n)
+                back = "(br_if %s (%s.lt_%s (local.tee %s (%s.add %s (%s.const %d))) %s))" % (
+                    top, t, su, i, t, g, t, step, n)
                 inc = ""
-            first = "(br_if %s (i32.ge_%s %s %s)) " % (done, su, g, n) if form == "bottom" else ""
+            first = "(br_if %s (%s.ge_%s %s %s)) " % (done, t, su, g, n) if form == "bottom" else ""
             return "%s (block %s %s(loop %s\n      %s\n      %s %s))" % (init, done, first, top, b, inc, back)
         if form == "down":                      # while (n--)
-            return "(local.set %s %s) (block %s (br_if %s (i32.le_s %s (i32.const 0))) (loop %s " \
-                   "(local.set %s (i32.sub %s (i32.const 1)))\n      %s\n      (br_if %s %s)))" % (
-                       i, n, done, done, g, top, i, g, b, top,
-                       g if self.p(.5) else "(i32.gt_s %s (i32.const 0))" % g)
+            return "(local.set %s %s) (block %s (br_if %s (%s.le_s %s (%s.const 0))) (loop %s " \
+                   "(local.set %s (%s.sub %s (%s.const 1)))\n      %s\n      (br_if %s %s)))" % (
+                       i, n, done, done, t, g, t, top, i, t, g, t, b, top,
+                       g if self.p(.5) and not self.long else "(%s.gt_s %s (%s.const 0))" % (t, g, t))
         # until the end is met: the count of rounds is worked out before
         e = "e_" + name
-        f["locals"][e] = "i32"
-        return "%s (block %s (br_if %s (i32.le_s %s (i32.const 0)))\n      (local.set $%s (i32.add (i32.const %d) " \
-               "(i32.mul %s (i32.const %d))))\n      (loop %s\n      %s\n      %s (br_if %s (i32.ne %s " \
-               "(local.get $%s)))))" % (init, done, done, n, e, start, n, step, top, b, inc, top, g, e)
+        f["locals"][e] = t
+        return "%s (block %s (br_if %s (%s.le_s %s (%s.const 0)))\n      (local.set $%s (%s.add (%s.const %d) " \
+               "(%s.mul %s (%s.const %d))))\n      (loop %s\n      %s\n      %s (br_if %s (%s.ne %s " \
+               "(local.get $%s)))))" % (init, done, done, t, n, t, e, t, t, start, t, n, t, step, top, b, inc, top, t, g, e)
 
     def search(self, f):
         """a loop that does nothing but look for an element, up to sixteen
@@ -621,11 +631,14 @@ class Module:
         elif shape < .33 and self.kind == "int":
             text = self.search(f)
         else:
+            if self.kind != "gc" and not self.mem64 and self.p(.15):
+                self.long, f["i"], f["locals"]["i"] = True, LONG, "i64"
             text = self.loop(f, "i", self.body(f))
             if self.p(.15):                     # a second loop behind it
                 f["src"] = []
                 text += "\n    " + self.loop(f, "i", self.body(f)).replace("$d_i", "$d2").replace("$l_i", "$l2")
-        out = "(i64.extend_i32_u (local.get $i))"
+        out = "(local.get $i)" if self.long else "(i64.extend_i32_u (local.get $i))"
+        self.long = False
         for v, t in f["out"]:
             v = "(local.get $%s)" % v
             v = {"i32": "(i64.extend_i32_u %s)", "i64": "%s", "f32": "(call $hf (f64.promote_f32 %s))",
@@ -644,8 +657,8 @@ class Module:
         t = self.vt(d)
         f["i"], by = "(i32.mul (local.get $i) (i32.const %d))" % k, None
         if self.p(.4):                          # the counter goes from group to group itself
-            f["i"], by = "(local.get $i)", (r.choice((0, 0, 1, 2, 5)), k)
-            if k != 3:
+            f["i"], by = "(local.get $i)", (r.choice((0, 1, 1, 2, 5)), k)
+            if k != 3 and not self.mem64:
                 self.turn = by
         for _ in range(2):
             f["src"].append(self.place(f, True))

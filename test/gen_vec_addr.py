@@ -35,9 +35,11 @@ class Acc:
     """an access of w bytes at base + i * step + off (mod 2^32 or 2^64), base
     being nothing, the argument p or the argument q, and at the static offset
     `extra` above that; a store writes k, or the sum of the round's loads, k
-    more; a load is added up unless it is dead; other: of the memory $other"""
+    more; a load is added up unless it is dead; other: of the memory $other.
+    A step that is a tuple is a sum of i shifted by each of those numbers"""
 
     def __init__(self, step, off, extra, base=None, store=None, dead=False, other=False):
+        self.shifts = step if isinstance(step, tuple) else None
         self.step, self.off, self.extra = step, off, extra
         self.base, self.store, self.dead, self.other = base, store, dead, other
 
@@ -54,11 +56,15 @@ class Fn:
     """n rounds of a loop from i = i0, counting up or down by `by`, each run a
     (p, i0, n) or (p, i0, n, q).  What a round loads is added to the sum as
     many at a time as the slowest access has elements a round: one, or each
-    on its own"""
+    on its own.  big: a 64-bit memory; long: a 32-bit one whose addresses are
+    an i64 counter's, wrapped"""
 
-    def __init__(self, name, w, accs, runs, down=False, big=False, by=1):
+    def __init__(self, name, w, accs, runs, down=False, big=False, by=1, long=False):
         self.name, self.w, self.accs, self.runs, self.down, self.big = name, w, accs, runs, down, big
-        self.by = by
+        self.by, self.long = by, long
+        for a in accs:
+            if a.shifts:
+                a.step = sum(1 << (sh & (63 if big or long else 31)) for sh in a.shifts)
         self.each = min(a.step for a in accs) > w
         self.copies = any(a.store is not None for a in accs) and any(a.store is None for a in accs)
         self.two = any(a.base == "q" for a in accs)
@@ -66,11 +72,17 @@ class Fn:
     # ---- as wasm ----------------------------------------------------------
     def wat(self):
         t = "i64" if self.big else "i32"
+        ct = "i64" if self.long else t
         v = "i64" if self.w == 8 else "i32"
         body, terms = [], []
         for a in self.accs:
             e = "(local.get $i)"
-            if a.step != 1:
+            if a.shifts:
+                es = ["(%s.shl %s (%s.const %d))" % (ct, e, ct, sh) for sh in a.shifts]
+                e = es[0] if len(es) == 1 else "(%s.add %s %s)" % (ct, *es)
+                if self.long:
+                    e = "(i32.wrap_i64 %s)" % e
+            elif a.step != 1:
                 sh = a.step.bit_length() - 1
                 e = ("(%s.shl %s (%s.const %d))" % (t, e, t, sh) if a.step == 1 << sh
                      else "(%s.mul %s %s)" % (t, e, num(t, a.step)))
@@ -98,15 +110,15 @@ class Fn:
             body += ["(local.set $s (%s.add (local.get $s) %s))" % (v, t_) for t_ in terms]
         step = "sub" if self.down else "add"
         out = ["  (func (export \"%s\") (param $p %s) (param $i %s) (param $n %s)%s (result i64) (local $s %s) (local $x %s)"
-               % (self.name, t, t, t, " (param $q %s)" % t if self.two else "", v, v),
+               % (self.name, t, ct, ct, " (param $q %s)" % t if self.two else "", v, v),
                "    (local.set $n (%s.%s (local.get $i) %s))" % (
-                   t, step, "(local.get $n)" if self.by == 1 else "(%s.mul (local.get $n) (%s.const %d))" % (t, t, self.by)),
+                   ct, step, "(local.get $n)" if self.by == 1 else "(%s.mul (local.get $n) (%s.const %d))" % (ct, ct, self.by)),
                "    (loop $l"]
         out += ["      " + b for b in body]
         out += ["      (br_if $l (%s.ne (local.tee $i (%s.%s (local.get $i) (%s.const %d))) (local.get $n))))"
-                % (t, t, step, t, self.by)]
+                % (ct, ct, step, ct, self.by)]
         s = "(local.get $s)" if v == "i64" else "(i64.extend_i32_u (local.get $s))"
-        i = "(local.get $i)" if self.big else "(i64.extend_i32_u (local.get $i))"
+        i = "(local.get $i)" if ct == "i64" else "(i64.extend_i32_u (local.get $i))"
         h = "(i64.xor %s (i64.mul %s (i64.const 31)))" % (s, i)
         if any(a.store is not None for a in self.accs):
             h = "(i64.add %s (call $hash%s))" % (h, "64" if self.big else "32")
@@ -115,9 +127,10 @@ class Fn:
     # ---- and here ----------------------------------------------------------
     def answer(self, p, i0, n, q=0):
         mask = M64 if self.big else (1 << 32) - 1
+        imask = M64 if self.long else mask
         mem = bytearray(FILL)
         vm = M64 if self.w == 8 else (1 << 32) - 1
-        s, i = 0, i0 & mask
+        s, i = 0, i0 & imask
         for _ in range(n):
             x = 0
             for a in sorted(self.accs, key=lambda a: a.store is not None):
@@ -130,7 +143,7 @@ class Fn:
                     x += int.from_bytes(mem[at:at + self.w], "little")
                 elif not a.dead:
                     s = s + int.from_bytes((OTHER if a.other else mem)[at:at + self.w], "little") & vm
-            i = i + (-self.by if self.down else self.by) & mask
+            i = i + (-self.by if self.down else self.by) & imask
         h = s ^ i * 31 & M64
         if any(a.store is not None for a in self.accs):
             h += digest(mem)
@@ -231,6 +244,22 @@ def functions():
         fn(b + "dead_half", 4, [L(8, 0, 0, base="p", dead=True), L(8, 4, 0, base="p"), L(4, 0, 9000)],
            [(SIZE - 320, 40, 40), (SIZE - 320, 39, 39)], down=True, big=big)
 
+    # an index in 64 bits, of which a wrap keeps 32: a shift by 32 or more
+    # leaves nothing there, by itself or beside another; and amounts taken
+    # mod 64 or 32
+    def long(name, w, accs, **k):
+        fn(name, w, accs, [(4096, 1 << 32, 50)], long=True, **k)
+    for w, lg in ((1, 0), (2, 1), (4, 2), (8, 3)):
+        long("long%d" % w, w, [L((32 + lg,), 0, 0, base="p")])
+        long("long%d_two" % w, w, [L((lg, 32 + lg), 0, 0, base="p")])
+    long("long_st", 4, [S((34,), 0, 0, base="p")])
+    long("long_dn", 4, [L((34,), 8, 0, base="p")], down=True)
+    long("long_two_st", 2, [S((33, 1), 0, 6, base="p")])
+    long("long_98", 4, [L((98,), 0, 0, base="p")])
+    long("long_66", 4, [L((66,), 0, 0, base="p")])
+    fn("short_34", 4, [L((34,), 0, 0, base="p")], [(4096, 3, 50)])
+    fn("bshort_66", 4, [L((66,), 0, 0, base="p")], [(4096, 3, 50)], big=True)
+
     # accesses of one base that move at different speeds, some of them beside
     # one another when the loop starts
     speeds = {
@@ -277,6 +306,10 @@ HEAD = """;; Where the accesses of a vectorised loop are (opt.c v_access_addr,
 ;;               that steps by s, 2, 4 or 8: as far a round as one another,
 ;;               and how far apart is up to where i starts: the store one
 ;;               element ahead of the load, one behind it, or 1024 bytes on
+;;   long* short_34 bshort_66
+;;               the index an i64 shifted and wrapped: by 32 or more, which
+;;               leaves nothing of it, by itself or beside a shift that does
+;;               (*_two), and amounts past the type's width
 ;;   dead*       loads nothing reads, past the memory's end in the first
 ;;               rounds alone, which the vector loop runs: their trap stays,
 ;;               of one place, of three ways, and of one way of two
@@ -286,8 +319,10 @@ HEAD = """;; Where the accesses of a vectorised loop are (opt.c v_access_addr,
 ;;               and a[i + 2] are no three places of one vector
 ;;
 ;; stats -O2 a64: vectorised=%(VEC)s
+;; stats -O2 -fno-fold a64: vectorised=%(VEC)s
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-dce
+;; flags: -O2 -fno-fold
 ;;
 """
 
@@ -299,7 +334,7 @@ def main(path):
         for run in f.runs:
             args = " ".join("%d" % x for x in run)
             lines.append(";; run: %s %s => %s" % (f.name, args, f.answer(*run)))
-    vec = sys.argv[2] if len(sys.argv) > 2 else "0"
+    vec = sys.argv[2] if len(sys.argv) > 2 else "65"
     with open(path, "w") as fh:
         fh.write(HEAD % {"VEC": vec} + "\n".join(lines) + "\n(module\n" + HELPERS
                  + "\n".join(f.wat() for f in fns) + ")\n")

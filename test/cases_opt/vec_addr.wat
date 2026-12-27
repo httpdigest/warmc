@@ -28,6 +28,10 @@
 ;;               that steps by s, 2, 4 or 8: as far a round as one another,
 ;;               and how far apart is up to where i starts: the store one
 ;;               element ahead of the load, one behind it, or 1024 bytes on
+;;   long* short_34 bshort_66
+;;               the index an i64 shifted and wrapped: by 32 or more, which
+;;               leaves nothing of it, by itself or beside a shift that does
+;;               (*_two), and amounts past the type's width
 ;;   dead*       loads nothing reads, past the memory's end in the first
 ;;               rounds alone, which the vector loop runs: their trap stays,
 ;;               of one place, of three ways, and of one way of two
@@ -36,9 +40,11 @@
 ;;               beside one another where the loop starts: a[2i], a[2i + 1]
 ;;               and a[i + 2] are no three places of one vector
 ;;
-;; stats -O2 a64: vectorised=58
+;; stats -O2 a64: vectorised=65
+;; stats -O2 -fno-fold a64: vectorised=65
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-dce
+;; flags: -O2 -fno-fold
 ;;
 ;; run: up1 0 0 70 => trap: out of bounds memory access
 ;; run: up1 0 1 70 => i64:11000
@@ -206,6 +212,21 @@
 ;; run: bdead3 130592 39 39 => i64:47093842
 ;; run: bdead_half 130752 40 40 => trap: out of bounds memory access
 ;; run: bdead_half 130752 39 39 => i64:2367993899
+;; run: long1 4096 4294967296 50 => i64:133143996576
+;; run: long1_two 4096 4294967296 50 => i64:133143990721
+;; run: long2 4096 4294967296 50 => i64:133144548000
+;; run: long2_two 4096 4294967296 50 => i64:133145552368
+;; run: long4 4096 4294967296 50 => i64:133619552928
+;; run: long4_two 4096 4294967296 50 => i64:136819328082
+;; run: long8 4096 4294967296 50 => i64:6730583459797439136
+;; run: long8_two 4096 4294967296 50 => i64:-3746090569176450282
+;; run: long_st 4096 4294967296 50 => i64:-7164099892351339232
+;; run: long_dn 4096 4294967296 50 => i64:131320966902
+;; run: long_two_st 4096 4294967296 50 => i64:9066933025971544436
+;; run: long_98 4096 4294967296 50 => i64:133619552928
+;; run: long_66 4096 4294967296 50 => i64:136819328082
+;; run: short_34 4096 3 50 => i64:2142626411
+;; run: bshort_66 4096 3 50 => i64:2142626411
 ;; run: pairs_and_one 0 0 100 => i64:7510737690880372077
 ;; run: pairs_and_one_dn 0 100 100 => i64:-2348769200501769026
 ;; run: pairs_then_one 0 0 100 => i64:1232315680
@@ -811,6 +832,96 @@
       (drop (i32.load $big (i64.add (local.get $p) (i64.shl (local.get $i) (i64.const 3)))))
       (local.set $s (i32.add (local.get $s) (i32.add (i32.load $big (i64.add (i64.add (local.get $p) (i64.shl (local.get $i) (i64.const 3))) (i64.const 4))) (i32.load $big offset=9000 (i64.shl (local.get $i) (i64.const 2))))))
       (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long1") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load8_u (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 32)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long1_two") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load8_u (i32.add (local.get $p) (i32.wrap_i64 (i64.add (i64.shl (local.get $i) (i64.const 0)) (i64.shl (local.get $i) (i64.const 32))))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long2") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load16_u (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 33)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long2_two") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load16_u (i32.add (local.get $p) (i32.wrap_i64 (i64.add (i64.shl (local.get $i) (i64.const 1)) (i64.shl (local.get $i) (i64.const 33))))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long4") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 34)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long4_two") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (local.get $p) (i32.wrap_i64 (i64.add (i64.shl (local.get $i) (i64.const 2)) (i64.shl (local.get $i) (i64.const 34))))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long8") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i64.add (local.get $s) (i64.load (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 35)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (local.get $s) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long8_two") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i64.add (local.get $s) (i64.load (i32.add (local.get $p) (i32.wrap_i64 (i64.add (i64.shl (local.get $i) (i64.const 3)) (i64.shl (local.get $i) (i64.const 35))))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (local.get $s) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long_st") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (i32.store (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 34)))) (i32.const 91))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash32)))
+  (func (export "long_dn") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.sub (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 34)))) (i32.const 8)))))
+      (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long_two_st") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (i32.store16 offset=6 (i32.add (local.get $p) (i32.wrap_i64 (i64.add (i64.shl (local.get $i) (i64.const 33)) (i64.shl (local.get $i) (i64.const 1))))) (i32.const 91))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash32)))
+  (func (export "long_98") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 98)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "long_66") (param $p i32) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (local.get $p) (i32.wrap_i64 (i64.shl (local.get $i) (i64.const 66)))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "short_34") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 34))))))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))))
+  (func (export "bshort_66") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (local.get $n)))
+    (loop $l
+      (local.set $s (i32.add (local.get $s) (i32.load $big (i64.add (local.get $p) (i64.shl (local.get $i) (i64.const 66))))))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 1))) (local.get $n))))
     (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
   (func (export "pairs_and_one") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
     (local.set $n (i32.add (local.get $i) (local.get $n)))

@@ -1,9 +1,10 @@
 """Where a vector loop's groups lie and what they read (opt.c v_goes_with,
 v_group_rise, vectorize_one's guard and steps, IRF_TRAPS): a member keeps its
 group's stride, a static offset is added past the wrapping sum, a load nobody
-reads still traps, each group's pointer steps by its own ways, and two groups
-are a fixed distance apart only where their addresses are the same function of
-the counter.  Killed by test/cases_opt/vec_addr.wat's answers and count."""
+reads still traps, each group's pointer steps by its own ways, two groups are
+a fixed distance apart only where their addresses are the same function of the
+counter, and an index's shift is taken by its own type's amount.  Killed by
+test/cases_opt/vec_addr.wat's answers and count."""
 O, I = 'src/opt.c', 'src/ir.c'
 GOES = '''  return a->store == G->store && a->base == G->base && a->mem == G->mem &&
          a->ivx == G->ivx && a->coeff == G->coeff;
@@ -11,6 +12,7 @@ GOES = '''  return a->store == G->store && a->base == G->base && a->mem == G->me
 LEAST = '''  for (uint32_t t = 1; t < kG; t++)
     if ((acc[pick[t]].off - acc[low].off) & sign) low = pick[t];
 '''
+SHIFT = '                 ? (1ull << (s & (vt_is_64((ValType)in->type) ? 63u : 31u))) : s;'
 APART = 'bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;'
 M = {
  'member_store': (O, [(GOES, GOES.replace('a->store == G->store && ', ''))]),
@@ -42,6 +44,8 @@ M = {
         step[s] = ir_emit(f, vb, I_CONST, VT_I64, NULL, 0, (uint64_t)W * m * RC, 0);
       B->nptr[g] = vemit(f, vb, backward ? I_SUB : I_ADD, VT_I64, B->pptr[g], step[s], 0, 0);
 ''')]),
+ 'shift_address': (O, [(SHIFT, '                 ? (1ull << (s & (amask == ~0ull ? 63u : 31u))) : s;')]),
+ 'shift_64': (O, [(SHIFT, '                 ? (1ull << (s & 63u)) : s;')]),
  'apart_coeff': (O, [(APART, APART.replace('A->coeff == Bg->coeff', 'A->m == Bg->m'))]),
  'apart_counter': (O, [(APART, APART.replace('A->ivx == Bg->ivx && ', ''))]),
  'apart_base': (O, [(APART, APART.replace('A->base == Bg->base && ', ''))]),
