@@ -20526,7 +20526,9 @@ static bool pass_licm(IrFunc *f, const OptOpts *o) {
         if (hoist && udepth[v] != 0xff && udepth[v] > h->loop_depth) hoist = false;
         if (!hoist) {
           if (stops_block(in)) reach_any = false;
-          if (stops_with_other_code(in)) reach_mem = false;
+          /* a check that stays may be what keeps a load behind it inside its
+             memory: above it the load reads whatever is at the address */
+          if (stops_with_other_code(in) || in->op == I_BOUNDS_CHECK) reach_mem = false;
           /* -fexact-trap: nor may a load that can trap go above a write
              that stays, which a trap in the preheader would undo */
           if (o->exact_trap &&
