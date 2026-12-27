@@ -2873,6 +2873,11 @@ void ir_verify(IrFunc *f, const char *stage) {
         warmc_fatal("ir_verify(%s): b%u in %s reaches a landing pad but ends "
                     "in %s", stage, bi, f->m->funcs[f->func_index].sym,
                     ir_op_name(last));
+      /* what adds to the end of a block that branches, or counts its ways,
+         need not think of handlers */
+      if (b->term == T_BRIF || b->term == T_BRTABLE)
+        warmc_fatal("ir_verify(%s): b%u in %s reaches a landing pad and branches",
+                    stage, bi, f->m->funcs[f->func_index].sym);
       bool seen_eh = false;
       for (uint32_t s = 0; s < b->nsuccs; s++) {
         if (b->succs[s].eh) { seen_eh = true; continue; }

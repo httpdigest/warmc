@@ -130,13 +130,16 @@ static bool raises(uint16_t op) {
          op == I_THROW || op == I_THROW_REF || op == I_CONT_OP;
 }
 
+/* Each call or throw of g's made the last of its block, and the block one
+   that goes on in one way, for the splice to put the handlers' ways behind
+   it: also a call that is its block's last ahead of a branch. */
 static void split_at_raising_sites(IrFunc *g) {
 
   for (uint32_t bi = 0; bi < g->nblocks; bi++) {
     Block *b = &g->blocks[bi];
     uint32_t at = 0;
-    bool found = false;
-    for (uint32_t i = 0; i + 1 < b->ninsts; i++)
+    bool found = false, branches = b->term == T_BRIF || b->term == T_BRTABLE;
+    for (uint32_t i = 0; i + !branches < b->ninsts; i++)
       if (raises(g->insts[b->insts[i]].op)) { at = i; found = true; break; }
     if (!found) continue;
 
