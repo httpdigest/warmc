@@ -687,10 +687,12 @@ static void emit_full_adder(Isel *s, Ref v) {
   int sf = is64(f, v) ? SF64 : SF32;
   Ref *a = ir_args(f, v);
   Ref sv = a[k & FA_S1 ? 1 : 0], cin = a[k & FA_S1 ? 0 : 1];
-  /* a widened carry is its source's 0 or 1, folded or not */
-  if (f->insts[cin].op == I_EXTENDU && f->insts[cin].nargs == 1) cin = ir_args(f, cin)[0];
-  if (s->fa_flag != cin || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {
-    int c = rd(s, cin, S0);
+  /* a widened carry is its source's 0 or 1, which the flag may hold; out of
+     the flag, it is read from its source only where it is folded: one with
+     a register of its own may outlive its source */
+  Ref src = f->insts[cin].op == I_EXTENDU && f->insts[cin].nargs == 1 ? ir_args(f, cin)[0] : cin;
+  if (s->fa_flag != src || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {
+    int c = rd(s, s->folded[cin] ? src : cin, S0);
     /* C = cin, or C = not bin: 0 - bin borrows when bin is 1.  Its low
        half, which is all of it, whatever its type: an i32's register may
        hold more above. */

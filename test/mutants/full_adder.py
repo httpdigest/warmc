@@ -52,18 +52,20 @@ M = {
  'pos': m('        if (!ok || pos[r] > i) continue;', '        if (!ok) continue;'),
  'reorder': m('    memcpy(b->insts, out, m * sizeof *out);\n', ''),
  # emission
- 'em_held': m('  if (s->fa_flag != cin || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
+ 'em_held': m('  if (s->fa_flag != src || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
               '  if (1) {', IO),
- 'em_epoch': m('  if (s->fa_flag != cin || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
-               '  if (s->fa_flag != cin || s->fa_sub != sub) {', IO),
- 'em_sense': m('  if (s->fa_flag != cin || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
-               '  if (s->fa_flag != cin || s->fa_epoch != B->flags_epoch) {', IO),
+ 'em_epoch': m('  if (s->fa_flag != src || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
+               '  if (s->fa_flag != src || s->fa_sub != sub) {', IO),
+ 'em_sense': m('  if (s->fa_flag != src || s->fa_epoch != B->flags_epoch || s->fa_sub != sub) {',
+               '  if (s->fa_flag != src || s->fa_epoch != B->flags_epoch) {', IO),
  'em_cmp1': m('    else a64_cmp_imm(B, SF32, c, 1);', '    else a64_cmp_imm(B, SF32, c, 0);', IO),
  'em_cmpzr': m('    if (sub) a64_cmp_reg(B, SF32, RZR, c);', '    if (sub) a64_cmp_reg(B, SF32, c, RZR);', IO),
  'em_cc': m('    a64_cset(B, SF32, d, sub ? CC_LO : CC_HS);', '    a64_cset(B, SF32, d, sub ? CC_HS : CC_LO);', IO),
  'em_flag': m('    commit(s, v, d);\n    s->fa_flag = v;', '    commit(s, v, d);\n    s->fa_flag = REF_NONE;', IO),
- 'em_ext': m('  if (f->insts[cin].op == I_EXTENDU && f->insts[cin].nargs == 1) cin = ir_args(f, cin)[0];',
-             '', IO),
+ 'em_ext': m('  Ref src = f->insts[cin].op == I_EXTENDU && f->insts[cin].nargs == 1 ? ir_args(f, cin)[0] : cin;',
+             '  Ref src = cin;', IO),
+ 'em_src': m('rd(s, s->folded[cin] ? src : cin, S0)', 'rd(s, src, S0)', IO),
+ 'em_own': m('rd(s, s->folded[cin] ? src : cin, S0)', 'rd(s, cin, S0)', IO),
  'em_reset': m('  s->fa_flag = REF_NONE;\n  uint32_t pck', '  uint32_t pck', IO),
 }
 EQUIVALENT = {
@@ -74,5 +76,5 @@ EQUIVALENT = {
  'operand_u':
   "nothing folds an add's or a sub's first operand into it: shifts, extends and multiplies fold as the second, the only one I_ADD's emission reads so",
 }
-SUITES = (('optcases', ['python3', 'test/run_optcases.py'], {}),
+SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'full_adder'], {}),
           ('cases', ['./test/run_tests.sh'], {'WARMC_FLAGS': '-O2'}))

@@ -286,14 +286,14 @@ def special():
         w = plain(off)
         if off == 0:
             w += '''
-      (if (i32.and (local.get $u) (i32.const 1))
+      (if (i32.eqz (i32.load8_u (local.get $up)))
         (then (local.set $z (i32.add (local.get $z)
                 (call $grow (i32.or (local.get $z) (i32.const 1)) (i32.const 2))))))'''
         return w
 
     def call_step(u, v, cy, st):
         r, c = ma(u, v, cy, st)
-        if st['limb'] % 2 == 0 and u & 1:
+        if st['limb'] % 2 == 0 and u & 255 == 0:
             st['z'] = (st['z'] + ((st['z'] | 1) << 1)) & 0xffffffff
         return r, c
     out.append(dict(name='add2_call', t='i32', nl=2, wat=call, step=call_step,
@@ -335,6 +335,85 @@ def special():
     out.append(dict(name='sub_late', t='i32', nl=1, wat=late, step=late_step,
                     shapes=[(r'\ssbcs\s', 0)]))
     return out
+
+
+# an i64 limb of u and v whose carry in, the low bit of p, is widened: read
+# once, it is an operand of the add; read by the second compare too, it has a
+# register of its own, and outlives its source, whose register x takes.
+# (name, op, whether it is the add's first operand, what the compare reads)
+WIDE = [('wide_once', 'add', False, 's'), ('wide_add', 'add', False, 'e'),
+        ('wide_swap', 'add', True, 'e'), ('wide_sub', 'sub', False, 'e')]
+WIDE_LIMB = 1
+
+
+def wide_func(name, body, more, tag):
+    return '''  (func $%s (export "%s") (param $u i64) (param $v i64) (param $p i32) (result i64)
+    (local $c i32) (local $o i32) (local $e i64) (local $l i64) (local $s i64) (local $r i64) (local $x i64)%s
+    (i64.add (i64.xor (local.get $r) (i64.shl (i64.extend_i32_u (local.get $o)) (i64.const 17)))
+             (i64.add %s (i64.const %d))))''' % (name, name, body, more, tag)
+
+
+def wide_limb(op, swap, cmp2, u='u', v='v', r='r', c='o'):
+    """r = u op v op e, c its carry out"""
+    first = ('u', 'v') if op == 'sub' else ('s', 'u')
+    second = ('s' if op == 'sub' else r, cmp2)
+    return '''
+    (local.set $s (i64.%s (local.get $%s) (local.get $%s)))
+    (local.set $%s (i64.%s (local.get $%s) (local.get $%s)))
+    (local.set $%s (i32.or (i64.lt_u (local.get $%s) (local.get $%s)) (i64.lt_u (local.get $%s) (local.get $%s))))''' % (
+        op, u, v, r, op, *(('e', 's') if swap else ('s', 'e')), c,
+        *(u if n == 'u' else v if n == 'v' else n for n in first), *second)
+
+
+def wide():
+    """(functions, shapes, runs) of them, and of two limbs whose first's
+    carry out is widened: held in the flag to the second, and past a call"""
+    m = mask('i64')
+    x = limbs('i64', VP)[WIDE_LIMB]
+
+    def limb(op, u, v, cy):
+        n = u - v - cy if op == 'sub' else u + v + cy
+        return n & m, int(n != n & m)
+    bit = '''
+    (local.set $c (i32.and (local.get $p) (i32.const 1)))
+    (local.set $e (i64.extend_i32_u (local.get $c)))'''
+    load = '''
+    (local.set $x (i64.load (i32.const %d)))''' % (VP + 8 * WIDE_LIMB)
+    funcs, shapes, models = [], [], {}
+    for k, (name, op, swap, cmp2) in enumerate(WIDE):
+        funcs.append(wide_func(name, bit + '''
+    (i32.store (i32.const %d) (local.get $c))''' % RP + load + wide_limb(op, swap, cmp2), '(local.get $x)', k))
+        shapes += [(name, r'\s%s\s' % ('adcs' if op == 'add' else 'sbcs'), 1), (name, ONE if op == 'add' else ZERO, 1)]
+        models[name] = lambda u, v, p, op=op, k=k: (*limb(op, u, v, p & 1), x + k)
+    widen = '''
+    (local.set $e (i64.extend_i32_u (local.get $c)))'''
+    funcs.append(wide_func('wide_held', load + bit + wide_limb('add', False, 'e', 'u', 'x', 'l', 'c') + widen +
+                           wide_limb('add', False, 'e', 'v', 'x'), '(local.get $l)', 0))
+    shapes += [('wide_held', r'\sadcs\s', 2), ('wide_held', ONE, 1)]
+
+    def held(u, v, p):
+        l, c = limb('add', u, x, p & 1)
+        return (*limb('add', v, x, c), l)
+    models['wide_held'] = held
+    funcs.append(wide_func('wide_call', '''
+    (local.set $l (i64.add (local.get $u) (local.get $v)))
+    (local.set $c (i64.lt_u (local.get $l) (local.get $u)))''' + widen + '''
+    (local.set $p (call $grow (local.get $p) (i32.const 2)))''' + wide_limb('add', False, 's', 'u', 'l'),
+                           '(i64.mul (local.get $e) (i64.extend_i32_u (local.get $p)))', 0))
+    shapes += [('wide_call', r'\sadcs\s', 1)]
+
+    def call(u, v, p):
+        l, c = limb('add', u, v, 0)
+        return (*limb('add', u, l, c), c * (2 * p))
+    models['wide_call'] = call
+    runs = []
+    for name, f in models.items():
+        for u, v in ((5, 7), (m, 0), (m, 1), (0, 0)):
+            for p in (0, 1):
+                r, o, more = f(u, v, p)
+                n = ((r ^ o << 17) + more) & m
+                runs.append(';; run: %s %d %d %d => i64:%d' % (name, u, v, p, n - (1 << 64) if n >> 63 else n))
+    return funcs, [';; shape: %s %s=%d' % s for s in shapes], runs
 
 
 def func(vr):
@@ -398,6 +477,8 @@ def main():
         for n in NS:
             runs.append(';; run: %s %d => i32:%d' % (vr['name'], n, answer(vr, n)))
         funcs.append('  ' + func(vr))
+    for all_, more in zip((funcs, shapes, runs), wide()):
+        all_ += more
     head = '''\
 ;; Limbs of GMP's generic mpn_add_n, s = u + v, r = s + cin, cout =
 ;; (s <u u) | (r <u s), and mpn_sub_n, s = u - v, r = s - bin, bout =
@@ -414,7 +495,9 @@ def main():
 ;; sub after an add and a limb after a call's arm emitted elsewhere; one
 ;; between r and its carry out is passed by moving the carry out up.  One
 ;; limb an iteration unless written two; the loops leave on a limb no array
-;; holds too, so the unroller leaves them be.  Made by test/gen_fulladder.py.
+;; holds too, so the unroller leaves them be.  A widened carry read twice is
+;; read from its own register, not its source's, which something else has by
+;; then (wide_).  Made by test/gen_fulladder.py.
 ;;
 '''
     out = head + '\n'.join(shapes) + '\n;;\n' + '\n'.join(runs) + '\n\n(module\n  (memory 1)\n'
