@@ -2326,11 +2326,11 @@ static void ra2_spill(Isel *s, const int *gpool, int ngpool) {
     }
     xfree(cnt);
   }
+  f->ra2_done = true;
+  ra2_versions(f);
   ir_verify(f, "ra2");
   if (warmc_getenv("WARMC_RA2_DEBUG")) ir_print(f, "ra2");
 
-  f->ra2_done = true;
-  ra2_versions(f);
   xfree(f->ra2_mem);
   f->ra2_nmem = f->ninsts;
   f->ra2_mem = xcalloc(f->ninsts ? f->ninsts : 1, 1);

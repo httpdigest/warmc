@@ -2740,6 +2740,83 @@ static void ir_verify_ssa(IrFunc *f, const char *stage) {
   xfree(pos);
 }
 
+/* a mem_base, or a copy or a block's param the spiller made to hold one,
+   which the back ends take for the mem_base itself (ra2_of) */
+static bool ir_is_mem_base(const IrFunc *f, Ref x) {
+  if (f->ra2_of && x < f->ra2_nof && f->ra2_of[x] != REF_NONE) x = f->ra2_of[x];
+  return f->insts[x].op == I_MEM_BASE;
+}
+
+/* Where an access reads or writes.  A native address is made by mem_ptr, or
+   of mem_base, or of another native one; every other address is an index,
+   counted from its memory's base.  The back ends tell which of the two a
+   load or a store has by the instructions that make it, a mem_ptr or a
+   mem_addr of a mem_base, and add the base to any other.  So a merge, a copy
+   or a sum of native addresses serves a vector access, which takes native
+   ones alone, and no load or store; and the offset of a load's or a store's
+   own, imm, is read only beside a mem_ptr.  Off unless WARMC_VERIFY_SSA is
+   set. */
+static void ir_verify_addrs(IrFunc *f, const char *stage) {
+  uint8_t *native = xcalloc(f->ninsts ? f->ninsts : 1, 1);
+#define NATIVE(x_) native[ir_resolve(f, (x_))]
+  for (bool again = true; again;) {
+    again = false;
+    for (uint32_t oi = 0; oi < f->norder; oi++) {
+      Block *b = &f->blocks[f->order[oi]];
+      for (uint32_t i = 0; i < b->ninsts; i++) {
+        Ref v = b->insts[i];
+        Inst *in = &f->insts[v];
+        Ref *a = ir_args(f, v);
+        bool n = native[v];
+        switch (in->op) {
+          case I_MEM_PTR: case I_MEM_BASE: n = true; break;
+          case I_MEM_ADDR: n = in->nargs == 2 && NATIVE(a[1]); break;
+          case I_ADD: case I_SELECT: n = NATIVE(a[0]) || NATIVE(a[1]); break;
+          case I_SUB: n = NATIVE(a[0]) && !NATIVE(a[1]); break;
+          case I_COPY: n = NATIVE(a[0]); break;
+          default: break;
+        }
+        if (n != native[v]) { native[v] = n; again = true; }
+      }
+      for (uint32_t s = 0; s < b->nsuccs; s++) {
+        Edge *e = &b->succs[s];
+        for (uint32_t j = 0; j < e->nargs; j++) {
+          Ref p = f->blocks[e->target].params[j];
+          if (NATIVE(e->args[j]) && !native[p]) { native[p] = 1; again = true; }
+        }
+      }
+    }
+  }
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    Block *b = &f->blocks[f->order[oi]];
+    for (uint32_t i = 0; i < b->ninsts; i++) {
+      Ref v = b->insts[i];
+      Inst *in = &f->insts[v];
+      bool addr = in->op == I_MEM_ADDR || in->op == I_MEM_PTR;
+      bool vec = in->op == I_VLOAD || in->op == I_VSTORE || in->op == I_VLDN;
+      if (!addr && !vec && in->op != I_LOAD && in->op != I_STORE) continue;
+      Ref at = ir_resolve(f, ir_args(f, v)[0]);
+      const Inst *ai = &f->insts[at];
+      const char *bad = NULL;
+      if (vec) {
+        if (!native[at]) bad = "takes an index for a native address";
+      } else if (addr) {
+        if (native[at]) bad = "takes a native address for an index";
+      } else if (native[at] && ai->op != I_MEM_PTR &&
+                 !(ai->op == I_MEM_ADDR && ir_is_mem_base(f, ir_resolve(f, ir_args(f, at)[1])))) {
+        bad = "takes a native address the back ends do not tell";
+      } else if (in->imm && ai->op != I_MEM_PTR) {
+        bad = "has an offset, and no mem_ptr";
+      }
+      if (bad)
+        warmc_fatal("ir_verify(%s): v%u in %s, a %s, %s (v%u, %s)", stage, v,
+                    f->m->funcs[f->func_index].sym, ir_op_name(in->op), bad, at, ir_op_name(ai->op));
+    }
+  }
+#undef NATIVE
+  xfree(native);
+}
+
 /* WARMC_CHECK_TYPES=1: what the passes take for granted of references,
    tested where the program runs.  A conversion's, a param's and a select's
    type holds where the value is made, an access that checks for no null
@@ -2840,7 +2917,10 @@ void ir_check_assumed(IrFunc *f) {
 
 void ir_verify(IrFunc *f, const char *stage) {
   pthread_once(&g_verify_ssa_once, verify_ssa_init);
-  if (g_verify_ssa) ir_verify_ssa(f, stage);
+  if (g_verify_ssa) {
+    ir_verify_ssa(f, stage);
+    ir_verify_addrs(f, stage);
+  }
 
   /* Landing pads are only created, never destroyed, so the count must
      reconcile; and a result must still name a call that lives in a block --
