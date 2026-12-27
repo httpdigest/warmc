@@ -29747,6 +29747,18 @@ static Ref ldc_emit_at(IrFunc *f, uint32_t bi, uint32_t *idx, IrOp op, ValType t
   return r;
 }
 
+/* v, an or or a lane of a tree that is joined, and what only it reads: the
+   loads go, and nothing dead may be left that names them. */
+static void ldc_drop(IrFunc *f, Ref v) {
+  Inst *in = &f->insts[v];
+  if (in->op == I_OR || in->op == I_SHL) {
+    Ref *a = ir_args(f, v);
+    ldc_drop(f, a[0]);
+    if (in->op == I_OR) ldc_drop(f, a[1]);
+  }
+  ir_make_nop(in);
+}
+
 static bool ldc_block(IrFunc *f, uint32_t bi, const uint32_t *uses,
                       uint32_t nuses, uint8_t *or_operand, const OptOpts *o) {
   Block *b = &f->blocks[bi];
@@ -29874,8 +29886,7 @@ static bool ldc_block(IrFunc *f, uint32_t bi, const uint32_t *uses,
       }
     }
     ir_replace(f, root, result);
-
-    for (uint32_t k = 0; k < n; k++) ir_make_nop(&f->insts[lane[k].load]);
+    ldc_drop(f, root);
     g_stats.loads_combined++;
     changed = true;
     i += at - hi;
