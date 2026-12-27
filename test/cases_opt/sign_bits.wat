@@ -33,11 +33,17 @@
 ;;                     both of a product, with half of the copies and the
 ;;                     width together each
 ;;   w_*               the same of an i32: shifts, loads, constants, a sum
-;;   deep8 deep9       a widened i32 under eight selects, as deep as the
-;;                     walk goes, and under nine: gone, kept
+;;   again42 again40   one value asked for 34 copies, then for 42: it has
+;;                     them, or 40
+;;   deep62 deep63     a widened i32 under as many selects as the walk asks,
+;;                     with what they choose from, and under one more: gone,
+;;                     kept
 ;;   loop_ok           a loop's value every edge hands one: gone
 ;;   loop_grow         one doubled each trip, which no count of copies
 ;;                     holds for: kept
+;;   ways ways_not     nine tables of thirteen ways in a row, each swapping
+;;                     two bytes loaded signed or not: gone; and a byte and
+;;                     a half word, extended from the byte: kept
 ;;
 ;; shape: shrs32 \ssxtw\s=0
 ;; shape: shrs31 \ssxtw\s=1
@@ -91,6 +97,8 @@
 ;; shape: mul49 \ssxtw\s=0
 ;; shape: mul48 \ssxtw\s=1
 ;; shape: mul48b \ssxtw\s=1
+;; shape: again42 \ssxtw\s=0
+;; shape: again40 \ssxtw\s=1
 ;; shape: rewiden33 \ssxtw\s=0
 ;; shape: rewiden32 \ssxtw\s=1
 ;; shape: w_shrs24 \ssxtb\s=0
@@ -103,10 +111,12 @@
 ;; shape: w_kneg81 \ssxtb\s=1
 ;; shape: w_add18 \ssxth\s=0
 ;; shape: w_add17 \ssxth\s=1
-;; shape: deep8 \ssxtw\s=1
-;; shape: deep9 \ssxtw\s=2
+;; shape: deep62 \ssxtw\s=1
+;; shape: deep63 \ssxtw\s=2
 ;; shape: loop_ok \ssxtw\s=0
 ;; shape: loop_grow \ssxtw\s=1
+;; shape: ways \ssxth\s=0
+;; shape: ways_not \ssxtb\s=1
 ;;
 ;; run: shrs32 0 128 => i64:0
 ;; run: shrs32 32768 9223372036854775808 => i64:0
@@ -435,6 +445,20 @@
 ;; run: mul48b 78187493520 18446744073709551615 => i64:0
 ;; run: mul48b 18364758544493064720 74565 => i64:0
 ;; run: mul48b 9223372036854775808 9223372036854775807 => i64:-2147418112
+;; run: again42 0 128 => i64:0
+;; run: again42 32768 9223372036854775808 => i64:0
+;; run: again42 78187493520 18446744073709551615 => i64:0
+;; run: again42 18364758544493064720 74565 => i64:-9581731
+;; run: again42 9223372036854775808 9223372036854775807 => i64:-1077936128
+;; run: again40 9223372036854775807 18446744073709551615 => i64:16776959
+;; run: again40 9223372036854775808 128 => i64:-16777216
+;; run: again40 9223372036854775807 9223372036854775807 => i64:16776959
+;; run: again40 9223372036854775808 9223372036854775807 => i64:-16777216
+;; run: again40 0 128 => i64:0
+;; run: again40 32767 4294967295 => i64:0
+;; run: again40 2147483648 128 => i64:0
+;; run: again40 140737488355328 140737488355328 => i64:65792
+;; run: again40 140737488355328 18446744073709551615 => i64:65792
 ;; run: rewiden33 0 128 => i64:0
 ;; run: rewiden33 32768 9223372036854775808 => i64:-2147483648
 ;; run: rewiden33 78187493520 18446744073709551615 => i64:-19
@@ -497,16 +521,32 @@
 ;; run: w_add17 32767 4294967295 => i32:-1
 ;; run: w_add17 16777216 4275878552 => i32:110
 ;; run: w_add17 4286578687 16777216 => i32:-1
-;; run: deep8 2147483648 0 => i64:-2147483648
-;; run: deep8 5 3 => i64:3
-;; run: deep8 4294967295 98304 => i64:-32768
-;; run: deep8 7 20 => i64:20
-;; run: deep8 2147483647 18446744073709551615 => i64:2147483647
-;; run: deep9 2147483648 0 => i64:-2147483648
-;; run: deep9 5 3 => i64:3
-;; run: deep9 4294967295 98304 => i64:-32768
-;; run: deep9 7 20 => i64:20
-;; run: deep9 2147483647 18446744073709551615 => i64:2147483647
+;; run: deep62 2147483648 0 => i64:-2147483648
+;; run: deep62 5 3 => i64:3
+;; run: deep62 4294967295 98304 => i64:-32768
+;; run: deep62 7 62 => i64:62
+;; run: deep62 8 63 => i64:63
+;; run: deep62 2147483647 18446744073709551615 => i64:2147483647
+;; run: deep63 2147483648 0 => i64:-2147483648
+;; run: deep63 5 3 => i64:3
+;; run: deep63 4294967295 98304 => i64:-32768
+;; run: deep63 7 62 => i64:62
+;; run: deep63 8 63 => i64:63
+;; run: deep63 2147483647 18446744073709551615 => i64:2147483647
+;; run: ways 0 => i32:-1
+;; run: ways_not 0 => i32:-1
+;; run: ways 1 => i32:-1
+;; run: ways_not 1 => i32:-1
+;; run: ways 2 => i32:-95
+;; run: ways_not 2 => i32:-95
+;; run: ways 7 => i32:-35
+;; run: ways_not 7 => i32:-35
+;; run: ways 12 => i32:51
+;; run: ways_not 12 => i32:51
+;; run: ways 25 => i32:119
+;; run: ways_not 25 => i32:119
+;; run: ways 40 => i32:39
+;; run: ways_not 40 => i32:39
 ;; run: loop_ok 3 0 => i64:3
 ;; run: loop_grow 3 0 => i64:3
 ;; run: loop_ok 3 1 => i64:3
@@ -657,6 +697,10 @@
     (i64.extend32_s (i64.mul (i64.shr_s (local.get $p) (i64.const 48)) (i64.shr_s (local.get $q) (i64.const 47)))))
   (func $mul48b (export "mul48b") (param $p i64) (param $q i64) (result i64)
     (i64.extend32_s (i64.mul (i64.shr_s (local.get $p) (i64.const 47)) (i64.shr_s (local.get $q) (i64.const 48)))))
+  (func $again42 (export "again42") (param $p i64) (param $q i64) (result i64)
+    (i64.extend32_s (i64.add (i64.shr_s (local.get $p) (i64.const 41)) (i64.shl (i64.shr_s (local.get $p) (i64.const 41)) (i64.const 8)))))
+  (func $again40 (export "again40") (param $p i64) (param $q i64) (result i64)
+    (i64.extend32_s (i64.add (i64.shr_s (local.get $p) (i64.const 39)) (i64.shl (i64.shr_s (local.get $p) (i64.const 39)) (i64.const 8)))))
   (func $rewiden33 (export "rewiden33") (param $p i64) (param $q i64) (result i64)
     (i64.extend_i32_s (i32.wrap_i64 (i64.shr_s (i64.xor (local.get $p) (local.get $q)) (i64.const 32)))))
   (func $rewiden32 (export "rewiden32") (param $p i64) (param $q i64) (result i64)
@@ -681,10 +725,10 @@
     (i32.extend16_s (i32.add (i32.shr_s (local.get $a) (i32.const 17)) (i32.shr_s (local.get $b) (i32.const 17)))))
   (func $w_add17 (export "w_add17") (param $a i32) (param $b i32) (result i32)
     (i32.extend16_s (i32.add (i32.shr_s (local.get $a) (i32.const 16)) (i32.shr_s (local.get $b) (i32.const 17)))))
-  (func $deep8 (export "deep8") (param $a i32) (param $q i64) (result i64)
-    (i64.extend32_s (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (i64.extend_i32_s (local.get $a)) (i64.gt_s (local.get $q) (i64.const 0))) (i64.gt_s (local.get $q) (i64.const 1))) (i64.gt_s (local.get $q) (i64.const 2))) (i64.gt_s (local.get $q) (i64.const 3))) (i64.gt_s (local.get $q) (i64.const 4))) (i64.gt_s (local.get $q) (i64.const 5))) (i64.gt_s (local.get $q) (i64.const 6))) (i64.gt_s (local.get $q) (i64.const 7)))))
-  (func $deep9 (export "deep9") (param $a i32) (param $q i64) (result i64)
-    (i64.extend32_s (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (i64.extend_i32_s (local.get $a)) (i64.gt_s (local.get $q) (i64.const 0))) (i64.gt_s (local.get $q) (i64.const 1))) (i64.gt_s (local.get $q) (i64.const 2))) (i64.gt_s (local.get $q) (i64.const 3))) (i64.gt_s (local.get $q) (i64.const 4))) (i64.gt_s (local.get $q) (i64.const 5))) (i64.gt_s (local.get $q) (i64.const 6))) (i64.gt_s (local.get $q) (i64.const 7))) (i64.gt_s (local.get $q) (i64.const 8)))))
+  (func $deep62 (export "deep62") (param $a i32) (param $q i64) (result i64)
+    (i64.extend32_s (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (i64.extend_i32_s (local.get $a)) (i64.gt_s (local.get $q) (i64.const 0))) (i64.gt_s (local.get $q) (i64.const 1))) (i64.gt_s (local.get $q) (i64.const 2))) (i64.gt_s (local.get $q) (i64.const 3))) (i64.gt_s (local.get $q) (i64.const 4))) (i64.gt_s (local.get $q) (i64.const 5))) (i64.gt_s (local.get $q) (i64.const 6))) (i64.gt_s (local.get $q) (i64.const 7))) (i64.gt_s (local.get $q) (i64.const 8))) (i64.gt_s (local.get $q) (i64.const 9))) (i64.gt_s (local.get $q) (i64.const 10))) (i64.gt_s (local.get $q) (i64.const 11))) (i64.gt_s (local.get $q) (i64.const 12))) (i64.gt_s (local.get $q) (i64.const 13))) (i64.gt_s (local.get $q) (i64.const 14))) (i64.gt_s (local.get $q) (i64.const 15))) (i64.gt_s (local.get $q) (i64.const 16))) (i64.gt_s (local.get $q) (i64.const 17))) (i64.gt_s (local.get $q) (i64.const 18))) (i64.gt_s (local.get $q) (i64.const 19))) (i64.gt_s (local.get $q) (i64.const 20))) (i64.gt_s (local.get $q) (i64.const 21))) (i64.gt_s (local.get $q) (i64.const 22))) (i64.gt_s (local.get $q) (i64.const 23))) (i64.gt_s (local.get $q) (i64.const 24))) (i64.gt_s (local.get $q) (i64.const 25))) (i64.gt_s (local.get $q) (i64.const 26))) (i64.gt_s (local.get $q) (i64.const 27))) (i64.gt_s (local.get $q) (i64.const 28))) (i64.gt_s (local.get $q) (i64.const 29))) (i64.gt_s (local.get $q) (i64.const 30))) (i64.gt_s (local.get $q) (i64.const 31))) (i64.gt_s (local.get $q) (i64.const 32))) (i64.gt_s (local.get $q) (i64.const 33))) (i64.gt_s (local.get $q) (i64.const 34))) (i64.gt_s (local.get $q) (i64.const 35))) (i64.gt_s (local.get $q) (i64.const 36))) (i64.gt_s (local.get $q) (i64.const 37))) (i64.gt_s (local.get $q) (i64.const 38))) (i64.gt_s (local.get $q) (i64.const 39))) (i64.gt_s (local.get $q) (i64.const 40))) (i64.gt_s (local.get $q) (i64.const 41))) (i64.gt_s (local.get $q) (i64.const 42))) (i64.gt_s (local.get $q) (i64.const 43))) (i64.gt_s (local.get $q) (i64.const 44))) (i64.gt_s (local.get $q) (i64.const 45))) (i64.gt_s (local.get $q) (i64.const 46))) (i64.gt_s (local.get $q) (i64.const 47))) (i64.gt_s (local.get $q) (i64.const 48))) (i64.gt_s (local.get $q) (i64.const 49))) (i64.gt_s (local.get $q) (i64.const 50))) (i64.gt_s (local.get $q) (i64.const 51))) (i64.gt_s (local.get $q) (i64.const 52))) (i64.gt_s (local.get $q) (i64.const 53))) (i64.gt_s (local.get $q) (i64.const 54))) (i64.gt_s (local.get $q) (i64.const 55))) (i64.gt_s (local.get $q) (i64.const 56))) (i64.gt_s (local.get $q) (i64.const 57))) (i64.gt_s (local.get $q) (i64.const 58))) (i64.gt_s (local.get $q) (i64.const 59))) (i64.gt_s (local.get $q) (i64.const 60))) (i64.gt_s (local.get $q) (i64.const 61)))))
+  (func $deep63 (export "deep63") (param $a i32) (param $q i64) (result i64)
+    (i64.extend32_s (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (select (i64.extend16_s (local.get $q)) (i64.extend_i32_s (local.get $a)) (i64.gt_s (local.get $q) (i64.const 0))) (i64.gt_s (local.get $q) (i64.const 1))) (i64.gt_s (local.get $q) (i64.const 2))) (i64.gt_s (local.get $q) (i64.const 3))) (i64.gt_s (local.get $q) (i64.const 4))) (i64.gt_s (local.get $q) (i64.const 5))) (i64.gt_s (local.get $q) (i64.const 6))) (i64.gt_s (local.get $q) (i64.const 7))) (i64.gt_s (local.get $q) (i64.const 8))) (i64.gt_s (local.get $q) (i64.const 9))) (i64.gt_s (local.get $q) (i64.const 10))) (i64.gt_s (local.get $q) (i64.const 11))) (i64.gt_s (local.get $q) (i64.const 12))) (i64.gt_s (local.get $q) (i64.const 13))) (i64.gt_s (local.get $q) (i64.const 14))) (i64.gt_s (local.get $q) (i64.const 15))) (i64.gt_s (local.get $q) (i64.const 16))) (i64.gt_s (local.get $q) (i64.const 17))) (i64.gt_s (local.get $q) (i64.const 18))) (i64.gt_s (local.get $q) (i64.const 19))) (i64.gt_s (local.get $q) (i64.const 20))) (i64.gt_s (local.get $q) (i64.const 21))) (i64.gt_s (local.get $q) (i64.const 22))) (i64.gt_s (local.get $q) (i64.const 23))) (i64.gt_s (local.get $q) (i64.const 24))) (i64.gt_s (local.get $q) (i64.const 25))) (i64.gt_s (local.get $q) (i64.const 26))) (i64.gt_s (local.get $q) (i64.const 27))) (i64.gt_s (local.get $q) (i64.const 28))) (i64.gt_s (local.get $q) (i64.const 29))) (i64.gt_s (local.get $q) (i64.const 30))) (i64.gt_s (local.get $q) (i64.const 31))) (i64.gt_s (local.get $q) (i64.const 32))) (i64.gt_s (local.get $q) (i64.const 33))) (i64.gt_s (local.get $q) (i64.const 34))) (i64.gt_s (local.get $q) (i64.const 35))) (i64.gt_s (local.get $q) (i64.const 36))) (i64.gt_s (local.get $q) (i64.const 37))) (i64.gt_s (local.get $q) (i64.const 38))) (i64.gt_s (local.get $q) (i64.const 39))) (i64.gt_s (local.get $q) (i64.const 40))) (i64.gt_s (local.get $q) (i64.const 41))) (i64.gt_s (local.get $q) (i64.const 42))) (i64.gt_s (local.get $q) (i64.const 43))) (i64.gt_s (local.get $q) (i64.const 44))) (i64.gt_s (local.get $q) (i64.const 45))) (i64.gt_s (local.get $q) (i64.const 46))) (i64.gt_s (local.get $q) (i64.const 47))) (i64.gt_s (local.get $q) (i64.const 48))) (i64.gt_s (local.get $q) (i64.const 49))) (i64.gt_s (local.get $q) (i64.const 50))) (i64.gt_s (local.get $q) (i64.const 51))) (i64.gt_s (local.get $q) (i64.const 52))) (i64.gt_s (local.get $q) (i64.const 53))) (i64.gt_s (local.get $q) (i64.const 54))) (i64.gt_s (local.get $q) (i64.const 55))) (i64.gt_s (local.get $q) (i64.const 56))) (i64.gt_s (local.get $q) (i64.const 57))) (i64.gt_s (local.get $q) (i64.const 58))) (i64.gt_s (local.get $q) (i64.const 59))) (i64.gt_s (local.get $q) (i64.const 60))) (i64.gt_s (local.get $q) (i64.const 61))) (i64.gt_s (local.get $q) (i64.const 62)))))
   (func $loop_ok (export "loop_ok") (param $p i64) (param $n i64) (result i64)
     (local $m i64)
     (local.set $m (i64.extend16_s (local.get $p)))
@@ -705,4 +749,68 @@
       (local.set $n (i64.sub (local.get $n) (i64.const 1)))
       (br $l)))
     (i64.extend32_s (local.get $m)))
+  (func $ways (export "ways") (param $p i32) (result i32)
+    (local $x i32) (local $y i32)
+    (local.set $x (i32.load8_s (local.get $p)))
+    (local.set $y (i32.load8_s offset=1 (local.get $p)))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=3 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=4 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=5 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=6 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=7 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=8 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=9 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=10 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=11 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (i32.extend16_s (i32.xor (local.get $x) (i32.const 0x55))))
+  (func $ways_not (export "ways_not") (param $p i32) (result i32)
+    (local $x i32) (local $y i32)
+    (local.set $x (i32.load8_s (local.get $p)))
+    (local.set $y (i32.load16_s offset=1 (local.get $p)))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=3 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=4 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=5 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=6 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=7 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=8 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=9 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=10 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (block $o (block $s (br_table $o $s $o $s $o $s $o $s $o $s $o $s $o
+        (i32.and (i32.load8_u offset=11 (local.get $p)) (i32.const 15))))
+      (local.get $x) (local.set $x (local.get $y)) (local.set $y))
+    (i32.extend8_s (i32.xor (local.get $x) (i32.const 0x55))))
 )

@@ -5,7 +5,7 @@ test/cases_opt/sign_bits.wat's answers and shapes, with sext_fold.wat's and
 wide_mul.wat's."""
 I, O = 'src/ir.c', 'src/opt.c'
 def m(old, new, path=I): return (path, [(old, new)])
-CONST = '    return (c >> (w - n)) == 0;\n  }\n  /* zeros'
+CONST = '    return (c >> (w - n)) == 0;\n  }\n  for (uint32_t i = 0; i < W->n'
 KB = '  if ((ir_known_bits(f, x, KB_MAXD) >> (w - n)) == 0) return true;'
 LOAD = '      return (in->imm2 & MEMF_SIGNED) && n <= w - bits + 1;'
 FROM = '  if (from && n <= w - from + 1) return true;'
@@ -15,15 +15,15 @@ BITS = '      return in->nargs == 2 && SG(a[0], n) && SG(a[1], n);'
 SEL = '      return in->nargs == 3 && SG(a[0], n) && SG(a[1], n);'
 ADD = '      return in->nargs == 2 && SG(a[0], n + 1) && SG(a[1], n + 1);'
 MUL = '      return SG(a[0], each) && SG(a[1], each);'
-ASK = '        if (asked[i].x == x && asked[i].n >= n) return true;'
-EDGE = '          if (e->nargs != b->nparams ||\n              !sign_ge(f, e->args[q], n, depth - 1, asked, nasked + 1))\n            return false;'
+ASK = '    if (W->x[i] == x && W->need[i] >= n) return true;\n'
+EDGE = '          if (e->nargs != b->nparams || !SG(e->args[q], n)) return false;'
 FOLD = '        if (ir_sign_ge(f, a[0], (in->type == VT_I64 ? 64u : 32u) - from + 1)) {'
 M = {
  # the ends
  'one_more': m('  if (n <= 1) return true;\n  if (n > w) return false;', '  if (n <= 2) return true;\n  if (n > w) return false;'),
- 'const_any': m(CONST, '    return true;\n  }\n  /* zeros'),
- 'const_less': m(CONST, '    return (c >> (w - n + 1)) == 0;\n  }\n  /* zeros'),
- 'const_more': m(CONST, '    return (c >> (w - n - 1)) == 0;\n  }\n  /* zeros'),
+ 'const_any': m(CONST, '    return true;\n  }\n  for (uint32_t i = 0; i < W->n'),
+ 'const_less': m(CONST, '    return (c >> (w - n + 1)) == 0;\n  }\n  for (uint32_t i = 0; i < W->n'),
+ 'const_more': m(CONST, '    return (c >> (w - n - 1)) == 0;\n  }\n  for (uint32_t i = 0; i < W->n'),
  'const_unsigned': m('    if ((int64_t)c < 0) c = ~c;\n', ''),
  'const_i32_wide': m('    uint64_t c = w == 64 ? in->imm : (uint64_t)(int64_t)(int32_t)(uint32_t)in->imm;', '    uint64_t c = in->imm;'),
  'kb_off': m(KB, ''),
@@ -71,10 +71,13 @@ M = {
  'mul_second': m(MUL, '      return SG(a[1], each);'),
  'mul_off': m(MUL, '      return false;'),
  # a block's parameter
- 'ask_any_n': m(ASK, '        if (asked[i].x == x) return true;'),
- 'ask_never': m(ASK, '        if (0) return true;'),
+ 'ask_any_n': m(ASK, '    if (W->x[i] == x) return true;\n'),
+ 'ask_more': m(ASK, '    if (W->x[i] == x && W->need[i] > n) return true;\n'),
+ 'ask_never': m(ASK, '    if (0) return true;\n'),
+ 'list_less': m('#define SG_MAX 64\n', '#define SG_MAX 63\n'),
+ 'list_more': m('#define SG_MAX 64\n', '#define SG_MAX 65\n'),
  'edge_any': m(EDGE, '          if (e->nargs != b->nparams)\n            return false;'),
- 'param_off': m('    case I_PARAM: {\n      for (uint32_t i = 0; i < nasked; i++)\n        if (asked[i].x == x', '    case I_NOP: {\n      for (uint32_t i = 0; i < nasked; i++)\n        if (asked[i].x == x'),
+ 'param_off': m('    case I_PARAM: {\n      const Block *b = &f->blocks[in->block];\n      uint32_t q = 0;', '    case I_NOP: {\n      const Block *b = &f->blocks[in->block];\n      uint32_t q = 0;'),
  # the fold
  'fold_off': m(FOLD, '        if (0) {', O),
  'fold_one_less': m(FOLD, '        if (ir_sign_ge(f, a[0], (in->type == VT_I64 ? 64u : 32u) - from)) {', O),
@@ -85,7 +88,9 @@ M = {
  'fold_from32': m('        uint32_t from = in->op == I_EXT8S ? 8u : in->op == I_EXT16S ? 16u : 32u;', '        uint32_t from = in->op == I_EXT8S ? 8u : in->op == I_EXT16S ? 16u : 16u;', O),
  'rewiden_32': m('              ir_sign_ge(f, ir_args(f, a[0])[0], 33)) {', '              ir_sign_ge(f, ir_args(f, a[0])[0], 32)) {', O),
  'rewiden_34': m('              ir_sign_ge(f, ir_args(f, a[0])[0], 33)) {', '              ir_sign_ge(f, ir_args(f, a[0])[0], 34)) {', O),
- 'depth_less': m('#define SG_DEPTH 8', '#define SG_DEPTH 7'),
- 'depth_more': m('#define SG_DEPTH 8', '#define SG_DEPTH 9'),
+}
+EQUIVALENT = {
+ 'extends_32':
+  "33 copies of an extended value ask one of the i32 it extends, which every value has",
 }
 SUITES = (('optcases', ['python3', 'test/run_optcases.py'] + ['sign_bits', 'sext_fold', 'wide_mul'], {}),)

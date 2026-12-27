@@ -2257,12 +2257,17 @@ bool ir_lex_select(IrFunc *f, Ref v, Ref *eq, Ref *cm, Ref *cn) {
   return true;
 }
 
-/* ir_sign_ge's walk.  Each block parameter asked takes a level of depth,
-   so there are never more than SG_DEPTH of them. */
-#define SG_DEPTH 8
-typedef struct { Ref x; uint32_t n; } SgAsked;
+/* What ir_sign_ge's walk has asked: values, and the copies each needs.  A
+   yes takes a yes of everything asked on the way to it, so the first no
+   ends the walk, and what was asked before needs no second answer: where
+   two ways meet, for the walk would double at each merge and each sum, and
+   round a loop, whose value then has the copies as long as those it is
+   made from, computed before it, had them.  No yes in the benchmarks'
+   programs asks more than 31 values. */
+#define SG_MAX 64
+typedef struct { Ref x[SG_MAX]; uint32_t need[SG_MAX], n; } SgWalk;
 
-static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uint32_t nasked) {
+static bool sign_ge(IrFunc *f, Ref x, uint32_t n, SgWalk *W) {
   const Inst *in = &f->insts[x];
   if (in->type != VT_I32 && in->type != VT_I64) return false;
   uint32_t w = in->type == VT_I64 ? 64 : 32;
@@ -2273,6 +2278,11 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uin
     if ((int64_t)c < 0) c = ~c;
     return (c >> (w - n)) == 0;
   }
+  for (uint32_t i = 0; i < W->n; i++)
+    if (W->x[i] == x && W->need[i] >= n) return true;
+  if (W->n == SG_MAX) return false;
+  W->x[W->n] = x;
+  W->need[W->n++] = n;
   /* zeros from bit w - n up are a zero sign and its copies */
   if ((ir_known_bits(f, x, KB_MAXD) >> (w - n)) == 0) return true;
   const Ref *a = ir_args(f, x);
@@ -2289,8 +2299,7 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uin
     default: break;
   }
   if (from && n <= w - from + 1) return true;
-  if (depth <= 0) return false;
-#define SG(v, need) sign_ge(f, (v), (need), depth - 1, asked, nasked)
+#define SG(v, need) sign_ge(f, (v), (need), W)
   switch (in->op) {
     /* the i32's own copies beyond the 33 */
     case I_EXTENDS: return in->nargs == 1 && SG(a[0], n - 32);
@@ -2319,10 +2328,6 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uin
       return SG(a[0], each) && SG(a[1], each);
     }
     case I_PARAM: {
-      for (uint32_t i = 0; i < nasked; i++)
-        if (asked[i].x == x && asked[i].n >= n) return true;
-      asked[nasked].x = x;
-      asked[nasked].n = n;
       const Block *b = &f->blocks[in->block];
       uint32_t q = 0;
       while (q < b->nparams && b->params[q] != x) q++;
@@ -2332,9 +2337,7 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uin
         for (uint32_t si = 0; si < pb->nsuccs; si++) {
           const Edge *e = &pb->succs[si];
           if (e->target != in->block) continue;
-          if (e->nargs != b->nparams ||
-              !sign_ge(f, e->args[q], n, depth - 1, asked, nasked + 1))
-            return false;
+          if (e->nargs != b->nparams || !SG(e->args[q], n)) return false;
         }
       }
       return true;
@@ -2346,8 +2349,9 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, int depth, SgAsked *asked, uin
 }
 
 bool ir_sign_ge(IrFunc *f, Ref x, uint32_t n) {
-  SgAsked asked[SG_DEPTH];
-  return sign_ge(f, x, n, SG_DEPTH, asked, 0);
+  SgWalk W;
+  W.n = 0;
+  return sign_ge(f, x, n, &W);
 }
 
 bool ir_imm_ok(IrFunc *f, Ref user, uint32_t idx, uint64_t cval, ValType ct) {
