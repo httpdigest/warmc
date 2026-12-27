@@ -216,6 +216,37 @@ CASES.append(('vec3', 'two that do', VEC3,
               vec_model(lambda x, c: (x << 3) + (x >> 2) + c + x), RUNS, 1, (), 'i32'))
 CASES.append(('veclane', 'a sum in lanes of 16 bits is one term of a sum in lanes of 32', VECLANE, veclane, RUNS, 0, (), 'i32'))
 
+TWINS = '''
+  (func $twins (export "twins") (param $p i32) (result i32)
+    (local $h i32) (local $g i32) (local $c i32)
+    (local.set $h (i32.const 3))
+    (local.set $g (i32.const 40))
+    (block $out
+      (loop $l
+        (local.set $c (i32.load8_u (local.get $p)))
+        (br_if $out (i32.eqz (local.get $c)))
+        (local.set $h (i32.add (i32.add (i32.add (local.get $h) (i32.mul (local.get $c) (i32.const 11)))
+                                        (i32.xor (local.get $c) (local.get $p)))
+                               (local.get $g)))
+        (local.set $g (local.get $h))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $l)))
+    (i32.sub (i32.mul (local.get $h) (i32.const 5)) (local.get $g)))
+'''
+
+
+def twins(p):
+    h, g = 3, 40
+    for c in scan(p):
+        h = g = (h + c * 11 + (c ^ p) + g) & M32
+        p += 1
+    return (h * 5 - g) & M32
+
+
+CASES.append(('twins', 'one value is the next of two parameters, and its chain reads both: made again for the first, '
+              'its links are new ones when the second comes to it, and it stays as that is', TWINS, twins, RUNS, 1,
+              (), 'i32'))
+
 HEAD = """;; A value a loop carries round by a chain of one associative operation is
 ;; added last (opt.c pass_reassoc_carried), so that an iteration waits on
 ;; one link -- and after it the terms that read the value themselves, which

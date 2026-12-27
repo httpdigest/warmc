@@ -35,8 +35,11 @@
 ;;           out of a lane's low byte: added in its lanes
 ;;   vec3     two that do
 ;;   veclane  a sum in lanes of 16 bits is one term of a sum in lanes of 32
+;;   twins    one value is the next of two parameters, and its chain reads
+;;           both: made again for the first, its links are new ones when the
+;;           second comes to it, and it stays as that is
 ;;
-;; stats -O2: reassoc=14
+;; stats -O2: reassoc=15
 ;; loop: h33 :\s+lsl\s=0
 ;; loop: h33 \sadd\s=3
 ;; loop: first :\s+lsl\s=0
@@ -142,6 +145,11 @@
 ;; run: veclane 67 => i32:-869839236
 ;; run: veclane 40 => i32:-40512560
 ;; run: veclane 66 => i32:4
+;; run: twins 0 => i32:140400360
+;; run: twins 64 => i32:13596
+;; run: twins 67 => i32:1402325884
+;; run: twins 40 => i32:1000232680
+;; run: twins 66 => i32:-25
 
 (module
   (memory 1)
@@ -368,4 +376,19 @@
         (br $l)))
     (i32.xor (i32.xor (i32x4.extract_lane 0 (local.get $a)) (i32x4.extract_lane 1 (local.get $a)))
              (i32.xor (i32x4.extract_lane 2 (local.get $a)) (i32x4.extract_lane 3 (local.get $a)))))
+  (func $twins (export "twins") (param $p i32) (result i32)
+    (local $h i32) (local $g i32) (local $c i32)
+    (local.set $h (i32.const 3))
+    (local.set $g (i32.const 40))
+    (block $out
+      (loop $l
+        (local.set $c (i32.load8_u (local.get $p)))
+        (br_if $out (i32.eqz (local.get $c)))
+        (local.set $h (i32.add (i32.add (i32.add (local.get $h) (i32.mul (local.get $c) (i32.const 11)))
+                                        (i32.xor (local.get $c) (local.get $p)))
+                               (local.get $g)))
+        (local.set $g (local.get $h))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $l)))
+    (i32.sub (i32.mul (local.get $h) (i32.const 5)) (local.get $g)))
 )

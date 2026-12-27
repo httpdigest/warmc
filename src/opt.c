@@ -1022,19 +1022,22 @@ static bool fold_box_read(IrFunc *f, uint32_t bi, uint32_t *idx, Ref v) {
    last, where native keeps four. */
 #define RC_LINKS 64
 static uint32_t rc_path(IrFunc *f, Ref v, Ref p, uint16_t op, uint8_t ty,
-                        uint64_t lane, const uint32_t *uses, uint32_t lo,
-                        Ref *link, uint32_t n) {
+                        uint64_t lane, const uint32_t *uses, uint32_t nuses,
+                        uint32_t lo, Ref *link, uint32_t n) {
   if (n == RC_LINKS) return 0;
   link[n] = v;
   Ref *a = ir_args(f, v);
   if (a[0] == p || a[1] == p) return n + 1;
   for (int k = 0; k < 2; k++) {
     Inst *in = &f->insts[a[k]];
-    /* a link computed before the loop, its invariant part, stays a term */
+    /* a link computed before the loop, its invariant part, stays a term, and
+       so does one made here after the uses were counted: two parameters
+       handed one last value have one chain, made again for the first of
+       them by the time the second comes to it */
     if (in->op != op || in->type != ty || in->imm2 != lane || in->nargs != 2 ||
-        uses[a[k]] != 1 || f->blocks[in->block].rpo < lo)
+        a[k] >= nuses || uses[a[k]] != 1 || f->blocks[in->block].rpo < lo)
       continue;
-    uint32_t m = rc_path(f, a[k], p, op, ty, lane, uses, lo, link, n + 1);
+    uint32_t m = rc_path(f, a[k], p, op, ty, lane, uses, nuses, lo, link, n + 1);
     if (m) return m;
   }
   return 0;
@@ -1161,7 +1164,7 @@ static bool pass_reassoc_carried(IrFunc *f, bool fre) {
         bool nk = vec || flt;
         /* link[0] is r, link[n - 1] the one that reads p */
         Ref link[RC_LINKS], term[RC_LINKS];
-        uint32_t n = rc_path(f, r, p, op, ty, lane, uses, f->blocks[h].rpo, link, 0);
+        uint32_t n = rc_path(f, r, p, op, ty, lane, uses, nuses, f->blocks[h].rpo, link, 0);
         if (!n) continue;
         bool twice = false;
         for (uint32_t k = 0; k < n; k++) {
