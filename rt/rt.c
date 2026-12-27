@@ -2708,18 +2708,32 @@ static u32 gc_page_open(u32 ngran, u8 kind) {
   return (u32)g;
 }
 
+/* WARMC_GC_VERIFY: the heap checked after each cycle, and what is dead
+   poisoned, so that a reference a root missed reads garbage rather than the
+   object that was there */
 static u32 gc_opt_verify;
+
+static void gc_poison(u8 *p, const u8 *end) {
+  for (; p < end; p += 8) *(u64 *)(void *)p = 0xa5a5a5a5a5a5a5a5ull;
+}
+
+/* A page nothing was allocated on since the mark began: what lies between
+   the objects the mark reached.  The page may live on for long, and the one
+   the program allocates from does; its holes are never allocated in. */
+static void gc_poison_dead(u32 h) {
+  u8 *at = gc_gran_addr(h), *p;
+  GC_PAGE_FOREACH(h, p) {
+    gc_poison(at, p);
+    at = p + gc_object_bytes((const GcHeader *)p);
+  }
+  gc_poison(at, ST->gc_pages[h].top);
+}
 
 static void gc_page_free(u32 h) {
   GcPage *P = &ST->gc_pages[h];
   u32 n = P->ngran;
-  /* WARMC_GC_VERIFY: what was freed poisoned, so that a reference a root
-     missed reads garbage rather than the object that was there; a page is
-     zeroed again when it is opened (dirty) */
-  if (gc_opt_verify) {
-    u64 *w = (u64 *)(void *)gc_gran_addr(h);
-    for (u64 i = 0; i < (u64)n * GC_GRAN / 8; i++) w[i] = 0xa5a5a5a5a5a5a5a5ull;
-  }
+  /* (a page is zeroed again when it is opened: dirty) */
+  if (gc_opt_verify) gc_poison(gc_gran_addr(h), gc_gran_addr(h) + (u64)n * GC_GRAN);
   for (u32 i = 0; i < n; i++) {
     ST->gc_pages[h + i].kind = GCP_FREE;
     ST->gc_pages[h + i].ngran = 0;
@@ -3813,6 +3827,12 @@ static u64 gc_most(void) {
   return most < t ? t : most;
 }
 
+/* WARMC_GC_RELOCATE_ALL: every page whose objects can move is emptied, and
+   the ones the program allocates from are left for new ones at each cycle,
+   so that they can: they are all there is in a small program.  (Those it
+   has allocated on since the mark began keep their objects, as ever.) */
+static u32 gc_opt_move_all;
+
 static void gc_mark_finish(void) {
   __atomic_store_n(&ST->gc_mqp.pub, ST->gc_mqp.head, __ATOMIC_RELEASE);
   ST->gc_mark_end_took += gc_take_queue();
@@ -3824,6 +3844,7 @@ static void gc_mark_finish(void) {
   ST->gc_looked = 0;
   ST->gc_fast.marking = 0;
   __atomic_store_n(&ST->gc_phase, GCPH_IDLE, __ATOMIC_RELEASE);
+  if (gc_opt_move_all) ST->gc_small_page = ST->gc_medium_page = ST->gc_lab_page = (u32)-1;
 
   cont_sweep();
   gc_fwd_retire();
@@ -3831,11 +3852,9 @@ static void gc_mark_finish(void) {
   for (u32 h = 0; h < ST->gc_gran_hwm; h++) {
     if (ST->gc_pages[h].kind == GCP_TAIL || ST->gc_pages[h].kind == GCP_FREE) continue;
     if (ST->gc_pages[h].kind == GCP_FWD) continue;
-    if (ST->gc_pages[h].live) continue;
     if (ST->gc_pages[h].alloc_cycle == (u32)ST->gc_cycle_no) continue;
-
-    if (gc_page_current(h)) continue;
-    gc_page_free(h);
+    if (!ST->gc_pages[h].live && !gc_page_current(h)) gc_page_free(h);
+    else if (gc_opt_verify) gc_poison_dead(h);
   }
 
   ST->gc_marked = 0;
@@ -5534,7 +5553,8 @@ static void gc_read_options(void) {
 
   gc_opt_reloc    = (u32)rt_getenv_u64("WARMC_GC_RELOC", gc_opt_reloc);
 
-  if (rt_getenv_u64("WARMC_GC_RELOCATE_ALL", 0)) gc_opt_reloc = 8;
+  gc_opt_move_all = (u32)rt_getenv_u64("WARMC_GC_RELOCATE_ALL", 0);
+  if (gc_opt_move_all) gc_opt_reloc = 8;
   gc_opt_reloc_stall = (u32)rt_getenv_u64("WARMC_GC_RELOC_STALL", 0);
   gc_opt_mark_stall = rt_getenv_u64("WARMC_GC_MARK_STALL", 0);
   { u64 kb = rt_getenv_u64("WARMC_GC_HEAP_KB", 0);
