@@ -560,10 +560,25 @@ static void emit_call_args_novmctx(Isel *s, const Ref *args, uint32_t nargs) {
   emit_call_args_core(s, args, nargs, 0, 1, false, false);
 }
 
+/* v home from RAX, where a call left it.  C makes an i32 in eax and leaves
+   anything in the high half -- a host function, and the runtime's -1 of a
+   grow that failed -- and a wasm function whose tail call ran C hands that
+   on as its own result.  An i32 here is zero-extended (emit_prologue), so it
+   goes home by a 32-bit move. */
+static void commit_rax(Isel *s, Ref v) {
+  int d = X_RAX;
+  if ((ValType)s->f->insts[v].type == VT_I32) {
+    d = wr(s, v, X_RAX);
+    x64_mov_rr(B, 0, d, X_RAX);
+  }
+  commit(s, v, d);
+}
+
 static void emit_call_ret(Isel *s, Ref call, CompType *sig) {
   s->mem_valid = false;
-  if (sig->nresults == 1)
-    commit(s, call, vt_is_vec_reg(sig->results[0]) ? X_XMM0 : X_RAX);
+  if (sig->nresults != 1) return;
+  if (vt_is_vec_reg(sig->results[0])) commit(s, call, X_XMM0);
+  else commit_rax(s, call);
 }
 
 /* Placed AFTER marshalling (R10 is the parallel-copy cycle breaker). */
@@ -592,7 +607,7 @@ static void call_helper_imm(Isel *s, const char *name, const Ref *args,
   emit_call_sym(s, name);
   note_safepoint(s, s->cur_inst);
   s->mem_valid = false;
-  if (has_result) commit(s, result, X_RAX);
+  if (has_result) commit_rax(s, result);
   csa_restore(s, s->cur_inst);
 }
 
@@ -605,7 +620,7 @@ static void call_helper_imm_first(Isel *s, const char *name, const Ref *args,
   emit_call_sym(s, name);
   note_safepoint(s, s->cur_inst);
   s->mem_valid = false;
-  if (has_result) commit(s, result, X_RAX);
+  if (has_result) commit_rax(s, result);
   csa_restore(s, s->cur_inst);
 }
 
@@ -619,7 +634,7 @@ static void call_helper_imm2_first(Isel *s, const char *name, const Ref *args,
   emit_call_sym(s, name);
   note_safepoint(s, s->cur_inst);
   s->mem_valid = false;
-  if (has_result) commit(s, result, X_RAX);
+  if (has_result) commit_rax(s, result);
   csa_restore(s, s->cur_inst);
 }
 

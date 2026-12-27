@@ -257,6 +257,31 @@ if [ -x "$BUILD/tools/bin/wasm-tools" ]; then
   [ "$pinok" = 1 ] && echo "link: calls between two instances with their own memories, 4 configurations"
 fi
 
+# i32s that C returns with something else above them, each used as what reads
+# a whole register on x86-64: a float's source, an address, a table's index.
+hretwant='conv=7
+conv_minus=4294967295
+load=42
+index=80
+table_conv=7
+table_load=42
+tail_conv=7
+tail_load=42
+tail_ind_conv=7
+kept=70'
+wat2wasm $WABT_FLAGS test/link/hostret.wat -o "$WORK/hret.wasm" || exit 1
+for lv in -O0 -O2; do
+  wtimeout ./$BUILD/warmc $lv $WARMC_TARGET_FLAGS --symbol-prefix=hret \
+      -c -o "$WORK/hret.o" "$WORK/hret.wasm" || { echo "FAIL[link]: compiling hostret.wat at $lv"; exit 1; }
+  link_prog "hretprog$lv" test/link/hostretdriver.c "$WORK/hret.o" || exit 1
+  got=$(wruntimeout $WARMC_RUN "$LINKED" 2>&1)
+  if [ "$got" = "$hretwant" ]; then continue; fi
+  echo "FAIL[link/hostret]: $lv output differs"
+  diff <(echo "$hretwant") <(echo "$got") | head -20
+  fail=1
+done
+[ "$fail" = 0 ] && echo "link: i32s of C's with their upper halves left as they are, 2 optimisation levels"
+
 # An import of a memory is checked against the maximum its module declared,
 # not the one the runtime lets it grow to.
 for m in a b c; do
