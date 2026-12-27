@@ -24278,11 +24278,12 @@ static Ref v_shlsat(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int de
    (x << k) & -(1 << (32 - bits)) for a k short of that shift, which is x
    shifted down arithmetically by the difference, *down, x the lane's
    signed value: Zig's s >> 3 ahead of a saturating product -- the value
-   the lane is made of; REF_NONE for anything else.  (k is one at least,
-   a shift by nothing being none, so the difference is short of the
-   lane's bits.) */
+   the lane is made of; REF_NONE for anything else.  A byte is as much as
+   24 below the top, and no byte has a shift by that: its sign is all
+   that is left from 7 down, which is where *down ends, at one less than
+   the lane's bits. */
 static Ref v_top_lane(IrFunc *f, Ref A, uint32_t lane, uint64_t *down) {
-  uint32_t up = 32 - (8u << (uint32_t)VLANE_SIZE(lane));
+  uint32_t bits = 8u << (uint32_t)VLANE_SIZE(lane), up = 32 - bits;
   uint64_t cv;
   *down = 0;
   if (f->insts[A].op != I_EXTENDS || f->insts[A].nargs != 1) return REF_NONE;
@@ -24301,7 +24302,7 @@ static Ref v_top_lane(IrFunc *f, Ref A, uint32_t lane, uint64_t *down) {
     if (sh >= up) continue;
     Ref x = ir_args(f, aa[s ^ 1])[0];
     if (!v_fits_lane_signed(f, x, lane)) continue;
-    *down = up - sh;
+    *down = up - sh < bits ? up - sh : bits - 1;
     return x;
   }
   return REF_NONE;

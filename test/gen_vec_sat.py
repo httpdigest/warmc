@@ -398,6 +398,25 @@ fn("mul8", w_mulsat("(i32.shl (i32.load8_s %s) (i32.const 24))" % at(A, 1), "(i6
    {r"\ssmull\.8h\s": 5, r"\ssqxtn2\.16b\s": 5}, ns=[0, 15, 16, 17, 100])
 
 
+# ... shifted down first, as far as the 24 there are above it: by the lane's
+# bits and more, of which only its sign is left
+def mk_mul8(d, K=100, bits=8, shapes={r"\ssmull\.8h\s": 5, r"\ssqxtn2\.16b\s": 5, r"\ssshr\.16b\s": 5}):
+    sz, up = bits // 8, 32 - bits
+
+    def model(m, i, q):
+        m.st(OUT + sz * i, sz, mulsat((m.ld(A + sz * i, sz, True) << up - d) & (M32 << up & M32), K, bits=bits))
+    fn("mul%d_dn%d" % (bits, d),
+       w_mulsat("(i32.and (i32.shl (i32.load%d_s %s) (i32.const %d)) (i32.const %d))" % (bits, at(A, sz), up - d, -(1 << up)),
+                "(i64.const %d)" % K, bits=bits)
+       + "\n          (i32.store%d %s (local.get $t))" % (bits, at(OUT, sz)), model, [0xdeadbeef], shapes, ns=[15, 16, 100])
+
+
+for d in (1, 6, 7, 8, 9, 15, 16, 19, 23):
+    mk_mul8(d)
+mk_mul8(1, -18, 16, {**VEC, r"\ssshr\.8h\s": 5})
+mk_mul8(15, -18, 16, {**VEC, r"\ssshr\.8h\s": 5})
+
+
 # -- zigbench/saturate's mix, in place: s -| (s >> 2) +| ((f >> 4) *| gain)
 def mix(m, i, q):
     s, f = m.ld(A + 2 * i, 2, True), m.ld(B + 2 * i, 2, True)
@@ -726,6 +745,8 @@ _all = FUNCS
 FUNCS = NOFOLD
 mk_mulk("mul_sh20", 70, {}, top="(i32.and (i32.shl (i32.load16_s %s) (i32.const 20)) (i32.const -65536))" % at(A, 2),
         pmodel=lambda x: (x << 20) & 0xffff0000, ns=[0, 9, 33, 100])
+mk_mul8(24, shapes={})      # shifted by nothing, which folding takes away
+mk_mul8(16, -18, 16, {})
 FUNCS = _all
 
 
@@ -754,14 +775,17 @@ def main(path):
 HEAD_NOFOLD = """;; test/cases_opt/vec_sat.wat's saturating product with nothing folded: an
 ;; and that clears no bit stays, of a halfword shifted up by 20, more than
 ;; the 16 that put it at the top of its i32 -- no lane's value shifted
-;; down, and no saturating product in the lanes (opt.c v_top_lane).  From
+;; down, and no saturating product in the lanes (opt.c v_top_lane); and a
+;; shift by nothing does too, of a byte and a halfword whose signs are all
+;; that is left in the top (mul8_dn24, mul16_dn16).  From
 ;; test/gen_vec_sat.py.
 ;;
+;; stats -O2 -fno-fold a64: vectorised=2
 ;; flags: -O2 -fno-fold
 """
 
 # the loops made vector loops, the module compiled alone
-VECTORISED = 32
+VECTORISED = 43
 
 HEAD = """;; Saturating arithmetic on bytes and halfwords as LLVM writes it for wasm,
 ;; which has no such types, vectorised in the elements' own lanes (opt.c
@@ -800,6 +824,10 @@ HEAD = """;; Saturating arithmetic on bytes and halfwords as LLVM writes it for 
 ;;               scalar one
 ;;   mulvar      times the other array's halfword, lane by lane
 ;;   mul8        a byte's signed product
+;;   mul8_dn* mul16_dn*
+;;               a byte or halfword shifted down first by as many as there
+;;               are bits above it in an i32: from its own 7 or 15 on what
+;;               is left is its sign
 ;;   mix         saturate's mix, in place: a saturating difference, a
 ;;               product and their saturating sum
 ;;   filter      three taps of its filter, the sums sticking in the order

@@ -39,6 +39,7 @@ S_AMT = ('        : vemit(f, c->vguard, I_AND, at, amt, ir_emit(f, c->vguard, I_
 T_SHL = '  if (ai->op == I_SHL && ai->nargs == 2 && is_const(f, ir_args(f, a)[1], &cv) && (cv & 31) == up)'
 T_MASK = '    if (!is_const(f, aa[s], &mask) || (mask & 0xffffffffu) != ((0xffffffffu << up) & 0xffffffffu)) continue;'
 T_SH = '    if (sh >= up) continue;'
+T_DOWN = '    *down = up - sh < bits ? up - sh : bits - 1;'
 T_FIT = '    if (!v_fits_lane_signed(f, x, lane)) continue;'
 # v_mulsat
 M_UP = "        !is_const(f, ir_args(f, tuple[j])[1], &cv) || (cv & 31) != up)\n      return REF_NONE;\n    Ref sel"
@@ -146,7 +147,10 @@ M = {
  'top_mask_any': m(T_MASK, '    if (!is_const(f, aa[s], &mask)) continue;'),
  'top_long_any': m(T_SH, ''),
  'top_unsigned': m(T_FIT, ''),
- 'top_no_down': m('    *down = up - sh;\n    return x;', '    return x;'),
+ 'top_no_down': m(T_DOWN, ''),
+ 'top_down_whole': m(T_DOWN, '    *down = up - sh;'),
+ 'top_down_short': m(T_DOWN, T_DOWN.replace('bits - 1', 'bits - 2')),
+ 'top_down_early': m(T_DOWN, T_DOWN.replace('up - sh < bits ?', 'up - sh < bits - 1 ?').replace('bits - 1;', 'bits - 2;')),
  # the saturating product
  'mul_off': m('  if (narrow && op0 == I_SHRS && c->half < 0) {\n    out = v_mulsat(c, tuple, k, st, depth);', '  if (0) {\n    out = v_mulsat(c, tuple, k, st, depth);'),
  'mul_down_any': m(M_UP, "        !is_const(f, ir_args(f, tuple[j])[1], &cv))\n      return REF_NONE;\n    Ref sel"),

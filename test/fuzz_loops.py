@@ -14,10 +14,11 @@ instruction.  A module is made of
     one or more, compared signed or not, tested at the top or the bottom or
     at the bottom alone, wherever the bound lies, a pointer in place of the
     counter, a counter of 64 bits whose addresses are wrapped, one loop in
-    another -- a search and nothing else, or a run of neighbouring stores.  What a loop does is a few of: a store of a random
-    expression, a reduction, a value carried to the next round, a store or an
-    exit on a condition, or one of the shapes compilers know by name: copies
-    up and down with overlap, saturating and widening arithmetic, sums of
+    another -- a search and nothing else, or a run of neighbouring stores.
+    What a loop does is a few of: a store of a random expression, a
+    reduction, a value carried to the next round, a store or an exit on a
+    condition, or one of the shapes compilers know by name: copies up and
+    down with overlap, saturating and widening arithmetic, sums of
     differences, searches, table lookups, interleaving, pairs read and
     written in any order, prefix sums.  Half of the functions on whole
     numbers are plain: one element type, and only what vectors can do;
@@ -435,9 +436,10 @@ class Module:
         ea = lambda ix=i, u=t: self.conv(self.elem(a, ix), self.vt(a), u)
         eb = lambda ix=i, u=t: self.conv(self.elem(b, ix), self.vt(b), u)
         same = lambda c: self.conv(self.elem(d, (f["i"], c)), t, t)
-        which = r.choice(("copy", "sad", "widen", "inter", "deinter", "blend", "sat", "axpy", "ways", "ways") if f["plain"]
-                         else ("shift", "shift", "prefix", "copy", "lookup", "sad", "widen", "inter", "deinter", "blend",
-                               "sat", "search", "swap", "stencil", "histogram", "axpy", "ways"))
+        which = r.choice(("copy", "sad", "widen", "inter", "deinter", "blend", "sat", "axpy", "ways", "ways", "satmul")
+                         if f["plain"] else
+                         ("shift", "shift", "prefix", "copy", "lookup", "sad", "widen", "inter", "deinter", "blend",
+                          "sat", "search", "swap", "stencil", "histogram", "axpy", "ways", "satmul"))
         if which == "shift":                    # the neighbour's value, up or down: a move, or a fill
             c = r.choice((1, 1, -1, 2, -2, 5))
             return [self.put(d, i, same(c))]
@@ -474,6 +476,21 @@ class Module:
         if which == "sat":
             v = self.clamp(f, "i32", "(i32.%s %s %s)" % (r.choice(("add", "sub")), ea(i, "i32"), eb(i, "i32")))
             return [self.put(d, i, self.conv(v, "i32", t))]
+        if which == "satmul":                   # a product held to 8 or 16 bits, made at the top of 32
+            bits = {"i8s": 8, "i16s": 16}.get(a["e"]) or r.choice((8, 16))
+            up, x = 32 - bits, ea(i, "i32")
+            dn = r.randint(1, up) if self.p(.6) else 0
+            x = "(i32.shl %s (i32.const %d))" % (x, up - dn)
+            if dn:                              # shifted down first
+                x = "(i32.and %s (i32.const %d))" % (x, -(1 << up))
+            k = "(i64.const %d)" % r.choice((3, -5, 7, 16, 100, 127, -128, 128, 300, 32767)) if self.p(.6) else \
+                self.conv("(local.get $k)" if self.p(.5) else eb(i, "i32"), "i32", "i64")
+            v = f["tmp"]("i64")
+            lo, hi = "(i32.wrap_i64 (local.get $%s))" % v, "(i32.wrap_i64 (i64.shr_u (local.get $%s) (i64.const 32)))" % v
+            x = "(block (result i32) (local.set $%s (i64.mul (i64.extend_i32_s %s) %s)) (i32.shr_s (select " \
+                "(i32.xor (i32.shr_s %s (i32.const 31)) (i32.const 0x7fffffff)) %s (i32.ne %s (i32.shr_s %s " \
+                "(i32.const 31)))) (i32.const %d)))" % (v, x, k, hi, lo, hi, lo, up)
+            return [self.put(d, i, self.conv(x, "i32", t))]
         if which == "ways":                     # pairs read and written, in any order
             two = "(i32.shl %s (i32.const 1))" % f["i"]
             x, y = f["tmp"](t), f["tmp"](t)

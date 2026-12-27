@@ -35,6 +35,10 @@
 ;;               scalar one
 ;;   mulvar      times the other array's halfword, lane by lane
 ;;   mul8        a byte's signed product
+;;   mul8_dn* mul16_dn*
+;;               a byte or halfword shifted down first by as many as there
+;;               are bits above it in an i32: from its own 7 or 15 on what
+;;               is left is its sign
 ;;   mix         saturate's mix, in place: a saturating difference, a
 ;;               product and their saturating sum
 ;;   filter      three taps of its filter, the sums sticking in the order
@@ -55,7 +59,7 @@
 ;;   mul2inv     two products, each by its own value tested before the loop
 ;;   filter5     five taps: two copies, for the loads in flight
 ;;
-;; stats -O2 a64: vectorised=32
+;; stats -O2 a64: vectorised=43
 ;;
 ;; shape: tone \suqshl\.16b\s=5
 ;; shape: shl16 \suqshl\.8h\s=5
@@ -117,6 +121,41 @@
 ;; shape: mulvar \ssqxtn2\.8h\s=5
 ;; shape: mul8 \ssmull\.8h\s=5
 ;; shape: mul8 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn1 \ssmull\.8h\s=5
+;; shape: mul8_dn1 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn1 \ssshr\.16b\s=5
+;; shape: mul8_dn6 \ssmull\.8h\s=5
+;; shape: mul8_dn6 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn6 \ssshr\.16b\s=5
+;; shape: mul8_dn7 \ssmull\.8h\s=5
+;; shape: mul8_dn7 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn7 \ssshr\.16b\s=5
+;; shape: mul8_dn8 \ssmull\.8h\s=5
+;; shape: mul8_dn8 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn8 \ssshr\.16b\s=5
+;; shape: mul8_dn9 \ssmull\.8h\s=5
+;; shape: mul8_dn9 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn9 \ssshr\.16b\s=5
+;; shape: mul8_dn15 \ssmull\.8h\s=5
+;; shape: mul8_dn15 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn15 \ssshr\.16b\s=5
+;; shape: mul8_dn16 \ssmull\.8h\s=5
+;; shape: mul8_dn16 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn16 \ssshr\.16b\s=5
+;; shape: mul8_dn19 \ssmull\.8h\s=5
+;; shape: mul8_dn19 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn19 \ssshr\.16b\s=5
+;; shape: mul8_dn23 \ssmull\.8h\s=5
+;; shape: mul8_dn23 \ssqxtn2\.16b\s=5
+;; shape: mul8_dn23 \ssshr\.16b\s=5
+;; shape: mul16_dn1 \ssmull\.4s\s=5
+;; shape: mul16_dn1 \ssmull2\.4s\s=5
+;; shape: mul16_dn1 \ssqxtn2\.8h\s=5
+;; shape: mul16_dn1 \ssshr\.8h\s=5
+;; shape: mul16_dn15 \ssmull\.4s\s=5
+;; shape: mul16_dn15 \ssmull2\.4s\s=5
+;; shape: mul16_dn15 \ssqxtn2\.8h\s=5
+;; shape: mul16_dn15 \ssshr\.8h\s=5
 ;; shape: mix \ssqsub\.8h\s=5
 ;; shape: mix \ssqadd\.8h\s=5
 ;; shape: mix \ssshr\.8h\s=10
@@ -673,6 +712,39 @@
 ;; run: mul8 16 3735928559 => i64:-7891130830982467603
 ;; run: mul8 17 3735928559 => i64:1784508040823809759
 ;; run: mul8 100 3735928559 => i64:-5590247417970647286
+;; run: mul8_dn1 15 3735928559 => i64:-8457714127079307308
+;; run: mul8_dn1 16 3735928559 => i64:-6791937738382052655
+;; run: mul8_dn1 100 3735928559 => i64:-6764865467024895811
+;; run: mul8_dn6 15 3735928559 => i64:2547222715308966108
+;; run: mul8_dn6 16 3735928559 => i64:2873922440869465698
+;; run: mul8_dn6 100 3735928559 => i64:7174625936488083322
+;; run: mul8_dn7 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn7 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn7 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn8 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn8 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn8 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn9 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn9 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn9 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn15 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn15 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn15 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn16 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn16 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn16 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn19 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn19 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn19 100 3735928559 => i64:-6508871824404107362
+;; run: mul8_dn23 15 3735928559 => i64:5525060228871630140
+;; run: mul8_dn23 16 3735928559 => i64:-5727546188632767578
+;; run: mul8_dn23 100 3735928559 => i64:-6508871824404107362
+;; run: mul16_dn1 15 3735928559 => i64:3903706970075832566
+;; run: mul16_dn1 16 3735928559 => i64:-4850814950235419622
+;; run: mul16_dn1 100 3735928559 => i64:6063176237052441576
+;; run: mul16_dn15 15 3735928559 => i64:-5461526638507045998
+;; run: mul16_dn15 16 3735928559 => i64:-6083036275568163546
+;; run: mul16_dn15 100 3735928559 => i64:-2671499958001580746
 ;; run: mix 0 1 => i64:697877659462342111
 ;; run: mix 1 1 => i64:-6986133435963847412
 ;; run: mix 8 1 => i64:-3901907592806101675
@@ -1312,6 +1384,138 @@
           (local.set $p (i64.mul (i64.extend_i32_s (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 24))) (i64.const -5)))
           (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
           (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn1 (export "mul8_dn1") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 23)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn6 (export "mul8_dn6") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 18)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn7 (export "mul8_dn7") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 17)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn8 (export "mul8_dn8") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 16)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn9 (export "mul8_dn9") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 15)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn15 (export "mul8_dn15") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 9)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn16 (export "mul8_dn16") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 8)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn19 (export "mul8_dn19") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 5)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul8_dn23 (export "mul8_dn23") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load8_s (i32.add (i32.const 1024) (local.get $i))) (i32.const 1)) (i32.const -16777216))) (i64.const 100)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2130706432)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 24)))
+          (i32.store8 (i32.add (i32.const 9216) (local.get $i)) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul16_dn1 (export "mul16_dn1") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load16_s (i32.add (i32.const 1024) (i32.shl (local.get $i) (i32.const 1)))) (i32.const 15)) (i32.const -65536))) (i64.const -18)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2147418112)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 16)))
+          (i32.store16 (i32.add (i32.const 9216) (i32.shl (local.get $i) (i32.const 1))) (local.get $t))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $sum))
+  (func $mul16_dn15 (export "mul16_dn15") (param $n i32) (param $q i32) (result i64)
+    (local $i i32) (local $t i32) (local $u i32) (local $p i64) (local $g i64)
+    (call $fill (local.get $q))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $p (i64.mul (i64.extend_i32_s (i32.and (i32.shl (i32.load16_s (i32.add (i32.const 1024) (i32.shl (local.get $i) (i32.const 1)))) (i32.const 1)) (i32.const -65536))) (i64.const -18)))
+          (local.set $t (i32.shr_s (select (i32.xor (i32.shr_s (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.const 31)) (i32.const 2147418112)) (i32.wrap_i64 (local.get $p)) (i32.ne (i32.wrap_i64 (i64.shr_u (local.get $p) (i64.const 32))) (i32.shr_s (i32.wrap_i64 (local.get $p)) (i32.const 31)))) (i32.const 16)))
+          (i32.store16 (i32.add (i32.const 9216) (i32.shl (local.get $i) (i32.const 1))) (local.get $t))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $l)))
     (call $sum))
