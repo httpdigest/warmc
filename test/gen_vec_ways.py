@@ -24,11 +24,13 @@ LANES = {
     "f": ("f32", 4, "f32.load", "f32.store", "f", ""),
     "d": ("f64", 8, "f64.load", "f64.store", "d", ""),
 }
-# each lane type's elements lie here: 512 numbers, none in 128 neighbours twice
-AT = {"b": 1024, "h": 2048, "w": 4096, "l": 8192, "f": 16384, "d": 20480}
+# each lane type's 1024 elements lie here: 512 numbers, none in 128 neighbours
+# twice, and as many zeros
+AT = {"b": 1024, "h": 2048, "w": 4096, "l": 8192, "f": 16384, "d": 24576}
 COUNT = 512
-# what the arrays d, e and g are: elements 256, 320 and 384 of those
-OUT = {"d": 256, "e": 320, "g": 384}
+# what the arrays d, e and g are: those elements from here on
+OUT = {"d": 256, "e": 352, "g": 448}
+MIXED, ZEROS = (0, 256, 90), (0, 600, 90)
 
 
 def value(j):
@@ -42,7 +44,7 @@ class Fn:
     round, b being b0 where that is 1.  A statement is VAR=ELEM, ELEM=VAR,
     ELEM=NUMBER, or `if VAR>NUMBER {...}`, `unless` for the opposite branch"""
 
-    def __init__(self, name, lane, body, k=1, per=2, down=False, runs=((0, 128, 45),)):
+    def __init__(self, name, lane, body, k=1, per=2, down=False, runs=((0, 0, 45),)):
         self.name, self.lane, self.body, self.k, self.per = name, lane, parse(body), k, per
         self.down, self.runs = down, runs
 
@@ -181,6 +183,31 @@ def functions():
         body = ["%s=a%d" % (v, j) for j, v in enumerate("xyzw") if j != c]
         fn("two%d" % c, "w", "; ".join(body + [store4, "g0=9; g1=9; %s=a%d" % ("xyzw"[c], c), "d0=x; d1=z; e0=y; e1=w"]), k=2)
     fn("two", "w", "x=a0; y=a1; z=a2; w=a3; %s; d0=x; d1=z; e0=y; e1=w" % store4, k=2)
+
+    # pairs stored on a condition, which holds for some of b, or for none
+    # or all of it
+    both = (MIXED, ZEROS)
+    for c in LANES:
+        fn("if_" + c, c, "x=b0; if x>63 {a0=x a1=9}", runs=both)
+        fn("un_" + c, c, "x=b0; unless x>63 {a0=x a1=9}", runs=both)
+    for c in "wb":
+        fn("if_dn_" + c, c, "x=b0; if x>63 {a0=x a1=9}", down=True, runs=both)
+    fn("if_swap", "w", "x=b0; if x>63 {a1=x a0=9}", runs=both)
+    # each way on a condition of its own, or one of them on none
+    fn("own", "w", "x=b0; y=e0; if x>63 {a0=x} if y<96 {a1=y}", runs=both)
+    fn("own_un", "h", "x=b0; y=e0; unless x>63 {a0=x} unless y<32 {a1=9}", runs=both)
+    fn("half0", "w", "x=b0; a1=x; if x>63 {a0=x}", runs=both)
+    fn("half1", "w", "x=b0; a0=x; if x>63 {a1=x}", runs=both)
+    # of what the pair holds: put in order, or changed over where b says
+    for c in LANES:
+        fn("sort_" + c, c, "x=a0; y=a1; z=b0; e0=z; if x>y {a0=y a1=x}", runs=(MIXED,))
+    fn("turn", "l", "x=b0; y=a0; z=a1; unless x>63 {a0=z a1=y}", runs=both)
+    # two pairs a round, and what is no pair
+    fn("if_two", "w", "x=b0; y=b1; if x>63 {a0=x a1=x} if y>63 {a2=y a3=y}", k=2, runs=((0, 256, 45), (0, 600, 45)))
+    fn("one", "w", "x=b0; if x>63 {a0=x}", per=1, runs=both)
+    fn("one_two", "h", "x=b0; y=b1; if x>63 {a0=x} if y>63 {a1=y}", k=2, per=1, runs=((0, 256, 45), (0, 600, 45)))
+    fn("one_four", "l", "x=b0; y=b1; z=b2; w=b3; if x>63 {a0=x} if y>63 {a1=y} if z>63 {a2=z} if w>63 {a3=w}", k=4, per=1,
+       runs=((0, 256, 22), (0, 600, 22)))
     return out
 
 
@@ -196,6 +223,15 @@ HEAD = """;; Vectorised loops over elements two by two, a[2i] and a[2i + 1], bes
 ;;             alone: o0st1 reads a[2i + 1] after it was stored
 ;;   late_*    o0st1 for each type of lane, and downwards
 ;;   two*      two pairs a round, one element of the four read late, and none
+;;   if_* un_* a pair stored where an element of b is above 63, or is not: for
+;;             some elements, and for none or all of them.  Where nothing is
+;;             stored both ways keep what they had, each its own
+;;   own*      each way on a condition of its own; half*, one of them on none
+;;   sort_* turn
+;;             the pair put in order, or changed over where b says
+;;   if_two one one_two one_four
+;;             two pairs a round; one element, two and four that are no pairs,
+;;             the four in two vectors
 ;;
 ;; stats -O2: vectorised=%(VEC)s
 ;; flags: -O2 -fexact-trap

@@ -26777,6 +26777,17 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       for (uint32_t g = 0; g < ctx.ngrp && !bad; g++) {
         VGroup *G = &ctx.grp[g];
         if (!G->store || !G->spec) continue;
+        /* what stays where the condition does not hold: of two ways each
+           way's lanes, as the new ones are until they are zipped below */
+        Ref old[VEC_MAX_VEC];
+        for (uint32_t v = 0; v < G->nv; v++)
+          old[v] = vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
+                         (c * G->nv + v) * VEC_BYTES, lane);
+        if (G->m > 1) {
+          Ref o0 = old[0], o1 = old[1];
+          old[0] = vemit(f, vb, I_VUZP1, VT_V128, o0, o1, gran, lane);
+          old[1] = vemit(f, vb, I_VUZP2, VT_V128, o0, o1, gran, lane);
+        }
         for (uint32_t v = 0; v < G->nv && !bad; v++) {
           Ref ct[VEC_MAX_MEMB];
           for (uint32_t t = 0; t < mpv; t++)
@@ -26784,13 +26795,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           bool swap_arms = false;
           Ref mask = v_mask(&ctx, ct, mpv, 1, VEC_DEPTH, &swap_arms);
           if (mask == REF_NONE) { bad = true; break; }
-          Ref old = vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
-                          (c * G->nv + v) * VEC_BYTES, lane);
 
           bool keep_new = G->pol != swap_arms;
           stored[g][c][v] = vemit3(f, vb, I_VSEL, VT_V128, mask,
-                                   keep_new ? stored[g][c][v] : old,
-                                   keep_new ? old : stored[g][c][v], 0, lane);
+                                   keep_new ? stored[g][c][v] : old[v],
+                                   keep_new ? old[v] : stored[g][c][v], 0, lane);
         }
       }
       if (bad) VREJ("conditional store");
