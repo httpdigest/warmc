@@ -1,8 +1,8 @@
 """opt.c pass_key_split: below an edge whose way fixes a value, the code that
 tests it again copied with the value a constant.  Killed by
-test/cases_opt/key_split.wat (made by test/gen_keysplit.py) -- its answers
-at every level and how many copies -O1 and -O2 make -- and
-test/run_levels.sh."""
+test/cases_opt/key_split.wat (made by test/gen_keysplit.py) and
+key_split_pool.wat (gen_keysplit_pool.py) -- their answers at every level
+and how many copies -O1 and -O2 make -- and test/run_levels.sh."""
 O, MAIN = 'src/opt.c', 'src/compile.c'
 def m(old, new, path=O): return (path, [(old, new)])
 M = {
@@ -48,6 +48,9 @@ M = {
                '  if (rt == (ValType)f->insts[x].type && kt_offset(f, r, x, &d)) {\n    *c = k & mask;'),
  'sub_cmp': m('  if (!cmp || !kt_test(f, r, x, true, mask, &yes)) return false;', '  if (1) return false;'),
  'sub_cmp_val': m('    if (yes.lo[i] <= k && k <= yes.hi[i]) *c = 1;\n  *t = VT_I32;', '    if (yes.lo[i] <= k && k <= yes.hi[i]) *c = 0;\n  *t = VT_I32;'),
+ # (key_split_pool.wat: the arguments behind an instruction's own)
+ 'sub_count': m('for (uint32_t q = 0, n = f->insts[v].nargs; q < n; q++) KS_SUB(a[q]);',
+                'for (uint32_t q = 0; q < f->insts[cb->insts[i]].nargs; q++) KS_SUB(a[q]);'),
  'jumps_off': m('      if (!keep[y] || reach[y] != 3) continue;\n      Block *cb = &f->blocks[bcopy[y]];\n      cb->succs[0] = cb->succs[way[y]];',
                 '      if (1) continue;\n      Block *cb = &f->blocks[bcopy[y]];\n      cb->succs[0] = cb->succs[way[y]];'),
  'inside': m('    uint32_t nesc = escaping_values(f, keep, nb0, ni0, true, esc, eslot, &euse);',

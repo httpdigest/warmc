@@ -10651,8 +10651,9 @@ static bool pass_key_split_m(IrFunc *f, bool hotmode) {
       if (!keep[y]) continue;
       Block *cb = &f->blocks[bcopy[y]];
       for (uint32_t i = 0; i < cb->ninsts; i++) {
-        Ref *a = ir_args(f, cb->insts[i]);
-        for (uint32_t q = 0; q < f->insts[cb->insts[i]].nargs; q++) KS_SUB(a[q]);
+        /* (a constant made ahead of v in v's own block moves v on from i) */
+        Ref v = cb->insts[i], *a = ir_args(f, v);
+        for (uint32_t q = 0, n = f->insts[v].nargs; q < n; q++) KS_SUB(a[q]);
       }
       if (cb->term == T_BRIF || cb->term == T_BRTABLE) KS_SUB(cb->term_arg);
       for (uint32_t q = 0; q < cb->nret; q++) KS_SUB(cb->ret_args[q]);
