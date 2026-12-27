@@ -2460,19 +2460,10 @@ static int ts_dcmp(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 
-/* the least value of x's type above p, and the greatest below it */
-static double ts_above(bool f32, double p) {
-  if (!f32) return ts_step(p, true);
-  float v = (float)p;
-  while ((double)v <= p) v = ts_stepf(v, true);
-  return v;
-}
-
-static double ts_below(bool f32, double p) {
-  if (!f32) return ts_step(p, false);
-  float v = (float)p;
-  while ((double)v >= p) v = ts_stepf(v, false);
-  return v;
+/* the value next to p, one of x's type itself, towards +inf (up) or -inf:
+   past an infinity there is none, and it is the infinity */
+static double ts_next(bool f32, double p, bool up) {
+  return f32 ? ts_stepf((float)p, up) : ts_step(p, up);
 }
 
 static Ref select_trunc_sat(IrFunc *f, Ref v) {
@@ -2515,8 +2506,8 @@ static Ref select_trunc_sat(IrFunc *f, Ref v) {
     else if (c & 1) {
       x = x2 = T.pts[c / 2];
     } else {
-      x = c ? ts_above(T.f32, T.pts[c / 2 - 1]) : -__builtin_inf();
-      x2 = c / 2 < T.npts ? ts_below(T.f32, T.pts[c / 2]) : __builtin_inf();
+      x = c ? ts_next(T.f32, T.pts[c / 2 - 1], true) : -__builtin_inf();
+      x2 = c / 2 < T.npts ? ts_next(T.f32, T.pts[c / 2], false) : __builtin_inf();
       if (x > x2) continue;
     }
     uint64_t got;

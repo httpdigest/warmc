@@ -12,6 +12,14 @@
 ;; 7 between -1 and 1 (f32), at most 5 (the same as the truncation at 5,
 ;; not above), or a compare with a NaN constant.
 ;;
+;; infeq to nmaxlt compare x with an infinity, past which there is no float,
+;; or with the greatest float or the least, past which there is only the
+;; infinity, and pick there what the truncation gives: they are it, and so is
+;; nofloat, which picks 7 between two neighbours.  Those that end in 5 pick 5
+;; for the infinity, or for 1, inflt picks -1 for NaN too, ninfgt 7 for every
+;; x: they keep their tree.  dnaninf, dmaxgt5 and dfloat are three of them
+;; with an f64, of which there are some between nofloat's two.
+;;
 ;; The answers come from the trees' own wasm semantics, worked out in Python
 ;; for NaN, the infinities, the zeros, fractions, and both sides of every
 ;; bound; arguments are the floats' bits.
@@ -551,6 +559,123 @@
 ;; run: nanconst 4746794007248502785 => i32:110
 ;; run: nanconst 9218868437227405312 => i32:110
 ;; run: nanconst 9221120237041090560 => i32:107
+;;
+;; shape: infeq fcmp=0
+;; shape: ninfle fcmp=0
+;; shape: bothinf fcmp=0
+;; shape: naninf fcmp=0
+;; shape: maxgt fcmp=0
+;; shape: nmaxlt fcmp=0
+;; shape: nofloat fcmp=0
+;; shape: one5 fcmp=1
+;; shape: infge5 fcmp=1
+;; shape: ninfeq5 fcmp=1
+;; shape: maxgt5 fcmp=1
+;; shape: nmaxlt5 fcmp=1
+;; shape: inflt fcmp=1
+;; shape: dnaninf fcmp=0
+;; shape: dmaxgt5 fcmp=1
+;; shape: dfloat fcmp=2
+;;
+;; run: infeq 2143289344 => i32:108
+;; run: infeq 2139095040 => i32:2147483539
+;; run: infeq 4286578688 => i32:-2147483540
+;; run: infeq 2139095039 => i32:2147483539
+;; run: infeq 4286578687 => i32:-2147483540
+;; run: infeq 1069547520 => i32:109
+;; run: ninfle 2143289344 => i32:109
+;; run: ninfle 2139095040 => i32:2147483538
+;; run: ninfle 4286578688 => i32:-2147483539
+;; run: ninfle 2139095039 => i32:2147483538
+;; run: ninfle 4286578687 => i32:-2147483539
+;; run: ninfle 3217031168 => i32:-110
+;; run: bothinf 2143289344 => i32:110
+;; run: bothinf 2139095040 => i32:-111
+;; run: bothinf 4286578688 => i32:110
+;; run: bothinf 2139095039 => i32:-111
+;; run: bothinf 4286578687 => i32:110
+;; run: bothinf 1069547520 => i32:111
+;; run: naninf 2143289344 => i32:111
+;; run: naninf 2139095040 => i32:2147483536
+;; run: naninf 4286578688 => i32:-2147483537
+;; run: naninf 2139095039 => i32:2147483536
+;; run: naninf 4286578687 => i32:-2147483537
+;; run: naninf 3217031168 => i32:-112
+;; run: maxgt 2143289344 => i64:112
+;; run: maxgt 2139095040 => i64:9223372036854775695
+;; run: maxgt 4286578688 => i64:-9223372036854775696
+;; run: maxgt 2139095039 => i64:9223372036854775695
+;; run: maxgt 4286578687 => i64:-9223372036854775696
+;; run: maxgt 1069547520 => i64:113
+;; run: nmaxlt 2143289344 => i32:113
+;; run: nmaxlt 2139095040 => i32:2147483534
+;; run: nmaxlt 4286578688 => i32:-2147483535
+;; run: nmaxlt 2139095039 => i32:2147483534
+;; run: nmaxlt 4286578687 => i32:-2147483535
+;; run: nmaxlt 3217031168 => i32:-114
+;; run: nofloat 2143289344 => i32:114
+;; run: nofloat 2139095040 => i32:2147483533
+;; run: nofloat 4286578688 => i32:-2147483534
+;; run: nofloat 1325400064 => i32:2147483533
+;; run: nofloat 1325400063 => i32:2147483634
+;; run: one5 2143289344 => i32:115
+;; run: one5 2139095040 => i32:2147483532
+;; run: one5 1065353216 => i32:118
+;; run: one5 1069547520 => i32:114
+;; run: infge5 2143289344 => i32:116
+;; run: infge5 2139095040 => i32:113
+;; run: infge5 4286578688 => i32:-2147483532
+;; run: infge5 2139095039 => i32:2147483531
+;; run: infge5 4286578687 => i32:-2147483532
+;; run: infge5 3217031168 => i32:-117
+;; run: ninfeq5 2143289344 => i32:117
+;; run: ninfeq5 2139095040 => i32:2147483530
+;; run: ninfeq5 4286578688 => i32:112
+;; run: ninfeq5 2139095039 => i32:2147483530
+;; run: ninfeq5 4286578687 => i32:-2147483531
+;; run: ninfeq5 1069547520 => i32:116
+;; run: maxgt5 2143289344 => i64:118
+;; run: maxgt5 2139095040 => i64:115
+;; run: maxgt5 4286578688 => i64:-9223372036854775690
+;; run: maxgt5 2139095039 => i64:9223372036854775689
+;; run: maxgt5 4286578687 => i64:-9223372036854775690
+;; run: maxgt5 3217031168 => i64:-119
+;; run: nmaxlt5 2143289344 => i32:119
+;; run: nmaxlt5 2139095040 => i32:2147483528
+;; run: nmaxlt5 4286578688 => i32:114
+;; run: nmaxlt5 2139095039 => i32:2147483528
+;; run: nmaxlt5 4286578687 => i32:-2147483529
+;; run: nmaxlt5 1069547520 => i32:118
+;; run: inflt 2143289344 => i32:-121
+;; run: inflt 2139095040 => i32:-121
+;; run: inflt 4286578688 => i32:120
+;; run: inflt 2139095039 => i32:-121
+;; run: inflt 4286578687 => i32:120
+;; run: inflt 1069547520 => i32:121
+;; run: ninfgt 2143289344 => i32:126
+;; run: ninfgt 2139095040 => i32:126
+;; run: ninfgt 4286578688 => i32:126
+;; run: ninfgt 2139095039 => i32:126
+;; run: ninfgt 4286578687 => i32:126
+;; run: ninfgt 3217031168 => i32:126
+;; run: dnaninf 9221120237041090560 => i32:122
+;; run: dnaninf 9218868437227405312 => i32:2147483525
+;; run: dnaninf 18442240474082181120 => i32:-2147483526
+;; run: dnaninf 9218868437227405311 => i32:2147483525
+;; run: dnaninf 18442240474082181119 => i32:-2147483526
+;; run: dnaninf 4609434218613702656 => i32:123
+;; run: dmaxgt5 9221120237041090560 => i64:123
+;; run: dmaxgt5 9218868437227405312 => i64:126
+;; run: dmaxgt5 18442240474082181120 => i64:123
+;; run: dmaxgt5 9218868437227405311 => i64:-124
+;; run: dmaxgt5 18442240474082181119 => i64:123
+;; run: dmaxgt5 4609434218613702656 => i64:122
+;; run: dfloat 9221120237041090560 => i32:124
+;; run: dfloat 9218868437227405312 => i32:2147483523
+;; run: dfloat 18442240474082181120 => i32:-2147483524
+;; run: dfloat 4746794007248502784 => i32:2147483523
+;; run: dfloat 4746794006711631872 => i32:2147483644
+;; run: dfloat 4746794007244308480 => i32:123
 
 (module
   (func $s32 (export "s32") (param $x f64) (result i32)
@@ -657,4 +782,72 @@
     (local $t i32)
     (local.set $t (i32.trunc_sat_f64_s (local.get $x)))
     (i32.xor (select (select (i32.const 5) (local.get $t) (f64.ge (local.get $x) (f64.const 0x1.4000000000000p+2))) (i32.const 9) (f64.ne (local.get $x) (f64.const nan))) (i32.const 107)))
+  (func $infeq (export "infeq") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 2147483647) (local.get $t) (f32.eq (local.get $x) (f32.const inf))) (i32.const 108)))
+  (func $ninfle (export "ninfle") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const -2147483648) (local.get $t) (f32.le (local.get $x) (f32.const -inf))) (i32.const 109)))
+  (func $bothinf (export "bothinf") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_u (local.get $x)))
+    (i32.xor (select (i32.const -1) (select (i32.const 0) (local.get $t) (f32.ge (f32.const -inf) (local.get $x))) (f32.ge (local.get $x) (f32.const inf))) (i32.const 110)))
+  (func $naninf (export "naninf") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 0) (select (i32.const 2147483647) (local.get $t) (f32.ge (local.get $x) (f32.const inf))) (f32.ne (local.get $x) (local.get $x))) (i32.const 111)))
+  (func $maxgt (export "maxgt") (param $x f32) (result i64)
+    (local $t i64)
+    (local.set $t (i64.trunc_sat_f32_s (local.get $x)))
+    (i64.xor (select (i64.const 9223372036854775807) (local.get $t) (f32.gt (local.get $x) (f32.const 0x1.fffffep+127))) (i64.const 112)))
+  (func $nmaxlt (export "nmaxlt") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const -2147483648) (local.get $t) (f32.lt (local.get $x) (f32.const -0x1.fffffep+127))) (i32.const 113)))
+  (func $nofloat (export "nofloat") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 2147483647) (select (i32.const 7) (local.get $t) (f32.gt (local.get $x) (f32.const 0x1.fffffep+30))) (f32.ge (local.get $x) (f32.const 0x1p+31))) (i32.const 114)))
+  (func $one5 (export "one5") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 5) (local.get $t) (f32.eq (local.get $x) (f32.const 1))) (i32.const 115)))
+  (func $infge5 (export "infge5") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 5) (local.get $t) (f32.ge (local.get $x) (f32.const inf))) (i32.const 116)))
+  (func $ninfeq5 (export "ninfeq5") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 5) (local.get $t) (f32.eq (f32.const -inf) (local.get $x))) (i32.const 117)))
+  (func $maxgt5 (export "maxgt5") (param $x f32) (result i64)
+    (local $t i64)
+    (local.set $t (i64.trunc_sat_f32_s (local.get $x)))
+    (i64.xor (select (i64.const 5) (local.get $t) (f32.gt (local.get $x) (f32.const 0x1.fffffep+127))) (i64.const 118)))
+  (func $nmaxlt5 (export "nmaxlt5") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (i32.const 5) (local.get $t) (f32.gt (f32.const -0x1.fffffep+127) (local.get $x))) (i32.const 119)))
+  (func $inflt (export "inflt") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_u (local.get $x)))
+    (i32.xor (select (local.get $t) (i32.const -1) (f32.lt (local.get $x) (f32.const inf))) (i32.const 120)))
+  (func $ninfgt (export "ninfgt") (param $x f32) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f32_s (local.get $x)))
+    (i32.xor (select (local.get $t) (i32.const 7) (f32.gt (f32.const -inf) (local.get $x))) (i32.const 121)))
+  (func $dnaninf (export "dnaninf") (param $x f64) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f64_s (local.get $x)))
+    (i32.xor (select (i32.const 0) (select (i32.const 2147483647) (select (i32.const -2147483648) (local.get $t) (f64.eq (local.get $x) (f64.const -inf))) (f64.eq (local.get $x) (f64.const inf))) (f64.ne (local.get $x) (local.get $x))) (i32.const 122)))
+  (func $dmaxgt5 (export "dmaxgt5") (param $x f64) (result i64)
+    (local $t i64)
+    (local.set $t (i64.trunc_sat_f64_u (local.get $x)))
+    (i64.xor (select (i64.const 5) (local.get $t) (f64.gt (local.get $x) (f64.const 0x1.fffffffffffffp+1023))) (i64.const 123)))
+  (func $dfloat (export "dfloat") (param $x f64) (result i32)
+    (local $t i32)
+    (local.set $t (i32.trunc_sat_f64_s (local.get $x)))
+    (i32.xor (select (i32.const 2147483647) (select (i32.const 7) (local.get $t) (f64.gt (local.get $x) (f64.const 0x1.fffffep+30))) (f64.ge (local.get $x) (f64.const 0x1p+31))) (i32.const 124)))
 )
