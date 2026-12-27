@@ -1264,6 +1264,7 @@ and is disabled by `-fexact-trap`.
 | `ictab` | Use per-signature code tables with trap stubs for eligible indirect calls through read-only table 0. |
 | `throw-jump` | Jump directly to a local catch that doesn't need an exception reference. |
 | `escape`, `partial-escape` | Replace local objects with their fields or allocate them only on paths where they escape. |
+| `boxes` | Treat calls of functions that box an integer and cache some of the boxes, such as Kotlin's `getOrBoxInt`, as the integer until an object is needed. Requires `escape`. |
 | `gcpure` | Reuse field and element loads and eliminate redundant null checks, bounds checks, casts and type tests. |
 | `sealed` | Inline type tests and casts when no references cross the module boundary. |
 | `once` | Eliminate redundant calls to TeaVM class initialisers. |

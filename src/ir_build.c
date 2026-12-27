@@ -596,6 +596,31 @@ static void eh_split(Bld *b) {
   b->cur = next;
 }
 
+/* A call of a box function (boxfn.c): the trap it has for some arguments,
+   then the object.  It throws nothing, so no handler stands behind it. */
+static Ref box_site(Bld *b, const BoxFn *bx, Ref x) {
+  IrFunc *f = b->f;
+  ValType t = bx->arg;
+  bool wide = t == VT_I64;
+  bool low = bx->lo > (wide ? INT64_MIN : INT32_MIN), high = bx->hi < (wide ? INT64_MAX : INT32_MAX);
+  if (bx->trap && (low || high)) {
+    Ref a[2] = { x, ir_const(f, b->cur, t, (uint64_t)(low ? bx->lo : bx->hi) & (wide ? ~0ull : 0xffffffffu)) };
+    IrOp op = low ? I_GES : I_LES;
+    if (low && high) {
+      a[0] = ir_emit(f, b->cur, I_SUB, t, a, 2, 0, 0);
+      a[1] = ir_const(f, b->cur, t, (uint64_t)bx->hi - (uint64_t)bx->lo);
+      op = I_LEU;
+    }
+    Ref ok = ir_emit(f, b->cur, op, VT_I32, a, 2, 0, 0);
+    ir_emit(f, b->cur, I_TRAP_IF, 0, &ok, 1, bx->trap, 0);
+  }
+  if (bx->truth) {
+    Ref a[2] = { x, ir_const(f, b->cur, t, 0) };
+    x = ir_emit(f, b->cur, I_NE, VT_I32, a, 2, 0, 0);
+  }
+  return ir_emit(f, b->cur, I_BOX, vt_ref(false, (HeapType)bx->ti), &x, 1, bx->fi, 0);
+}
+
 static void end_with_throw(Bld *b) {
   eh_add_edges(b, b->cur);
   set_term(b, b->cur, T_TRAP);
@@ -1948,6 +1973,11 @@ IrFunc *ir_build_unordered(Module *m, uint32_t fi, const OptOpts *opt) {
       case 0x10: {
         uint32_t idx = fmap(m, rdu32(b));
         if (idx >= m->nfuncs) warmc_fatal("call to undefined function %u", idx);
+        if (module_box(m, idx)) {
+          Ref x = pop(b);
+          push(b, box_site(b, module_box(m, idx), x));
+          break;
+        }
         CompType *sig = &m->types[m->funcs[idx].type_index];
         if (m->funcs[idx].native_memory_base) {
           push(b, ir_emit(f, b->cur, I_MEM_BASE, VT_I64, NULL, 0, 0, 0));
@@ -2003,6 +2033,16 @@ IrFunc *ir_build_unordered(Module *m, uint32_t fi, const OptOpts *opt) {
         if (op == 0x12) {
           imm = fmap(m, rdu32(b));
           if (imm >= m->nfuncs) warmc_fatal("return_call to undefined function %u", (uint32_t)imm);
+          if (module_box(m, imm)) {
+            Ref r = box_site(b, module_box(m, imm), pop(b));
+            Block *blk = &f->blocks[b->cur];
+            set_term(b, b->cur, T_RETURN);
+            blk->nret = 1;
+            blk->ret_args = ir_alloc(f, sizeof(Ref));
+            blk->ret_args[0] = r;
+            b->dead = true;
+            break;
+          }
           sig = &m->types[m->funcs[imm].type_index];
           if (m->funcs[imm].native) {
             /* C has no tail call on wasm's terms: a call, then the return */

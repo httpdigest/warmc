@@ -500,6 +500,93 @@ static void test_traps(void) {
   wasm_store_delete(s);
 }
 
+/* ---- a trap between the two boxes a function keeps together ----------------- */
+
+/* box makes a true and a false at its first call, with a call in between that
+   may be one too many for the stack: then one global holds its box and the
+   other is null, for whoever calls into the instance next.  The compiler takes
+   box for a function that boxes a number (src/boxfn.c), whose answer is an
+   object: read's access of it, which has no null check of its own, must trap
+   on that null, not fault.  (far is as long as it is to stay a call.) */
+static const char *const BOXES_WAT[] = {
+  "(module (type $b (struct (field $v i32) (field $h (mut i32))))"
+  "  (global $t (mut (ref null $b)) (ref.null $b)) (global $f (mut (ref null $b)) (ref.null $b))"
+  "  (func $far (export \"far\") (param $x i32) (result i32)"
+  "    (if (i32.gt_s (local.get $x) (i32.const 0x7ffffff0))"
+  "      (then (return (i32.add (call $far (i32.const 1)) (call $far (i32.const 2))))))",
+  "    (local.set $x (i32.xor (i32.mul (local.get $x) (i32.const %d)) (i32.shr_u (local.get $x) (i32.const 5))))"
+  "    (local.set $x (i32.add (local.get $x) (i32.const 77)))",
+  "    (i32.and (local.get $x) (i32.const 0xffff)))"
+  "  (func $box (param $x i32) (result (ref null $b))"
+  "    (if (ref.is_null (global.get $t)) (then"
+  "      (global.set $t (struct.new $b (i32.const 1) (i32.const 3)))"
+  "      (global.set $f (struct.new $b (i32.const 0) (call $far (i32.const 0))))))"
+  "    (if (result (ref null $b)) (local.get $x) (then (global.get $t)) (else (global.get $f))))"
+  "  (func $down (export \"down\") (param $n i32) (result i32)"
+  "    (if (result i32) (local.get $n)"
+  "      (then (i32.add (call $down (i32.sub (local.get $n) (i32.const 1))) (i32.const 1)))"
+  "      (else (struct.set $b $h (call $box (i32.const 1)) (i32.const 4)) (i32.const 0))))"
+  "  (func (export \"read\") (param $x i32) (result i32) (local $o (ref null $b))"
+  "    (local.set $o (call $box (local.get $x)))"
+  "    (i32.add (i32.mul (struct.get $b $h (local.get $o)) (i32.const 10)) (struct.get $b $v (local.get $o)))))" };
+
+/* export i of in, called with x: its answer, or -1 and *msg what it trapped with */
+static int32_t call_i32(wasm_instance_t *in, size_t i, int32_t x, const char **msg) {
+  wasm_val_t a = WASM_I32_VAL(x), r = WASM_I32_VAL(-1);
+  wasm_val_vec_t av = { 1, &a }, rv = { 1, &r };
+  wasm_trap_t *t = wasm_func_call(func(in, i), &av, &rv);
+  *msg = t ? trap_msg(t) : NULL;
+  if (t) wasm_trap_delete(t);
+  return t ? -1 : r.of.i32;
+}
+
+static void test_boxes(void) {
+  static char wat[65536];
+  size_t n = (size_t)snprintf(wat, sizeof wat, "%s", BOXES_WAT[0]);
+  for (int i = 0; i < 200; i++)
+    n += (size_t)snprintf(wat + n, sizeof wat - n, BOXES_WAT[1], 2 * i + 3);
+  snprintf(wat + n, sizeof wat - n, "%s", BOXES_WAT[2]);
+  wasm_store_t *s = wasm_store_new(engine);
+  wasm_module_t *m = module(s, wat);
+  if (!m) return;
+  /* the first depth that is too deep, and those past it, where the stack ends
+     in box and in what called it, an instance for each.  A level is several
+     times the 16 bytes a stack is kept to, so that from here it may never end
+     in the one: from 16 bytes further down, then, and so on. */
+  int32_t lo = 0;
+  int torn = 0, whole = 0, other = 0;
+  for (int at = 1; at <= 16 && !(torn && whole); at++) {
+    volatile char *down = __builtin_alloca(16);
+    down[0] = 0;
+    int32_t hi = 1 << 24;
+    lo = 0;
+    for (int k = -1; k < 48; ) {
+      bool found = hi - lo == 1;
+      int32_t d = found ? hi + k : lo + (hi - lo) / 2;
+      wasm_instance_t *in = instance(s, m, NULL, 0);
+      const char *msg;
+      call_i32(in, 1, d, &msg);
+      CHECK(!msg || !strcmp(msg, "call stack exhausted"));
+      if (!found) {
+        if (msg) hi = d; else lo = d;
+      } else {
+        CHECK((msg != NULL) == (k >= 0));
+        int32_t far = call_i32(in, 0, 0, &msg), got = call_i32(in, 2, 0, &msg);
+        if (msg) torn += !strcmp(msg, "null reference");
+        else if (got == far * 10) whole++;
+        else other++;
+        k++;
+      }
+      wasm_instance_delete(in);
+    }
+  }
+  if (!torn || !whole || other)
+    printf("  %d deep: %d torn, %d whole, %d else\n", lo, torn, whole, other);
+  CHECK(torn > 0 && whole > 0 && !other);
+  wasm_module_delete(m);
+  wasm_store_delete(s);
+}
+
 /* ---- linking ----------------------------------------------------------------- */
 
 static void test_link(void) {
@@ -1488,6 +1575,7 @@ int main(int argc, char **argv) {
   RUN(test_many);
   RUN(test_host);
   RUN(test_traps);
+  RUN(test_boxes);
   RUN(test_link);
   RUN(test_refs);
   RUN(test_host_objects);

@@ -14,6 +14,7 @@ static bool op_clobbers_caller_saved(uint16_t op) {
     case I_STRUCT_NEW: case I_ARRAY_NEW: case I_ARRAY_NEW_SEG:
     case I_ARRAY_OP: case I_REF_TEST:
     case I_ANY_OF_EXTERN: case I_EXTERN_OF_ANY:
+    case I_BOX:
       return true;
     default:
       return false;
@@ -47,7 +48,7 @@ static bool op_is_safepoint(uint16_t op) {
   switch (op) {
     case I_CALL: case I_CALL_INDIRECT: case I_CALL_REF: case I_CONT_OP:
     case I_STRUCT_NEW: case I_ARRAY_NEW: case I_ARRAY_NEW_SEG:
-    case I_THROW:
+    case I_THROW: case I_BOX:
       return true;
     default:
       return false;

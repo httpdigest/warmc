@@ -510,7 +510,7 @@ typedef struct { Ref call; uint32_t arg, root; } InlCallUse;
 static bool inl_mergeable(IrFunc *g, Ref a) {
   Inst *in = &g->insts[a];
   if (in->op == I_EXN_PAYLOAD) return g->blocks[in->block].is_pad;
-  if (in->op == I_STRUCT_NEW || in->op == I_ARRAY_NEW) return true;
+  if (in->op == I_STRUCT_NEW || in->op == I_ARRAY_NEW || in->op == I_BOX) return true;
   return vt_is_ref((ValType)in->type) &&
          (in->op == I_REF_NULL || (in->op == I_CONST && in->imm == 0));
 }
@@ -684,7 +684,7 @@ static InlEsc *inl_caller_evidence(IrFunc *f) {
     for (uint32_t i = 0; i < b->ninsts && nr < INL_ESC_MAX_ROOTS; i++) {
       Ref v = b->insts[i];
       Inst *in = &f->insts[v];
-      if (in->op == I_STRUCT_NEW && in->nargs == 0) roots[nr++] = v;
+      if ((in->op == I_STRUCT_NEW && in->nargs == 0) || in->op == I_BOX) roots[nr++] = v;
       else if (in->op == I_ARRAY_NEW && (in->nargs == 1 || in->nargs == 3) &&
                in->imm < m->ntypes) {
         Inst *lc = &f->insts[ir_resolve(f, ir_args(f, v)[0])];
@@ -1492,7 +1492,7 @@ static bool inl_keeps(IrFunc *f, const OptOpts *o, InlMemos *memo,
 
 /* Whether a dispatch through the field at `off` resolves on argument a: a
    fresh allocation whose initialising store there is a constant object,
-   a vtable the module built. */
+   a vtable the module built, or a box, whose field there is one. */
 static bool inl_const_dispatch(IrFunc *f, Ref a, uint32_t off) {
   for (int d = 0; d < 8; d++) {
     a = ir_resolve(f, a);
@@ -1500,6 +1500,14 @@ static bool inl_const_dispatch(IrFunc *f, Ref a, uint32_t off) {
     if (in->op == I_REF_CONVERT && in->nargs == 1) {
       a = ir_args(f, a)[0];
       continue;
+    }
+    if (in->op == I_BOX) {
+      const BoxFn *bx = module_box(f->m, in->imm);
+      const CompType *t = &f->m->types[bx->ti];
+      for (uint32_t j = 0; j < t->nfields; j++)
+        if (t->hdr_size + t->fields[j].offset == off)
+          return bx->fld[j].kind == BOXF_GLOBAL && opt_const_global(f->m, bx->fld[j].v);
+      return false;
     }
     if (in->op != I_STRUCT_NEW) return false;
     Block *b = &f->blocks[in->block];
@@ -1571,6 +1579,14 @@ static bool inl_runs_every(IrFunc *f, uint32_t bi, bool spliced) {
   return true;
 }
 
+/* A call of a box function that never was an I_BOX -- one devirtualization
+   made.  Its body reads and writes the globals the I_BOXes round it do, and
+   what those hold is the passes' to follow only once every I_BOX is a call
+   (opt.c box_expand); it stays one. */
+static bool inl_box_early(const Module *m, const Inst *call) {
+  return module_box(m, call->imm) && !(call->flags & IRF_BOX);
+}
+
 static bool inl_score_site(IrFunc *f, const OptOpts *o, InlMemos *memo,
                            const InlEsc *ev, Ref call, uint32_t ord1,
                            uint32_t ord2, const InlSite *parent,
@@ -1582,6 +1598,7 @@ static bool inl_score_site(IrFunc *f, const OptOpts *o, InlMemos *memo,
   uint32_t fidx = (uint32_t)cin->imm;
   if (fidx == f->func_index) return false;
   if (m->funcs[fidx].imported) return false;
+  if (inl_box_early(m, cin)) return false;
   uint32_t bi = cin->block;
   Block *b = &f->blocks[bi];
 
@@ -1759,7 +1776,7 @@ static bool inl_score_partial(IrFunc *f, const OptOpts *o, InlMemos *memo,
   /* (a function's own start too: the cut is the recursive call it was, and
      never taken in again -- permute's leaves, most of its calls) */
   if ((fidx == f->func_index && warmc_getenv("WARMC_NO_PINL_SELF")) || m->funcs[fidx].imported ||
-      !m->funcs[fidx].body)
+      !m->funcs[fidx].body || inl_box_early(m, cin))
     return false;
   uint32_t bi = cin->block;
   Block *b = &f->blocks[bi];
@@ -1798,10 +1815,13 @@ static bool inl_score_partial(IrFunc *f, const OptOpts *o, InlMemos *memo,
   return true;
 }
 
-/* A later round takes only the calls pass_devirt has made since, and the
-   calls an allocation leaves by. */
+/* The first round takes every call.  A later one takes only the calls
+   pass_devirt has made since, and the calls an allocation leaves by; the
+   last, the calls that were I_BOXes. */
+enum { INL_FIRST, INL_MORE, INL_BOXES };
+
 static void inl_collect(IrFunc *f, const OptOpts *o, InlMemos *memo,
-                        const InlEsc *ev, InlVec *sites, bool more) {
+                        const InlEsc *ev, InlVec *sites, int round) {
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     Block *b = &f->blocks[f->order[oi]];
     for (uint32_t k = 0; k < b->ninsts; k++) {
@@ -1811,7 +1831,8 @@ static void inl_collect(IrFunc *f, const OptOpts *o, InlMemos *memo,
       if (in->op != I_CALL) continue;
       bool fresh = (in->flags & IRF_DEVIRT) != 0;
       in->flags &= (uint8_t)~IRF_DEVIRT;
-      if (more && !fresh && !(ev && ev[v].args)) continue;
+      if (round == INL_MORE && !fresh && !(ev && ev[v].args)) continue;
+      if (round == INL_BOXES && !(in->flags & IRF_BOX)) continue;
       if (inl_score_site(f, o, memo, ev, v, oi, k, NULL, &s) ||
           inl_score_partial(f, o, memo, v, oi, k, NULL, &s))
         inl_push(sites, &s);
@@ -2005,15 +2026,15 @@ static bool inl_apply(IrFunc *f, const OptOpts *o, InlMemos *memo,
   return true;
 }
 
-static bool inl_run(IrFunc *f, const OptOpts *o, uint32_t budget0, bool more) {
+static bool inl_run(IrFunc *f, const OptOpts *o, uint32_t budget0, int round) {
   Module *m = f->m;
   InlMemos *memo = inl_memos_begin(m);
   InlVec sites = {0};
   InlEsc *ev = o->escape ? inl_caller_evidence(f) : NULL;
-  inl_collect(f, o, memo, ev, &sites, more);
+  inl_collect(f, o, memo, ev, &sites, round);
   if (sites.n > 1) qsort(sites.v, sites.n, sizeof(InlSite), inl_site_cmp);
 
-  uint32_t budget = budget0, pbudget = more ? 0 : g_inl.partial_growth;
+  uint32_t budget = budget0, pbudget = round == INL_FIRST ? g_inl.partial_growth : 0;
   uint32_t retsum = 0;
   long events = 0;
   /* stale: the substitutions and the order are left to the end; depths:
@@ -2028,7 +2049,7 @@ static bool inl_run(IrFunc *f, const OptOpts *o, uint32_t budget0, bool more) {
     /* a flat inline leaves the graph as it was */
     if (f->nblocks != nb_before) depths = false;
     events++;
-    if (more) g_stats.inl_more++;
+    if (round == INL_MORE) g_stats.inl_more++;
     if (site.idepth) g_stats.inl_transitive++;
 
     /* the splice may have copied calls in; they are sites too */
@@ -2133,7 +2154,7 @@ bool pass_inline(IrFunc *f, const OptOpts *o) {
   pthread_once(&g_inl_once, inl_init);
   if (g_inl.only >= 0 && f->func_index != (uint32_t)g_inl.only) return false;
   if (g_inl.upto >= 0 && f->func_index > (uint32_t)g_inl.upto) return false;
-  return inl_run(f, o, g_inl.growth, false);
+  return inl_run(f, o, g_inl.growth, INL_FIRST);
 }
 
 /* A second, smaller helping after the first fold rounds: constant
@@ -2145,7 +2166,7 @@ bool pass_inline_round2(IrFunc *f, const OptOpts *o) {
   if (!g_inl.round2) return false;
   if (g_inl.only >= 0 && f->func_index != (uint32_t)g_inl.only) return false;
   if (g_inl.upto >= 0 && f->func_index > (uint32_t)g_inl.upto) return false;
-  return inl_run(f, o, g_inl.round2_growth, false);
+  return inl_run(f, o, g_inl.round2_growth, INL_FIRST);
 }
 
 /* The rounds after the cleanup: what devirtualization made direct, and
@@ -2154,5 +2175,14 @@ bool pass_inline_more(IrFunc *f, const OptOpts *o) {
   pthread_once(&g_inl_once, inl_init);
   if (g_inl.only >= 0 && f->func_index != (uint32_t)g_inl.only) return false;
   if (g_inl.upto >= 0 && f->func_index > (uint32_t)g_inl.upto) return false;
-  return inl_run(f, o, g_inl.round2_growth, true);
+  return inl_run(f, o, g_inl.round2_growth, INL_MORE);
+}
+
+/* The boxes nothing did away with (opt.c box_expand): their functions' bodies,
+   which the first round would have taken in had they been calls then. */
+bool pass_inline_boxes(IrFunc *f, const OptOpts *o) {
+  pthread_once(&g_inl_once, inl_init);
+  if (g_inl.only >= 0 && f->func_index != (uint32_t)g_inl.only) return false;
+  if (g_inl.upto >= 0 && f->func_index > (uint32_t)g_inl.upto) return false;
+  return inl_run(f, o, g_inl.growth, INL_BOXES);
 }

@@ -263,7 +263,7 @@ start cases-wasmtime \
   bash -c '. test/hostenv.sh; WARMC_FLAGS=-O2 python3 test/run_wasmtime.py'
 
 # No row turns a single pass off: test/run_combos.py, after the rows, runs
-# the cases, traps, GC tests and the C workload at nine settings in which
+# the cases, traps, GC tests and the C workload at ten settings in which
 # every pass is off beside every other pass both on and off.
 
 # The benchmark corpora -- the Makefile's BENCH_CORPORA -- are programs
@@ -479,7 +479,7 @@ done
 # bounds, traps and type checks a module has no way round.
 start spec python3 test/spec/run.py "--levels=${SPEC_LEVELS:--O1,-O2,-O2 --profile=deterministic}"
 # Every pair of passes, off and on in all four combinations, over the
-# cases, traps, the collector and the C workload: nine settings (make
+# cases, traps, the collector and the C workload: ten settings (make
 # check-combos does triples), a quarter of the cores' worth at a time.
 start combos python3 test/run_combos.py
 

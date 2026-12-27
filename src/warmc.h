@@ -423,6 +423,24 @@ typedef struct {
   uint32_t name_len, len;
 } CustomSec;
 
+/* What a function that boxes an integer returns (boxfn.c): an object of
+   exactly type ti, each field of which -- fld has one for each -- is the
+   argument, a constant's bits, an immutable global's value, or something no
+   more is known of.  An argument outside lo..hi traps instead, with code
+   trap; that is 0 when none does.  With truth the argument is taken for true
+   or false: the box is that of 0 or 1.  With torn a trap inside it can leave
+   it returning null, to a caller from outside the instance. */
+enum { BOXF_UNKNOWN, BOXF_ARG, BOXF_CONST, BOXF_GLOBAL };
+typedef struct { uint8_t kind; uint64_t v; } BoxField;
+typedef struct {
+  uint32_t fi, ti;
+  ValType arg;
+  int64_t lo, hi;
+  uint32_t trap;
+  bool truth, torn;
+  BoxField *fld;
+} BoxFn;
+
 typedef struct {
   const uint8_t *bin;
   size_t bin_len;
@@ -529,7 +547,18 @@ typedef struct {
      whichever compile thread finds out first (__atomic, relaxed); NULL
      where compile_module did not make it */
   uint8_t *pinl;
+
+  /* the functions a call of is an I_BOX, and per function which of them it
+     is, UINT32_MAX for none (boxfn.c box_resolve); NULL when there is none,
+     or none is looked for */
+  BoxFn *box; uint32_t nbox;
+  uint32_t *box_of;
 } Module;
+
+void box_release(Module *m);
+static inline const BoxFn *module_box(const Module *m, uint64_t fi) {
+  return m->box_of && m->box_of[fi] != UINT32_MAX ? &m->box[m->box_of[fi]] : NULL;
+}
 
 /* The threads compile_module uses for a module of nfuncs functions. */
 uint32_t compile_want_threads(Module *m, uint32_t nfuncs);

@@ -947,6 +947,14 @@ static bool fold_int_unop(uint16_t op, ValType t, uint64_t a, uint64_t *out) {
   return true;
 }
 
+bool opt_fold_int(uint16_t op, ValType t, uint64_t a, uint64_t b, uint64_t *out) {
+  return fold_int_binop(op, t, a, b, out);
+}
+
+bool opt_fold_int1(uint16_t op, ValType t, uint64_t a, uint64_t *out) {
+  return fold_int_unop(op, t, a, out);
+}
+
 static Ref emit_before(IrFunc *f, uint32_t bi, uint32_t *idx, IrOp op, ValType t,
                        const Ref *args, uint32_t nargs, uint64_t imm) {
   Ref r = ir_emit(f, bi, op, t, args, nargs, imm, 0);
@@ -955,6 +963,49 @@ static Ref emit_before(IrFunc *f, uint32_t bi, uint32_t *idx, IrOp op, ValType t
   b->insts[*idx] = r;
   (*idx)++;
   return r;
+}
+
+/* The field of a box function's object a read at offset off is of, or
+   UINT32_MAX where nothing is known of what it holds */
+static uint32_t box_field_at(const Module *m, const BoxFn *b, uint64_t off) {
+  uint32_t j = gc_field_of_offset(m, vt_ref(false, (HeapType)b->ti), off);
+  return j != UINT32_MAX && b->fld[j].kind != BOXF_UNKNOWN ? j : UINT32_MAX;
+}
+
+/* What get, a read of field j of the box of x, reads: made at *idx of block
+   bi where it takes an instruction, and *idx moved past that */
+static Ref box_field(IrFunc *f, uint32_t bi, uint32_t *idx, const BoxFn *b, uint32_t j,
+                     Ref x, Ref get) {
+  ValType st = f->m->types[b->ti].fields[j].type, t = (ValType)f->insts[get].type;
+  uint32_t bits = st == VT_I8 ? 8 : st == VT_I16 ? 16 : 0;
+  bool sgn = (f->insts[get].imm2 & GCF_SIGNED) != 0;
+  if (b->fld[j].kind == BOXF_GLOBAL)
+    return emit_before(f, bi, idx, I_GLOBAL_GET, t, NULL, 0, b->fld[j].v);
+  if (b->fld[j].kind == BOXF_CONST) {
+    uint64_t c = b->fld[j].v;
+    if (bits && sgn) c = (uint32_t)((int32_t)((uint32_t)c << (32 - bits)) >> (32 - bits));
+    return emit_before(f, bi, idx, I_CONST, t, NULL, 0, c);
+  }
+  if (!bits) return x;
+  if (sgn) return emit_before(f, bi, idx, bits == 8 ? I_EXT8S : I_EXT16S, VT_I32, &x, 1, 0);
+  Ref a[2] = { x, emit_before(f, bi, idx, I_CONST, VT_I32, NULL, 0, (1u << bits) - 1) };
+  return emit_before(f, bi, idx, I_AND, VT_I32, a, 2, 0);
+}
+
+/* A read of a field of a box: the number, where nothing else can be there */
+static bool fold_box_read(IrFunc *f, uint32_t bi, uint32_t *idx, Ref v) {
+  if (!f->m->box) return false;
+  Ref r = ir_resolve(f, ir_args(f, v)[0]);
+  for (int d = 0; d < 16 && f->insts[r].op == I_REF_CONVERT; d++)
+    r = ir_resolve(f, ir_args(f, r)[0]);
+  if (f->insts[r].op != I_BOX) return false;
+  const BoxFn *b = module_box(f->m, f->insts[r].imm);
+  uint32_t j = box_field_at(f->m, b, f->insts[v].imm);
+  if (j == UINT32_MAX) return false;
+  Ref val = box_field(f, bi, idx, b, j, ir_resolve(f, ir_args(f, r)[0]), v);
+  ir_replace(f, v, val);
+  ir_make_nop(&f->insts[v]);
+  return true;
 }
 
 /* An instruction at the end of block bi: ahead of the call that ends it,
@@ -3584,7 +3635,7 @@ static bool fold_block(IrFunc *f, uint32_t bi, const OptOpts *o, const uint32_t 
     switch (in->op) {
       case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_REF_TEST:
       case I_REF_IS_NULL: case I_TRAP_IF:
-        if (gc_fold_known(f, v)) {
+        if ((in->op == I_FIELD_GET && fold_box_read(f, bi, &i, v)) || gc_fold_known(f, v)) {
           g_stats.folded++;
           changed = true;
           continue;
@@ -4950,6 +5001,9 @@ static bool pass_local_throw(IrFunc *f) {
    - ref.cast / ref.convert of one (I_REF_CONVERT), and a block parameter
      every argument of which is the same object: a loop-carried or merged
      alias, which shares the object's fields;
+   - the box of a number a box function gives (I_BOX), whose one variable is
+     the number: it answers every read of a field it knows, and the object,
+     should one be needed, is asked of the function where it is;
    - a block parameter merging different objects -- `c ? new P(a) : new
      P(b)`, or a loop variable given a fresh object each trip.  It is an
      object of its own, its fields parameters of that block, provided each
@@ -4966,8 +5020,9 @@ static bool pass_local_throw(IrFunc *f) {
    What a use may be: field.get/set, array.get/set at a constant index in
    range, array.len, a null check (it is not null), ref.is_null, ref.test
    (its exact type is known), ref.eq/ne (nothing that is not one of its
-   aliases can be it -- unless it may be null), and flowing into a
-   parameter as above.  Anything else
+   aliases can be it -- unless it may be null, or is a box, which another
+   call may have given too), and flowing into a parameter as above.
+   Anything else
    -- a call, being stored, returned, select -- and it escapes, together with
    every object it merges with.
 
@@ -5022,6 +5077,7 @@ typedef struct {
   uint32_t nvars, var0, len;
   uint32_t npts;      /* escape points */
   uint64_t shape;     /* the allocation's imm2, for making it again */
+  const BoxFn *box;   /* a box's function; NULL for what is made here */
   Ref fill;           /* array.new's fill value, REF_NONE for the default */
 } EsObj;
 
@@ -5076,9 +5132,14 @@ static int es_ref_test(const Module *m, uint32_t ti, uint64_t imm, uint64_t id) 
   }
 }
 
+int opt_ref_test(const Module *m, uint32_t ti, uint64_t imm, uint64_t id) {
+  return es_ref_test(m, ti, imm, id);
+}
+
 /* The type a field or element is held in as an SSA value: i8 and i16 live
    in an i32, unmasked, and a read narrows them. */
 static ValType es_var_type(const Module *m, const EsObj *o, uint32_t k) {
+  if (o->box) return o->box->arg;
   const CompType *t = &m->types[o->ti];
   return vt_unpacked(o->kind == ESK_STRUCT ? t->fields[k].type : t->fields[0].type);
 }
@@ -5146,6 +5207,8 @@ static bool es_use_local(IrFunc *f, const EsObj *o, Ref v, uint32_t j, bool *ele
   *elem = false;
   switch (in->op) {
     case I_FIELD_GET: case I_FIELD_SET:
+      if (o->box)
+        return in->op == I_FIELD_GET && box_field_at(m, o->box, in->imm) != UINT32_MAX;
       return j == 0 && o->kind == ESK_STRUCT &&
              gc_field_of_offset(m, vt_ref(false, (HeapType)o->ti), in->imm) != UINT32_MAX;
     case I_ARRAY_GET: case I_ARRAY_SET:
@@ -5156,7 +5219,7 @@ static bool es_use_local(IrFunc *f, const EsObj *o, Ref v, uint32_t j, bool *ele
     case I_TRAP_IF: return in->imm == TRAP_NULL_REF && in->nargs == 1;
     case I_REF_IS_NULL: case I_REF_CONVERT: return true;
     case I_REF_TEST: return es_ref_test(m, o->ti, in->imm, in->imm2) >= 0;
-    case I_EQ: case I_NE: return in->nargs == 2 && !o->nullable;
+    case I_EQ: case I_NE: return in->nargs == 2 && !o->nullable && !o->box;
     default: return false;
   }
 }
@@ -5194,6 +5257,15 @@ static Ref es_materialize(IrFunc *f, const EsObj *o, uint32_t bi, uint32_t *at,
   const CompType *t = &m->types[o->ti];
   ValType rt = vt_ref(false, (HeapType)o->ti);
   Ref r;
+  if (o->box) {
+    Ref x = ir_resolve(f, cur[o->var0]);
+    if (x == REF_NONE)
+      warmc_fatal("internal: escape makes v%u without its number in %s",
+                  o->def, m->funcs[f->func_index].sym);
+    r = ir_emit(f, bi, I_BOX, rt, &x, 1, o->box->fi, 0);
+    es_move_last_to(f, bi, (*at)++);
+    return r;
+  }
   if (o->kind == ESK_STRUCT) {
     r = ir_emit(f, bi, I_STRUCT_NEW, rt, NULL, 0, o->ti, o->shape);
   } else {
@@ -5231,8 +5303,8 @@ static Ref es_materialize(IrFunc *f, const EsObj *o, uint32_t bi, uint32_t *at,
 static bool pass_escape(IrFunc *f, bool partial) {
   uint32_t n = f->ninsts, nb = f->nblocks;
   if (!n || !f->norder) return false;
-  static const uint16_t allocs[] = { I_STRUCT_NEW, I_ARRAY_NEW };
-  if (round_lacks(f, 11, allocs, 2)) return false;
+  static const uint16_t allocs[] = { I_STRUCT_NEW, I_ARRAY_NEW, I_BOX };
+  if (round_lacks(f, 11, allocs, 3)) return false;
   Module *m = f->m;
   bool dbg = warmc_getenv("WARMC_ESCAPE_DEBUG") != NULL;
 
@@ -5266,6 +5338,11 @@ static bool pass_escape(IrFunc *f, bool partial) {
         if (o.ti >= m->ntypes || m->types[o.ti].kind != CT_STRUCT) continue;
         o.kind = ESK_STRUCT;
         o.nvars = m->types[o.ti].nfields;
+      } else if (in->op == I_BOX) {
+        o.box = module_box(m, in->imm);
+        o.ti = o.box->ti;
+        o.kind = ESK_STRUCT;
+        o.nvars = 1;
       } else if (in->op == I_ARRAY_NEW && (in->nargs == 1 || in->nargs == 3)) {
         if (o.ti >= m->ntypes || m->types[o.ti].kind != CT_ARRAY) continue;
         Ref *a = ir_args(f, v);
@@ -5398,13 +5475,14 @@ restart:;
       o.nullable = nul[P];
       o.ti = obj[one].ti; o.kind = obj[one].kind;
       o.len = obj[one].len; o.nvars = obj[one].nvars; o.shape = obj[one].shape;
+      o.box = obj[one].box;
       own[P] = (int32_t)nobj;
       ES_ADD(o);
       /* every allocation that reaches it must have its shape */
       for (uint32_t c = 0; c < nalloc; c++)
         if ((org[(size_t)P * W + c / 64] >> (c % 64) & 1) &&
             (obj[c].ti != o.ti || obj[c].kind != o.kind || obj[c].len != o.len ||
-             obj[c].dead_only)) {
+             obj[c].box != o.box || obj[c].dead_only)) {
           es_escape(&obj[c], ESW_SHAPE);
           es_escape(&obj[own[P]], ESW_SHAPE);
         }
@@ -5802,7 +5880,7 @@ restart:;
   if (dbg)
     for (uint32_t c = 0; c < nobj; c++) {
       EsObj *o = &obj[c];
-      const char *kind = o->nullable ? "nullable" : o->phi ? "merge"
+      const char *kind = o->nullable ? "nullable" : o->phi ? "merge" : o->box ? "box"
                        : o->kind == ESK_STRUCT ? "struct" : "array";
       fprintf(stderr, "escape %s v%u %s d%u: ", m->funcs[f->func_index].sym,
               o->def, kind, f->blocks[o->block].loop_depth);
@@ -5940,7 +6018,8 @@ restart:;
           EsObj *o = &obj[self];
           for (uint32_t k = 0; k < o->nvars; k++) {
             Ref z;
-            if (o->fill != REF_NONE) z = o->fill;
+            if (o->box) z = ir_resolve(f, a[0]);
+            else if (o->fill != REF_NONE) z = o->fill;
             else ES_ZERO(vtype[o->var0 + k], z);
             cur[o->var0 + k] = z;
           }
@@ -5989,6 +6068,18 @@ restart:;
           ir_make_nop(in); } while (0)
         switch (in->op) {
           case I_FIELD_GET: case I_ARRAY_GET: {
+            if (o->box) {
+              Ref x = ir_resolve(f, cur[o->var0]);
+              if (x == REF_NONE)
+                warmc_fatal("internal: escape reads v%u without its number in %s",
+                            o->def, m->funcs[f->func_index].sym);
+              Ref val = box_field(f, bi, &i, o->box, box_field_at(m, o->box, in->imm), x, v);
+              b = &f->blocks[bi];
+              ir_replace(f, v, val);
+              ir_make_nop(&f->insts[v]);
+              forwarded++;
+              break;
+            }
             uint32_t k = in->op == I_FIELD_GET
                        ? gc_field_of_offset(m, vt_ref(false, (HeapType)o->ti), in->imm)
                        : es_elem_index(f, o, a[1]);
@@ -6169,7 +6260,7 @@ restart:;
     for (uint32_t v = 0; v < n; v++) {
       if (own[v] < 0 || obj[own[v]].escaped) continue;
       Inst *in = &f->insts[v];
-      if (in->op == I_STRUCT_NEW || in->op == I_ARRAY_NEW) removed++;
+      if (in->op == I_STRUCT_NEW || in->op == I_ARRAY_NEW || in->op == I_BOX) removed++;
       if (in->op != I_PARAM) { ir_make_nop(in); in->type = 0; }
     }
     ir_apply_subst(f);
@@ -10996,6 +11087,9 @@ static void fx_mark_global(uint64_t *mask, bool *any, uint32_t g) {
 
 #define FX_MAX_DEPTH 32
 #define FX_MAX_CALLEES 64
+/* the instructions of a function box_resolve looks at, at most: Kotlin's are
+   of some 60 as built */
+#define BOXER_MAX 256u
 
 typedef struct { uint32_t ti, fld, fi; } VtStore;
 
@@ -11014,6 +11108,11 @@ typedef struct {
   /* its body as built: how many instructions, and whether any is a call */
   uint32_t built_insts;
   bool makes_calls;
+  /* a call of its own that is not in callees[] */
+  bool other_calls;
+  /* one integer in, one reference out, and on the way it makes an object
+     and writes a global that holds one: box_resolve looks at it */
+  bool boxer;
   VtStore *vtst;
   uint32_t nvtst, capvtst;
   /* the functions it takes by ref.func, each once (ref_effects) */
@@ -11126,6 +11225,12 @@ static VtSlot *fx_vt;
 static uint32_t *fx_vtbase;
 static uint32_t *fx_gfunc;
 static uint32_t *fx_ncallers;
+/* per mutable global of references, the one function that reads or writes
+   it: FX_TOUCH_NONE, or FX_TOUCH_MANY; NULL where no box functions are looked
+   for.  The scan's threads write it (__atomic, relaxed). */
+#define FX_TOUCH_NONE 0xffffffffu
+#define FX_TOUCH_MANY 0xfffffffeu
+static uint32_t *fx_touch;
 
 /* Constant objects: per immutable global whose expression indexes, where
    its instructions' entries start in fx_cg_first (FX_CG_NONE otherwise);
@@ -11200,6 +11305,7 @@ static void fx_free_all(void) {
   xfree(fx_vtbase); fx_vtbase = NULL;
   xfree(fx_gfunc); fx_gfunc = NULL;
   xfree(fx_ncallers); fx_ncallers = NULL;
+  xfree(fx_touch); fx_touch = NULL;
   xfree(fx_cg_at); fx_cg_at = NULL;
   xfree(fx_cg_first); fx_cg_first = NULL;
   xfree(fx_cg_opnd); fx_cg_opnd = NULL;
@@ -11242,6 +11348,12 @@ void opt_effects_begin(Module *m, const OptOpts *o) {
   nr_sum = m->go_stack && o->go_noret && !m->go_noret
                ? xcalloc(m->nfuncs ? m->nfuncs : 1, sizeof(NrSum)) : NULL;
   df_scanfree = false;
+  /* the scan reads every body as it is, its calls of box functions calls */
+  box_release(m);
+  if (o->level && o->escape && o->boxes) {
+    fx_touch = xmalloc((m->nglobals ? m->nglobals : 1) * sizeof(uint32_t));
+    memset(fx_touch, 0xff, m->nglobals * sizeof(uint32_t));
+  }
   fx_mod = m;
   fx_serial = m->serial;
   fx_opts = o;
@@ -11261,6 +11373,33 @@ void opt_effects_scan(Module *m, const OptOpts *o, uint32_t fi) {
 
 static void fx_facts_build(Module *m);
 
+static void fx_note_touch(uint32_t g, uint32_t fi) {
+  uint32_t was = FX_TOUCH_NONE;
+  if (!__atomic_compare_exchange_n(&fx_touch[g], &was, fi, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED) &&
+      was != fi)
+    __atomic_store_n(&fx_touch[g], FX_TOUCH_MANY, __ATOMIC_RELAXED);
+}
+
+/* The functions that box an integer, of those the scan found (boxfn.c) */
+static void fx_boxes(Module *m, const OptOpts *o) {
+  uint32_t n = 0;
+  for (uint32_t fi = 0; fi < m->nfuncs; fi++) n += fx_direct[fi].boxer;
+  uint32_t *cand = xmalloc((n ? n : 1) * sizeof(uint32_t));
+  n = 0;
+  for (uint32_t fi = 0; fi < m->nfuncs; fi++)
+    if (fx_direct[fi].boxer) cand[n++] = fi;
+  box_resolve(m, o, cand, n, fx_touch);
+  xfree(cand);
+  if (!m->box) return;
+  /* a function whose calls are all boxes makes none, as built from now on */
+  for (uint32_t fi = 0; fi < m->nfuncs; fi++) {
+    DirectFx *d = &fx_direct[fi];
+    bool calls = d->other_calls || d->callees_capped;
+    for (uint32_t k = 0; k < d->ncallees && !calls; k++) calls = !module_box(m, d->callees[k]);
+    if (!calls) d->makes_calls = false;
+  }
+}
+
 void opt_effects_end(Module *m, const OptOpts *o) {
   if (!fx_same(m, o) || fx_resolved) return;
   fx_warming = true;
@@ -11270,6 +11409,7 @@ void opt_effects_end(Module *m, const OptOpts *o) {
   fx_facts_build(m);
   if (df_func) df_resolve(m);
   nr_solve(m);
+  if (fx_touch) fx_boxes(m, o);
   fx_warming = false;
   fx_resolved = true;
 }
@@ -11631,12 +11771,19 @@ static void fx_scan_direct(Module *m, const OptOpts *o, uint32_t fi) {
   uint32_t fg = 0xffffffffu;
 
   int64_t lo = 0, hi = -FRAME_SPAN;
+  bool makes = false, keeps = false;
 
   for (uint32_t bi = 0; bi < g->nblocks; bi++) {
     Block *b = &g->blocks[bi];
     for (uint32_t i = 0; i < b->ninsts; i++) {
       Ref v = b->insts[i];
       Inst *in = &g->insts[v];
+      makes = makes || in->op == I_STRUCT_NEW;
+      if (fx_touch && (in->op == I_GLOBAL_GET || in->op == I_GLOBAL_SET) &&
+          m->globals[in->imm].mutable_ && vt_ref_collectable(m, m->globals[in->imm].type)) {
+        fx_note_touch((uint32_t)in->imm, fi);
+        keeps = keeps || in->op == I_GLOBAL_SET;
+      }
       switch (in->op) {
         case I_GLOBAL_SET:
 
@@ -11772,11 +11919,18 @@ static void fx_scan_direct(Module *m, const OptOpts *o, uint32_t fi) {
   if (nr_sum) nr_scan(m, g, fi);
   once_scan(m, g, d);
   d->built_insts = g->ninsts;
-  for (uint32_t bi = 0; bi < g->nblocks && !d->makes_calls; bi++) {
+  for (uint32_t bi = 0; bi < g->nblocks && !d->other_calls; bi++) {
     Block *b = &g->blocks[bi];
-    for (uint32_t i = 0; i < b->ninsts; i++)
-      if (is_call_op(g->insts[b->insts[i]].op)) { d->makes_calls = true; break; }
+    for (uint32_t i = 0; i < b->ninsts; i++) {
+      uint16_t op = g->insts[b->insts[i]].op;
+      if (!is_call_op(op)) continue;
+      d->makes_calls = true;
+      if (op != I_CALL && op != I_RETURN_CALL) { d->other_calls = true; break; }
+    }
   }
+  d->boxer = fx_touch && makes && keeps && g->ninsts <= BOXER_MAX && g->sig->nparams == 1 &&
+             (g->sig->params[0] == VT_I32 || g->sig->params[0] == VT_I64) &&
+             g->sig->nresults == 1 && vt_ref_collectable(m, g->sig->results[0]);
   ir_free(g);
   /* What the scan keeps of a function lasts the module's compile; nothing
      adds to it after the scan. */
@@ -13539,6 +13693,12 @@ bool opt_const_object(IrFunc *f, Ref r) {
   return cg_obj_of(f, r, &g, &n, 0);
 }
 
+bool opt_const_global(const Module *m, uint64_t gi) {
+  if (!fx_is(m) || !fx_resolved || !cg_indexed(m, (uint32_t)gi)) return false;
+  uint32_t g = (uint32_t)gi, n = m->globals[g].init.n - 1;
+  return cg_object(m, &g, &n);
+}
+
 /* The exact type of a value that is one known object -- a fresh allocation
    or a constant object, through conversions -- which is never null. */
 static bool gc_exact_type(IrFunc *f, Ref r, uint32_t *ti) {
@@ -13553,6 +13713,10 @@ static bool gc_exact_type(IrFunc *f, Ref r, uint32_t *ti) {
     if (in->op == I_STRUCT_NEW || in->op == I_ARRAY_NEW) {
       if (in->imm >= m->ntypes) return false;
       *ti = (uint32_t)in->imm;
+      return true;
+    }
+    if (in->op == I_BOX) {
+      *ti = module_box(m, in->imm)->ti;
       return true;
     }
     uint32_t g, n;
@@ -18902,7 +19066,7 @@ bool ir_op_is_gc_safepoint(uint16_t op) {
   switch (op) {
     case I_CALL: case I_CALL_INDIRECT: case I_CALL_REF: case I_CONT_OP:
     case I_STRUCT_NEW: case I_ARRAY_NEW: case I_ARRAY_NEW_SEG:
-    case I_THROW:
+    case I_THROW: case I_BOX:
       return true;
     default:
       return false;
@@ -31146,6 +31310,40 @@ static bool pass_test_chain(IrFunc *f) {
   return changed;
 }
 
+/* How many bodies of box functions are taken in one inside the other: as many
+   as a box function's own calls go deep (boxfn.c BX_DEPTH) */
+#define BOX_ROUNDS 4
+
+/* The boxes still here when inlining is over, made calls of the functions
+   that make them.  Every pass from here on sees what one does.  The call of
+   one that a trap may have left without the box (BoxFn.torn) is checked. */
+static bool box_expand(IrFunc *f) {
+  if (!f->m->box) return false;
+  bool any = false;
+  for (uint32_t bi = 0; bi < f->nblocks; bi++) {
+    for (uint32_t i = 0; i < f->blocks[bi].ninsts; i++) {
+      Ref v = f->blocks[bi].insts[i];
+      if (f->insts[v].op != I_BOX) continue;
+      const BoxFn *bx = module_box(f->m, f->insts[v].imm);
+      if (bx->torn) {
+        Ref x = ir_resolve(f, ir_args(f, v)[0]);
+        Ref c = emit_before(f, bi, &i, I_CALL, vt_ref(true, (HeapType)bx->ti), &x, 1, bx->fi);
+        f->insts[c].flags |= IRF_BOX;
+        emit_before(f, bi, &i, I_TRAP_IF, 0, &c, 1, TRAP_NULL_REF);
+        f->insts[v].op = I_REF_CONVERT;
+        f->insts[v].imm = 0;
+        ir_args(f, v)[0] = c;
+      } else {
+        f->insts[v].op = I_CALL;
+        f->insts[v].flags |= IRF_BOX;
+      }
+      g_stats.box_calls++;
+      any = true;
+    }
+  }
+  return any;
+}
+
 /* A callee's body made ready for a look at its start (inline.c pinl_build):
    cleaned up as its own compile cleans it, and the hot way given its
    tails, so that a test the body's own tests decide -- the type of what
@@ -31216,6 +31414,18 @@ void ir_optimize(IrFunc *f, const OptOpts *o) {
     if (o->cse) pass_cse(f, o);
     if (o->dce) pass_dce(f);
     ir_order(f);
+  }
+
+  /* A body taken in here can hold boxes of its own, but so many of them, one
+     in the other, that two functions which hand each other some numbers come
+     to an end: each round takes one more of the two in, whether or not a
+     number that goes that way exists, and the last leaves its calls. */
+  for (int round = 0; box_expand(f); round++) {
+    if (!o->inl || round >= BOX_ROUNDS || !pass_inline_boxes(f, o)) continue;
+    prune_params(f);
+    ir_order(f);
+    ir_verify(f, "post-boxes");
+    opt_cleanup(f, o);
   }
 
   if (o->tails && TP("tails", pass_hot_tails(f))) {

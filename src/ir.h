@@ -184,6 +184,14 @@ typedef enum {
      locations say; nothing before it makes one. */
   I_COPY,
 
+  /* A call of box function imm (Module.box): its one argument, as an object.
+     It writes nothing anything else reads, and one not used can go; but two
+     of it are two objects, or one, as the function has it, so none is made
+     of two, and none twice.  The object may be new, or an old one, and
+     making it may collect.  Only the passes from ir_build to opt.c's
+     box_expand see one. */
+  I_BOX,
+
   I_NOP,
   I_OP_COUNT
 } IrOp;
@@ -278,6 +286,14 @@ static inline void ir_make_nop(Inst *in) { in->op = I_NOP; in->nargs = 0; }
 /* the call a partial inline's slow way makes of the function whose start it
    took in (inline.c pinl_build): taken in partially no more */
 #define IRF_PARTIAL_SLOW 4u
+/* a call of a box function that was an I_BOX until inlining was over
+   (opt.c box_expand): one of any other origin is not inlined, as an I_BOX
+   says nothing of the globals such a body reads (inline.c) */
+#define IRF_BOX 8u
+/* a vector loop's load whose range the loop's guard did not test against
+   the memory's size: past the memory's end a guard page traps it, which is
+   an effect though nothing reads what it loads (opt.c vectorize_one) */
+#define IRF_TRAPS 16u
 
 /* an I_RETURN_CALL's imm2: the jump of a shrink-wrapped function's start
    to its own full body (codegen.c sw_start), which codegen_commit_function
@@ -661,6 +677,8 @@ typedef struct {
   bool ldcomb;
   bool escape;
   bool pescape;    /* partial: make an object only where it escapes */
+  bool boxes;      /* a call of a function that boxes an integer is an object
+                      to the escape analysis (boxfn.c) */
   bool gloop;
   bool loopclose;
   bool cpool;
@@ -854,7 +872,10 @@ bool inline_tail_pairs(IrFunc *f, const OptOpts *o);
 void inl_memos_release(void);
 bool pass_inline_round2(IrFunc *f, const OptOpts *o);
 bool pass_inline_more(IrFunc *f, const OptOpts *o);
+bool pass_inline_boxes(IrFunc *f, const OptOpts *o);
 bool opt_const_object(IrFunc *f, Ref r);
+/* whether immutable global gi holds one */
+bool opt_const_global(const Module *m, uint64_t gi);
 uint32_t opt_direct_callsite_count(const Module *m, uint32_t fi);
 bool opt_call_frame_only(const Module *m, uint32_t fi);
 bool opt_func_leaf(const Module *m, uint32_t fi, uint32_t *ninsts);
@@ -1012,6 +1033,9 @@ typedef struct {
   /* such calls left out of the copy of a loop run once the global holds its
      empty function */
   uint64_t once_looped;
+  /* functions that box an integer and keep some of the boxes (boxfn.c), and
+     calls of one still there when inlining is over (opt.c box_expand) */
+  uint64_t box_fns, box_calls;
   uint64_t ldpairs, stpairs;
   uint64_t cold_frames, early_rets, shrink_wrapped;
   /* functions given the check ahead that another instance's call passes
@@ -1043,6 +1067,14 @@ void opt_passtime_report(void);
 /* Whether call v of g is a call_ref through a global of TeaVM's
    class-initializer pattern, which pass_once removes where it does nothing */
 bool opt_once_call(IrFunc *g, Ref v);
+/* An integer operator on constants of type t; false for one that would trap,
+   or is not folded */
+bool opt_fold_int(uint16_t op, ValType t, uint64_t a, uint64_t b, uint64_t *out);
+bool opt_fold_int1(uint16_t op, ValType t, uint64_t a, uint64_t *out);
+/* What a ref.test answers for an object of exactly type ti, or -1 */
+int opt_ref_test(const Module *m, uint32_t ti, uint64_t imm, uint64_t id);
+/* boxfn.c */
+void box_resolve(Module *m, const OptOpts *o, const uint32_t *cand, uint32_t n, const uint32_t *touch);
 void opt_effects_begin(Module *m, const OptOpts *o);
 void opt_effects_scan(Module *m, const OptOpts *o, uint32_t fi);
 void opt_effects_end(Module *m, const OptOpts *o);

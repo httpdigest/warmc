@@ -1206,6 +1206,7 @@ void module_free(Module *m) {
   xfree(m->escapes);
   xfree(m->fld_written); xfree(m->fld_base); xfree(m->fld_canon);
   xfree(m->pinl);
+  box_release(m);
   /* what compile_module worked out of it: reach, the functions' new
      numbering, and Go's facts */
   xfree(m->reached);

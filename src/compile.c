@@ -986,6 +986,7 @@ void compile_default_opts(OptOpts *o) {
   o->ldcomb = true;
   o->escape = true;
   o->pescape = true;
+  o->boxes = true;
   o->gloop = true;
   o->loopclose = true;
   o->cpool = true;
@@ -1051,6 +1052,7 @@ bool compile_parse_flag(OptOpts *o, const char *a) {
   else if (!strcmp(name, "ldcomb")) o->ldcomb = on;
   else if (!strcmp(name, "escape")) o->escape = on;
   else if (!strcmp(name, "partial-escape")) o->pescape = on;
+  else if (!strcmp(name, "boxes")) o->boxes = on;
   else if (!strcmp(name, "gloop")) o->gloop = on;
   else if (!strcmp(name, "loopclose")) o->loopclose = on;
   else if (!strcmp(name, "cpool")) o->cpool = on;

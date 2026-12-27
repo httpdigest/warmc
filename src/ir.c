@@ -2418,6 +2418,11 @@ bool ir_has_no_effect(const Inst *in) {
     case I_STRUCT_NEW: case I_ARRAY_NEW: case I_ARRAY_NEW_SEG:
       return false;
 
+    /* none, but that two are not always one (pass_escape drops an unused
+       one) */
+    case I_BOX:
+      return false;
+
     case I_ARRAY_OP:
       return false;
 
@@ -2565,7 +2570,7 @@ const char *ir_op_name(uint16_t op) {
     N(I_GC_BADMASK, "gc.badmask"),
     N(I_REF_TEST, "ref.test"), N(I_REF_SLOT, "ref.test.slot"), N(I_REF_CONVERT, "ref.convert"), N(I_REF_I31, "ref.i31"), N(I_I31_GET, "i31.get"),
     N(I_ANY_OF_EXTERN, "any.convert_extern"), N(I_EXTERN_OF_ANY, "extern.convert_any"),
-    N(I_COPY, "copy"),
+    N(I_COPY, "copy"), N(I_BOX, "box"),
     N(I_NOP, "nop"),
   };
 #undef N

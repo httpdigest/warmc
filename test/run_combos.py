@@ -2,15 +2,15 @@
 
 A bug that needs two passes to meet -- one leaving a shape only the other
 mishandles -- hides from a suite run at the defaults and with each pass off
-alone.  All 2^46 combinations of the passes cannot be run, but every pair of
-them in all four on/off combinations can, in nine settings: a covering
+alone.  All 2^59 combinations of the passes cannot be run, but every pair of
+them in all four on/off combinations can, in ten settings: a covering
 array of strength 2.  Its columns, one per pass, are distinct sets of five
-of rows 2 to 9 (a pass is off in the rows of its set), and row 1 turns
+of rows 2 to 10 (a pass is off in the rows of its set), and row 1 turns
 nothing off.  Row 1 has every pair on together; any two sets of five of
-eight rows meet, so some row has both off; and two distinct sets of one
+nine rows meet, so some row has both off; and two distinct sets of one
 size never contain one another, so each pair also has a row with the first
-off and the second on, and one the other way round.  There are C(8, 5) = 56
-such sets for the 46 passes.  --strength 3 covers every triple in all eight
+off and the second on, and one the other way round.  There are C(9, 5) = 126
+such sets for the 59 passes.  --strength 3 covers every triple in all eight
 combinations instead, with rows a seeded greedy search picks, which takes
 about thirty.
 
@@ -48,7 +48,7 @@ rotate addroff memptr align guard-pages regalloc split vectorize edge-tests
 selftail ldcomb escape partial-escape gloop loopclose cpool ictab trampoline
 go-sp go-resume go-noret wrap-params gssa small-loop-align labcache barelide merge reach
 prune devirt reinline throw-jump unroll ifconv mulwide gcpure closed-world sealed once
-compress-data tails cmp-sink test-chain way-split arr-bias""".split()
+compress-data tails cmp-sink test-chain way-split arr-bias boxes""".split()
 LEFT_OUT = {"fma", "dead-frames", "acc-tail", "float-reassoc", "addr-nowrap", "gssa-all",
             "exact-trap"}
 
