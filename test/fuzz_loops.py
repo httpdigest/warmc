@@ -18,7 +18,9 @@ instruction.  A module is made of
     expression, a reduction, a value carried to the next round, a store or an
     exit on a condition, or one of the shapes compilers know by name: copies
     up and down with overlap, saturating and widening arithmetic, sums of
-    differences, searches, table lookups, interleaving, prefix sums;
+    differences, searches, table lookups, interleaving, pairs read and
+    written in any order, prefix sums.  Half of the functions on whole
+    numbers are plain: one element type, and only what vectors can do;
   * accesses that leave the memory or the array at some round, in a share of
     them;
   * `state`, a hash of all there is in memory, arrays and globals.
@@ -101,6 +103,7 @@ class Module:
         # functions that compare a counter with n unsigned: -1 is four
         # billion rounds
         self.unsigned = set()
+        self.steps = 1                          # how often a loop may step by more than one
 
     def p(self, q):
         return self.r.random() < q
@@ -128,7 +131,7 @@ class Module:
                 f["locals"][a] = "(ref null $%s)" % a[0]
             return {"e": e, "arr": a, "v": v}
         if self.kind == "int":
-            e = r.choice(INTS) if self.p(.6) or not f["types"] else r.choice(f["types"])
+            e = f["plain"] or (r.choice(INTS) if self.p(.6) or not f["types"] else r.choice(f["types"]))
         else:
             e = self.kind
         f["types"].append(e)
@@ -165,6 +168,8 @@ class Module:
         """an element's number in this round, as (text of an i32, constant to add)"""
         r = self.r
         i = f["i"]
+        if f["plain"]:
+            return i, r.choice((0,) * 14 + (1, 2, -1, 4)) if wild else 0
         c = r.choice((0, 0, 0, 0, 0, 1, 1, 2, 3, 4, 7, -1, -1, -2)) if wild else 0
         w = r.random() if wild else 0
         if w < .8:
@@ -303,7 +308,7 @@ class Module:
         if depth <= 0 or self.p(.12):
             return self.leaf(f, t)
         e = lambda d=1, u=t: self.expr(f, u, depth - d)
-        if self.p(.12):                         # by way of another type
+        if self.p(.02 if f["plain"] else .12):  # by way of another type
             o = r.choice(("i32", "i64") if not (self.gc or self.kind != "int" or self.p(self.floaty)) else
                          ("i32", "i64", "f32", "f64"))
             return self.conv(e(1, o), o, t)
@@ -325,13 +330,13 @@ class Module:
             return "(%s.%s %s %s)" % (t, r.choice(("add", "add", "sub", "mul", "mul", "div", "min", "max")), e(), e())
         bits = int(t[1:])
         w = r.random()
-        if w < .1:
+        if w < (.01 if f["plain"] else .1):
             return "(%s.%s %s)" % (t, r.choice(("clz", "ctz", "popcnt", "extend8_s", "extend16_s")), e())
         if w < .35:                             # by a number or one the loop does not change
             by = self.lit(t, r.choice((1, 2, 3, 4, 7, 8, 15, 16, 24, bits - 1))) if self.p(.8) else \
                 self.conv("(local.get $k)", "i32", t)
             return "(%s.%s %s %s)" % (t, r.choice(("shl", "shr_s", "shr_u", "shr_u", "rotl")), e(), by)
-        if w < .4:
+        if w < .4 and not f["plain"]:
             return "(%s.%s %s %s)" % (t, r.choice(("div_s", "div_u", "rem_s", "rem_u")), e(),
                                       self.lit(t, r.choice((2, 3, 5, 7, 8, 10, 16, 100, 255, 1000))))
         if w < .45:                             # the mean of two, rounded
@@ -358,7 +363,7 @@ class Module:
 
     def st_reduce(self, f):
         r = self.r
-        t = self.home(f) if self.p(.6) else r.choice(("i32", "i64"))
+        t = self.home(f) if f["plain"] or self.p(.6) else r.choice(("i32", "i64"))
         v = self.acc(f, t)
         g = "(local.get $%s)" % v
         x = self.expr(f, t, r.randint(0, 3))
@@ -375,7 +380,7 @@ class Module:
         if w < .4 and t[0] == "i":              # how many
             c = self.cond(f, 1)
             return ["(local.set $%s (%s.add %s %s))" % (v, t, g, self.conv(c, "i32", t))]
-        op = r.choice(("add", "add", "sub", "mul") if t[0] == "f" else
+        op = r.choice(("add", "add", "sub", "mul") if t[0] == "f" else ("add", "add", "xor", "or", "and") if f["plain"] else
                       ("add", "add", "add", "sub", "mul", "xor", "or", "and"))
         if op in ("and", "mul"):
             f["init"][v] = "(local.set $%s %s)" % (v, self.lit(t, 1 if op == "mul" else -1))
@@ -418,8 +423,9 @@ class Module:
         ea = lambda ix=i, u=t: self.conv(self.elem(a, ix), self.vt(a), u)
         eb = lambda ix=i, u=t: self.conv(self.elem(b, ix), self.vt(b), u)
         same = lambda c: self.conv(self.elem(d, (f["i"], c)), t, t)
-        which = r.choice(("shift", "shift", "prefix", "copy", "lookup", "sad", "widen", "inter", "deinter", "blend",
-                          "sat", "search", "swap", "stencil", "histogram", "axpy"))
+        which = r.choice(("copy", "sad", "widen", "inter", "deinter", "blend", "sat", "axpy", "ways", "ways") if f["plain"]
+                         else ("shift", "shift", "prefix", "copy", "lookup", "sad", "widen", "inter", "deinter", "blend",
+                               "sat", "search", "swap", "stencil", "histogram", "axpy", "ways"))
         if which == "shift":                    # the neighbour's value, up or down: a move, or a fill
             c = r.choice((1, 1, -1, 2, -2, 5))
             return [self.put(d, i, same(c))]
@@ -454,6 +460,26 @@ class Module:
         if which == "sat":
             v = self.clamp(f, "i32", "(i32.%s %s %s)" % (r.choice(("add", "sub")), ea(i, "i32"), eb(i, "i32")))
             return [self.put(d, i, self.conv(v, "i32", t))]
+        if which == "ways":                     # pairs read and written, in any order
+            two = "(i32.shl %s (i32.const 1))" % f["i"]
+            x, y = f["tmp"](t), f["tmp"](t)
+            gx, gy = "(local.get $%s)" % x, "(local.get $%s)" % y
+            v = [r.choice((ea(), eb(), self.lit(t), gx, gy)) for _ in range(2)]
+            puts = [self.put(d, (two, c), v[c]) for c in (0, 1)]
+            if self.p(.5):                      # on a condition, or each on its own
+                u = self.vt(a)
+                on = lambda s: "(if (%s %s %s) (then %s))" % (self.cmp(u), ea(i, u), self.lit(u), s)
+                puts = [on(" ".join(puts))] if self.p(.6) else [on(p) for p in puts]
+            s = ["(local.set $%s %s)" % (x, self.elem(d, (two, 0))), "(local.set $%s %s)" % (y, self.elem(d, (two, 1)))]
+            if self.p(.6):                      # mostly read first
+                r.shuffle(puts)
+                s += puts
+            else:
+                s += puts
+                r.shuffle(s)
+            c = self.conv(gx if self.p(.5) else gy, t, self.vt(b))
+            s.insert(r.randrange(len(s) + 1), self.put(b, i, c))
+            return s
         if which == "search":
             u = self.vt(a)
             return ["(br_if $%s (%s %s %s))" % (f["exit"], self.cmp(u), ea(i, u),
@@ -475,8 +501,9 @@ class Module:
     def body(self, f):
         s = []
         for _ in range(self.r.choice((1, 1, 1, 2, 2, 3, 4))):
-            s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_carry, self.st_if,
-                                 self.st_exit, self.st_global), (6, 5, 5, 1.5, 2, .8, .5))[0](f)
+            s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
+                                 self.st_exit, self.st_global),
+                                (6, 5, 5, 2) + ((0, 0, 0) if f["plain"] else (1.5, .8, .5)))[0](f)
         return s
 
     # ---- the loops
@@ -487,7 +514,7 @@ class Module:
         r = self.r
         i, g = "$" + name, "(local.get $%s)" % name
         done, top = "$d_" + name, "$l_" + name
-        step = r.choice((1, 1, 1, 1, 1, 1, 2, 3, 4)) if name == "i" else 1
+        step = r.choice((1, 1, 1, 1, 1, 1, 2, 3, 4)) if name == "i" and self.p(self.steps) else 1
         start = r.choice((0, 0, 0, 0, 1, 2, 5)) if name == "i" else 0
         su = r.choice("su")
         if su == "u" and n == "(local.get $n)":
@@ -553,9 +580,14 @@ class Module:
     def function(self, idx):
         r = self.r
         f = {"types": [], "bases": [], "locals": {}, "init": {}, "src": [], "carry": [], "out": [],
-             "i": "(local.get $i)", "exit": "d_i"}
+             "i": "(local.get $i)", "exit": "d_i",
+             # elements of one type, and nothing that keeps a loop scalar
+             "plain": self.kind == "int" and self.p(.5) and r.choice(INTS)}
         f["home"] = {"f32": "f32", "f64": "f64"}.get(self.kind) or r.choice(("i32", "i32", "i64")) \
             if not self.gc else r.choice(("i32", "i32", "i64", "f32", "f64"))
+        if f["plain"]:
+            f["home"] = ELEMS[f["plain"]][0]
+        self.steps = .2 if f["plain"] else 1
         def tmp(t):
             v = "t%d" % len(f["locals"])
             f["locals"][v] = t
@@ -563,6 +595,8 @@ class Module:
         f["tmp"] = tmp
         f["locals"]["i"] = "i32"
         shape = r.random()
+        if f["plain"] and shape < .27 and self.p(.6):
+            shape = 1
         if shape < .12:                         # neighbours, one after the other
             text = self.block(f)
         elif shape < .27:                       # rows of c elements

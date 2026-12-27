@@ -25978,9 +25978,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                              : ((A->stat_addr - Bg->stat_addr) & amask);
       uint64_t dist = d < asign ? d : ANEG(d);
       if (dist == 0) {
-
+        /* of every way too: where a[2i] is read before both are stored and
+           a[2i + 1] after, no one order of two vectors does */
         bool a_first = A->pos[0] < Bg->pos[0];
-        for (uint32_t t = 1; t < k; t++)
+        for (uint32_t t = 1; t < A->n; t++)
           if ((A->pos[t] < Bg->pos[t]) != a_first) VREJ("order differs by lane");
         if ((a_first ? A : Bg)->store) VREJ("store read back in the same iteration");
       } else if (dist < W * A->m) {
