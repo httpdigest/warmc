@@ -10853,20 +10853,28 @@ static void access_root(IrFunc *f, Ref addr, Ref *root, int64_t *off) {
   Ref base;
   uint64_t o;
   access_base(f, addr, &base, &o);
-  int64_t acc = (int64_t)o;
   for (int step = 0; step < ADDR_WALK_DEPTH && base != REF_NONE; step++) {
     Inst *in = &f->insts[base];
     if (in->nargs != 2) break;
     if (in->op != I_ADD && in->op != I_SUB) break;
     Ref *a = ir_args(f, base);
     if (f->insts[a[1]].op != I_CONST) break;
-    int64_t c = (int64_t)(int32_t)(uint32_t)f->insts[a[1]].imm;
-    if (vt_is_64((ValType)in->type)) c = (int64_t)f->insts[a[1]].imm;
-    acc += (in->op == I_ADD) ? c : -c;
+    uint64_t c = (uint64_t)(int64_t)(int32_t)(uint32_t)f->insts[a[1]].imm;
+    if (vt_is_64((ValType)in->type)) c = f->insts[a[1]].imm;
+    o = in->op == I_ADD ? o + c : o - c;
     base = a[0];
   }
   *root = base;
-  *off = acc;
+  *off = (int64_t)o;
+}
+
+/* Whether 1 << size_a bytes at a and 1 << size_b at b, a and b places from
+   one root whose sums may have wrapped in 32 bits, have none in common */
+static bool places_apart(int64_t a, uint32_t size_a, int64_t b, uint32_t size_b) {
+  uint64_t d = (uint64_t)a - (uint64_t)b, e = (uint64_t)b - (uint64_t)a;
+  uint64_t wa = (uint64_t)1 << size_a, wb = (uint64_t)1 << size_b;
+  if (d < wb || e < wa) return false;
+  return (d < e ? d : e) + (wa > wb ? wa : wb) <= 0x100000000ull;
 }
 
 /* Two imports may be bound to one definition: a memory or a mutable global
@@ -10912,16 +10920,7 @@ static bool may_alias(IrFunc *f, Ref addr_a, uint64_t imm_a, uint32_t size_a,
   access_root(f, addr_a, &ra, &oa);
   access_root(f, addr_b, &rb, &ob);
   if (ra != rb) return true;
-  oa += (int64_t)imm_a;
-  ob += (int64_t)imm_b;
-  int64_t d = oa - ob;
-  int64_t wa = (int64_t)1 << size_a, wb = (int64_t)1 << size_b;
-  if (d >= wb || -d >= wa) {
-
-    int64_t ad = d < 0 ? -d : d;
-    if ((int64_t)0x100000000ll - ad >= (wa > wb ? wa : wb)) return false;
-  }
-  return true;
+  return !places_apart((int64_t)((uint64_t)oa + imm_a), size_a, (int64_t)((uint64_t)ob + imm_b), size_b);
 }
 
 /* An address as root + arith + imm: arith the constants added to the root
@@ -11048,7 +11047,7 @@ static MemKey mem_key(IrFunc *f, Ref addr, uint64_t imm) {
   bool w;
   access_parts(f, addr, &r, &c, &i, &w);
   access_root(f, addr, &k.root, &k.off);
-  k.off += (int64_t)imm;
+  k.off = (int64_t)((uint64_t)k.off + imm);
   k.t = (uint32_t)(c + i + imm);
   return k;
 }
@@ -11058,14 +11057,7 @@ static MemKey mem_key(IrFunc *f, Ref addr, uint64_t imm) {
 static bool key_may_alias(const Module *m, Ref root, int64_t off, uint32_t size, uint32_t mem,
                           const MemKey *k, uint32_t size_b, uint32_t mem_b) {
   if (!mem_may_be(m, mem, mem_b)) return false;
-  if (root != k->root) return true;
-  int64_t d = off - k->off;
-  int64_t wa = (int64_t)1 << size, wb = (int64_t)1 << size_b;
-  if (d >= wb || -d >= wa) {
-    int64_t ad = d < 0 ? -d : d;
-    if ((int64_t)0x100000000ll - ad >= (wa > wb ? wa : wb)) return false;
-  }
-  return true;
+  return root != k->root || !places_apart(off, size, k->off, size_b);
 }
 
 #define FRAME_SPAN ((int64_t)1 << 30)
@@ -11928,9 +11920,9 @@ static void fx_scan_direct(Module *m, const OptOpts *o, uint32_t fi) {
           uint32_t gi = (uint32_t)g->insts[root].imm;
           if (fg == 0xffffffffu) fg = gi;
           if (fg != gi) { frame_only = false; break; }
-          int64_t d = off + (int64_t)in->imm;
+          int64_t d = (int64_t)((uint64_t)off + in->imm);
           int64_t w = (int64_t)1 << MEMF_SIZE(in->imm2);
-          if (d + w > 0 || d < -FRAME_SPAN) { frame_only = false; break; }
+          if (d > -w || d < -FRAME_SPAN) { frame_only = false; break; }
           if (d < lo) lo = d;
           if (d + w > hi) hi = d + w;
           break;
@@ -16786,7 +16778,7 @@ static bool rp_le_known(RP *p, const RCtx *c, Ref x, const RTgt *t, int64_t k, i
           if (pass) {
             int64_t m = rp_step(p, c, q->orig, q->b, d - 1);
             if (m == 1 || qk % m == 0) break;
-            qk = qk >= 0 ? qk / m * m : -((-qk + m - 1) / m) * m;
+            qk &= -m;
           }
           if (q->b == REF_NONE) ok = rp_num_le_tgt(p, c, qk, t, kk, d - 1);
           else {
@@ -19109,8 +19101,8 @@ static bool inst_hoistable(IrFunc *f, Ref v, bool reach_mem, bool reach_any,
       int64_t loff;
       access_root(f, laddr, &lroot, &loff);
       if (lroot != lf->frame_root) return false;
-      if (!clear_of_frame(loff + (int64_t)in->imm - lf->frame_base, 1u << lsz,
-                          lf->lo, lf->hi))
+      if (!clear_of_frame((int64_t)((uint64_t)loff + in->imm - (uint64_t)lf->frame_base),
+                          1u << lsz, lf->lo, lf->hi))
         return false;
     }
     return true;
@@ -29624,7 +29616,7 @@ static bool unroll_by(IrFunc *f, uint32_t hb, uint32_t want, uint32_t *newh) {
 typedef struct {
   Ref term[LDC_TERMS];
   uint32_t nterm;
-  int64_t c;
+  uint64_t c;
   bool ok;
 } AddrSum;
 
@@ -29641,7 +29633,7 @@ static void addr_sum(IrFunc *f, Ref v, AddrSum *s, int depth) {
   if ((ValType)in->type == VT_V128) { addr_sum_term(s, v); return; }
   bool wide = vt_is_64((ValType)in->type);
   if (in->op == I_CONST) {
-    s->c += wide ? (int64_t)in->imm : (int64_t)(int32_t)(uint32_t)in->imm;
+    s->c += wide ? in->imm : (uint64_t)(int64_t)(int32_t)(uint32_t)in->imm;
     return;
   }
   if (depth > 0 && in->nargs == 2 && (in->op == I_ADD || in->op == I_SUB)) {
@@ -29655,7 +29647,7 @@ static void addr_sum(IrFunc *f, Ref v, AddrSum *s, int depth) {
     Inst *r = &f->insts[a[1]];
     if (r->op == I_CONST && (ValType)r->type != VT_V128) {
       addr_sum(f, a[0], s, depth - 1);
-      s->c -= wide ? (int64_t)r->imm : (int64_t)(int32_t)(uint32_t)r->imm;
+      s->c -= wide ? r->imm : (uint64_t)(int64_t)(int32_t)(uint32_t)r->imm;
       return;
     }
   }
@@ -29693,7 +29685,7 @@ typedef struct {
   Ref load;
   uint32_t shift;
   int64_t disp;
-  int64_t acon;
+  uint64_t acon;
   uint32_t pos;
 } LdcLane;
 
@@ -29796,12 +29788,12 @@ static bool ldc_block(IrFunc *f, uint32_t bi, const uint32_t *uses,
       if (k == 0) const_addr = kconst;
       else if (kconst != const_addr) { bad = true; break; }
       AddrSum s = { { 0 }, 0, 0, true };
-      if (kconst) s.c = (int64_t)ai->imm;
+      if (kconst) s.c = ai->imm;
       else addr_sum(f, ir_args(f, addr)[0], &s, LDC_DEPTH);
       if (!s.ok) { bad = true; break; }
       if (k == 0) base = s;
       else if (!addr_sum_same(&base, &s)) { bad = true; break; }
-      lane[k].disp = s.c + (int64_t)li->imm + (kconst ? 0 : (int64_t)ai->imm);
+      lane[k].disp = (int64_t)(s.c + li->imm + (kconst ? 0 : ai->imm));
       lane[k].acon = kconst ? 0 : s.c;
       lane[k].pos = UINT32_MAX;
       for (uint32_t j = 0; j < b->ninsts; j++)
@@ -29815,10 +29807,10 @@ static bool ldc_block(IrFunc *f, uint32_t bi, const uint32_t *uses,
     uint32_t at_index[LDC_LANES];
     for (uint32_t k = 0; k < n; k++) at_index[k] = UINT32_MAX;
     for (uint32_t k = 0; k < n && !bad; k++) {
-      int64_t rel = lane[k].disp - d0;
+      uint64_t rel = (uint64_t)lane[k].disp - (uint64_t)d0;
       if (rel % stride) { bad = true; break; }
-      int64_t j = rel / stride;
-      if (j < 0 || (uint64_t)j >= n || at_index[j] != UINT32_MAX) { bad = true; break; }
+      uint64_t j = rel / stride;
+      if (j >= n || at_index[j] != UINT32_MAX) { bad = true; break; }
       if (lane[k].shift % lane_bits) { bad = true; break; }
       if (lane[k].shift / lane_bits >= n) { bad = true; break; }
       at_index[j] = k;
@@ -29835,11 +29827,9 @@ static bool ldc_block(IrFunc *f, uint32_t bi, const uint32_t *uses,
     if (big && stride != 1) big = false;
     if (!little && !big) continue;
 
-    int64_t acon_low = lane[at_index[0]].acon;
-    for (uint32_t k = 0; k < n && !bad; k++) {
-      int64_t d = lane[k].acon - acon_low;
-      if (d < 0 || (uint64_t)d >= total) bad = true;
-    }
+    uint64_t acon_low = lane[at_index[0]].acon;
+    for (uint32_t k = 0; k < n && !bad; k++)
+      if (lane[k].acon - acon_low >= total) bad = true;
     if (bad) continue;
 
     uint32_t lo = lane[0].pos, hi = lane[0].pos;
