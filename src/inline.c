@@ -1034,14 +1034,34 @@ static IrFunc *inl_callee(IrFunc *f, const OptOpts *o, InlMemos *memo,
    callee from its start again, so the start may do nothing on the way to
    such a cut that running it twice would see: it may read and trap -- a
    trap there is the one the callee would make first -- and make a class
-   initializer's call (opt_once_call), which once made calls nothing; the
+   initializer's call (opt_once_call), which once made calls nothing, where
+   what it does before that is no other after it (pinl_once_ok); the
    blocks that only lead to a return may store as well. */
 
-/* whether running v again, with nothing written in between, does nothing
-   the first run did not: no write, no allocation, no call but a class
-   initializer's */
-static bool pinl_rerun_ok(IrFunc *g, Ref v) {
-  const Inst *in = &g->insts[v];
+/* Whether instruction `at` of block bi is a class initializer's call past
+   which the start may be run again.  The initializer has run in between, so
+   it must write nothing the start reads ahead of the call, which the second
+   run would read anew, nor a field the start writes there
+   (pinl_idem_write), which the second run would write over. */
+static bool pinl_once_ok(IrFunc *g, const OptOpts *o, const uint8_t *ret, uint32_t bi, uint32_t at) {
+  Ref c = g->blocks[bi].insts[at];
+  if (!opt_once_call(g, c)) return false;
+  for (uint32_t oi = 0; oi < g->norder; oi++) {
+    uint32_t x = g->order[oi];
+    const Block *B = &g->blocks[x];
+    if (!ret[x] || B->rpo > g->blocks[bi].rpo) continue;
+    uint32_t end = x == bi ? at : B->ninsts;
+    for (uint32_t i = 0; i < end; i++)
+      if (!opt_once_keeps(g, o, c, B->insts[i])) return false;
+  }
+  return true;
+}
+
+/* whether running instruction `at` of block bi again, with nothing written
+   in between, does nothing the first run did not: no write, no allocation,
+   no call but a class initializer's */
+static bool pinl_rerun_ok(IrFunc *g, const OptOpts *o, const uint8_t *ret, uint32_t bi, uint32_t at) {
+  const Inst *in = &g->insts[g->blocks[bi].insts[at]];
   if (ir_has_no_effect(in)) return true;
   switch (in->op) {
     case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_I31_GET:
@@ -1054,7 +1074,7 @@ static bool pinl_rerun_ok(IrFunc *g, Ref v) {
     case I_GC_BADMASK: case I_TRAP_IF:
       return true;
     case I_CALL_REF:
-      return opt_once_call(g, v);
+      return pinl_once_ok(g, o, ret, bi, at);
     default:
       return false;
   }
@@ -1331,7 +1351,7 @@ static IrFunc *pinl_build(IrFunc *f, const OptOpts *o, uint32_t fidx,
         Ref v = b->insts[i];
         uint16_t op = g->insts[v].op;
         if (op != I_CONST && op != I_PARAM && op != I_NOP) n++;
-        if (cut[bi] && !pinl_rerun_ok(g, v) && !pinl_idem_write(g, ret, bi, i)) {
+        if (cut[bi] && !pinl_rerun_ok(g, o, ret, bi, i) && !pinl_idem_write(g, ret, bi, i)) {
           uint32_t to = pinl_sink_to(g, ret, cut, mcut, bi, i);
           if (to != REF_NONE) { sink[v] = to; nsink++; continue; }
           if (g_inl.dbg)

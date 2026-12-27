@@ -14403,6 +14403,35 @@ bool opt_once_call(IrFunc *g, Ref v) {
          once_callee(g, ir_args(g, v)[in->nargs - 1]) != ONCE_UNK;
 }
 
+bool opt_once_keeps(IrFunc *g, const OptOpts *o, Ref c, Ref v) {
+  const Inst *in = &g->insts[v];
+  const CallFx *fx = site_effects(g, o, c);
+  switch (in->op) {
+    case I_GLOBAL_GET:
+      if (!g->m->globals[in->imm].mutable_) return true;
+      if (v == ir_args(g, c)[g->insts[c].nargs - 1]) {
+        uint32_t *uses = count_uses(g);
+        bool sole = uses[v] == 1;
+        xfree(uses);
+        return sole;
+      }
+      return !fx->gany && (in->imm >= FX_GBITS || !(fx->gmask >> in->imm & 1));
+    case I_FIELD_GET:
+      if (gc_field_immutable(g, v)) return true;
+      /* fall through */
+    case I_FIELD_SET:
+      return !(fx->gc_field_mask & gc_off_bit(in->imm));
+    case I_ARRAY_GET:
+      return !fx->gc_array_write;
+    case I_LOAD: case I_VLOAD: case I_VLDN: case I_MEM_SIZE:
+      return !fx->writes_mem;
+    case I_TABLE_GET: case I_TABLE_SIZE:
+      return false;
+    default:
+      return true;
+  }
+}
+
 /* Which global of the pattern v leaves holding its empty function, as a
    call through it that returns does, a call of its initializer, or a store
    of the empty function into it; ONCE_UNK if none */

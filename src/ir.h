@@ -1083,6 +1083,11 @@ void opt_passtime_report(void);
 /* Whether call v of g is a call_ref through a global of TeaVM's
    class-initializer pattern, which pass_once removes where it does nothing */
 bool opt_once_call(IrFunc *g, Ref v);
+/* Whether v, which g runs ahead of such a call c, is the same thing when g
+   runs again after c's initializer has: it reads and writes nothing the
+   initializer writes.  The read of what c calls finds the empty function
+   then, which is the same if c alone takes it. */
+bool opt_once_keeps(IrFunc *g, const OptOpts *o, Ref c, Ref v);
 /* An integer operator on constants of type t; false for one that would trap,
    or is not folded */
 bool opt_fold_int(uint16_t op, ValType t, uint64_t a, uint64_t b, uint64_t *out);
