@@ -14383,14 +14383,18 @@ static bool pass_devirt(IrFunc *f, const OptOpts *o) {
   return changed;
 }
 
-/* The global of the class-initializer pattern a call_ref's callee was read
-   from, or ONCE_UNK */
-static uint32_t once_callee(IrFunc *f, Ref callee) {
+/* The read of a global of the class-initializer pattern that a call_ref's
+   callee is, or REF_NONE */
+static Ref once_read(IrFunc *f, Ref callee) {
   Ref r = ir_resolve(f, callee);
   while (f->insts[r].op == I_REF_CONVERT) r = ir_resolve(f, ir_args(f, r)[0]);
-  if (f->insts[r].op != I_GLOBAL_GET) return ONCE_UNK;
-  uint32_t gi = (uint32_t)f->insts[r].imm;
-  return ox_init[gi] != ONCE_UNK ? gi : ONCE_UNK;
+  return f->insts[r].op == I_GLOBAL_GET && ox_init[f->insts[r].imm] != ONCE_UNK ? r : REF_NONE;
+}
+
+/* and that global, or ONCE_UNK */
+static uint32_t once_callee(IrFunc *f, Ref callee) {
+  Ref r = once_read(f, callee);
+  return r == REF_NONE ? ONCE_UNK : (uint32_t)f->insts[r].imm;
 }
 
 bool opt_once_call(IrFunc *g, Ref v) {
@@ -14437,7 +14441,9 @@ static uint32_t loop_body(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *sta
    the original, entered until then, makes them, marked IRF_ONCE_SLOW so
    that it is copied no more, and goes over to the copy at the end of the
    round in which the last initializer ran.  The calls are those of the
-   innermost loop around them, a loop in it having its own.  A loop with a
+   innermost loop around them, a loop in it having its own, and of what is
+   read in the loop: read before it, a callee may be the initializer in
+   every round, whatever the global holds by then.  A loop with a
    landing pad, of more than ONCE_LOOP_MAX instructions, or with a value
    read after it that is not a number, is left as it is. */
 #define ONCE_LOOP_MAX 800
@@ -14458,8 +14464,9 @@ static bool once_split_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *s
       Ref v = b->insts[k];
       Inst *in = &f->insts[v];
       if (in->op != I_CALL_REF || (in->flags & IRF_ONCE_SLOW)) continue;
-      uint32_t gi = once_callee(f, ir_args(f, v)[in->nargs - 1]);
-      if (gi == ONCE_UNK) continue;
+      Ref r = once_read(f, ir_args(f, v)[in->nargs - 1]);
+      if (r == REF_NONE || !inloop[f->insts[r].block]) continue;
+      uint32_t gi = (uint32_t)f->insts[r].imm;
       uint32_t j = 0;
       while (j < ngs && gs[j] != gi) j++;
       if (j == ngs) {
@@ -14496,9 +14503,12 @@ static bool once_split_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *s
         Ref v = b->insts[k];
         Inst *in = &f->insts[v];
         if (in->op != I_CALL_REF) continue;
-        uint32_t gi = once_callee(f, ir_args(f, v)[in->nargs - 1]);
+        Ref r = once_read(f, ir_args(f, v)[in->nargs - 1]);
+        if (r == REF_NONE) continue;
+        uint32_t rb = f->insts[r].block;
+        if (rb < nb0 && !inloop[rb]) continue;
         bool guarded = false;
-        for (uint32_t j = 0; j < ngs; j++) guarded |= gs[j] == gi;
+        for (uint32_t j = 0; j < ngs; j++) guarded |= gs[j] == f->insts[r].imm;
         if (!guarded) continue;
         if (copy) {
           once_drop(f, cb, k);
@@ -14768,14 +14778,15 @@ static bool once_split_loops(IrFunc *f) {
 }
 
 /* Calls through a global of the class-initializer pattern (once_resolve)
-   that do nothing: every call through a dead one, and a call where the
-   global holds its empty function on every path -- after a call through it
-   that returned, a call of its initializer, or a store of the empty
-   function, on each way there.  That is a forward problem over the blocks,
-   meeting at a join what holds on every way in.  The way to a landing pad
-   takes what holds at the block's end too: what throws ends its block, and
-   a call through such a global that throws has stored its empty function
-   first. */
+   that do nothing: every call through a dead one, and a call of what was
+   read where the global holds its empty function on every path -- after a
+   call through it that returned, a call of its initializer, or a store of
+   the empty function, on each way there; what was read before that is the
+   initializer still, and runs again.  That is a forward problem over the
+   blocks, meeting at a join what holds on every way in.  The way to a
+   landing pad takes what holds at the block's end too: what throws ends its
+   block, and a call through such a global that throws has stored its empty
+   function first. */
 #define ONCE_BITS 64
 static bool pass_once(IrFunc *f, const OptOpts *o) {
   (void)o;
@@ -14832,6 +14843,8 @@ static bool pass_once(IrFunc *f, const OptOpts *o) {
       if (acc[bi] != in_set[bi]) { in_set[bi] = acc[bi]; moved = true; }
   }
 
+  /* the reads that find the empty function */
+  uint8_t *empty = xcalloc(f->ninsts, 1);
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t bi = f->order[oi];
     Block *b = &f->blocks[bi];
@@ -14839,12 +14852,17 @@ static bool pass_once(IrFunc *f, const OptOpts *o) {
     for (uint32_t k = 0; k < b->ninsts; k++) {
       Ref v = b->insts[k];
       Inst *in = &f->insts[v];
-      uint32_t gi = once_done_by(f, v);
+      bool get = in->op == I_GLOBAL_GET;
+      uint32_t gi = get ? (uint32_t)in->imm : once_done_by(f, v);
       if (gi == ONCE_UNK) continue;
       uint32_t j = 0;
       while (j < ngl && gl[j] != gi) j++;
       if (j == ngl) continue;
-      if (in->op == I_CALL_REF && (cur >> j & 1)) {
+      if (get) {
+        empty[v] = cur >> j & 1;
+        continue;
+      }
+      if (in->op == I_CALL_REF && empty[once_read(f, ir_args(f, v)[in->nargs - 1])]) {
         once_drop(f, bi, k);
         g_stats.once_dominated++;
         changed = true;
@@ -14852,6 +14870,7 @@ static bool pass_once(IrFunc *f, const OptOpts *o) {
       cur |= (uint64_t)1 << j;
     }
   }
+  xfree(empty);
   xfree(in_set);
   xfree(acc);
   if (changed) {

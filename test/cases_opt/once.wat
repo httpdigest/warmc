@@ -12,6 +12,12 @@
 ;; called from two places, in a loop, whose only call is one of these is
 ;; inlined (hot).
 ;;
+;; What a callee is, is settled where it is read: read after the initializer
+;; ran, its calls do nothing (read_after); read before, it is the initializer
+;; still, and runs again, by a second call (kept), in each round of a loop
+;; (kept_loop, which is not copied), and beside a call of what the loop reads
+;; itself, which alone goes in the copy (kept_both).
+;;
 ;; What keeps a call: a store of anything but the empty function ($C armed
 ;; again, $C2 by a function scanned before its initializer, $U with what no
 ;; ref.func says); an initializer whose first effect is something else --
@@ -28,16 +34,22 @@
 ;;
 ;; At -O1, with nothing inlined: the calls through $A and $A2 dead, five;
 ;; one each after another call (twice, twice_cast), a call of the
-;; initializer (direct) and a store of the empty function (disarmed); and
-;; one out of each of two loops' copies.
-;; stats -O1: once_dead=5 once_dominated=4 once_looped=2
+;; initializer (direct) and a store of the empty function (disarmed), and
+;; two of what was read after one (read_after); and one out of each of three
+;; loops' copies.
+;; stats -O1: once_dead=5 once_dominated=6 once_looped=3
 ;; At -O2 hot calls no function of the module's, $b_get inlined:
 ;; shape: hot bl\s+\S+ <_(?!warmc_)=0
+;; shape: kept_loop blr\s=1
 ;;
 ;; run: dead => i32:7
 ;; run: dead_twice => i32:14
 ;; run: twice => i32:1
 ;; run: loop 5 => i32:5
+;; run: kept => i32:2
+;; run: kept_loop 5 => i32:5
+;; run: kept_both 5 => i32:6
+;; run: read_after => i32:1
 ;; run: loop_after 4 => i32:4
 ;; run: rearm => i32:2
 ;; run: early => i32:2
@@ -108,6 +120,37 @@
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
     (local.get $s))
+  ;; the callee read before the initializer runs
+  (func (export "kept") (result i32)
+    (local $f (ref null $vf))
+    (local.set $f (global.get $B))
+    (call_ref $vf (local.get $f))
+    (call_ref $vf (local.get $f))
+    (global.get $count))
+  (func $kept_loop (export "kept_loop") (param $n i32) (result i32)
+    (local $f (ref null $vf)) (local $i i32)
+    (local.set $f (global.get $B))
+    (loop $l
+      (call_ref $vf (local.get $f))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
+    (global.get $count))
+  (func (export "kept_both") (param $n i32) (result i32)
+    (local $f (ref null $vf)) (local $i i32)
+    (local.set $f (global.get $B))
+    (loop $l
+      (call_ref $vf (global.get $B))
+      (call_ref $vf (local.get $f))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
+    (global.get $count))
+  (func (export "read_after") (result i32)
+    (local $f (ref null $vf))
+    (call_ref $vf (global.get $B))
+    (local.set $f (global.get $B))
+    (call_ref $vf (local.get $f))
+    (call_ref $vf (local.get $f))
+    (global.get $count))
   ;; and here entered after, B initialized by a call this function cannot see
   (func $init_b (call_ref $vf (global.get $B)))
   (func (export "loop_after") (param $n i32) (result i32)
