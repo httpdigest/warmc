@@ -44,12 +44,10 @@ M = {
                     '  for (uint32_t bi = 0; bi < nb0; bi++)\n'
                     '    if (inloop[bi]) f->blocks[bi].bver = f->blocks[bcopy[bi]].bver = true;'),
 
- 'sym_off': m('      bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && !warmc_getenv("WARMC_NO_BV_SYM");',
-               '      bool sym_on = false;'),
- 'sym_down': m('      bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && !warmc_getenv("WARMC_NO_BV_SYM");',
-                '      bool sym_on = !mono && pt == VT_I32 && c0 == 0 && !warmc_getenv("WARMC_NO_BV_SYM");'),
- 'sym_c0': m('      bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && !warmc_getenv("WARMC_NO_BV_SYM");',
-              '      bool sym_on = !mono && !down && pt == VT_I32 && !warmc_getenv("WARMC_NO_BV_SYM");'),
+ 'sym_off': m('      bool sym_on = !mono && !down &&', '      bool sym_on = false && !mono && !down &&'),
+ 'sym_down': m('      bool sym_on = !mono && !down &&', '      bool sym_on = !mono &&'),
+ 'sym_c0': m('pt == VT_I32 && c0 == 0 && dominates(f, tb, latch) &&', 'pt == VT_I32 && dominates(f, tb, latch) &&'),
+ 'sym_skipped': m('pt == VT_I32 && c0 == 0 && dominates(f, tb, latch) &&', 'pt == VT_I32 && c0 == 0 &&'),
  'sym_nx': m('      BV_TEST(g, ir_emit(f, g, I_LES, VT_I32, xa, 2, 0, 0), 0);',
              '      (void)xa; BV_TEST(g, ir_emit(f, g, I_CONST, VT_I32, NULL, 0, 1, 0), 0);'),
  'sym_lo': m('        BV_TEST(g, ir_emit(f, g, I_GES, VT_I32, ga, 2, 0, 0), 0);',

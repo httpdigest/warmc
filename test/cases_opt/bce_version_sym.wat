@@ -10,7 +10,10 @@
 ;; did, after the stores before.  A counter whose next value would pass
 ;; 2^31 - 1 runs the original: wrapv's i <= 2147483647 wraps to -2^31,
 ;; where i + off is 10, past a[9] (and with a bound one lower it runs the
-;; copy).  The near misses, none copied for the access off the counter:
+;; copy).  every tests its counter in each round and reads in an arm: copied.
+;; The near misses, none copied for the access off the counter:
+;; skip, skipu and skip2 (a second counter) test i only from round q on, when
+;; it has stepped past m and round to where i < m holds again, far below start;
 ;; inloop's offset changes in the loop; qstep's second counter steps by 2
 ;; where the counter steps by 1; rshift's counter steps down (its range
 ;; is [m, start], which these tests do not take); cminus tests i - 1 < k,
@@ -18,7 +21,7 @@
 ;; top, its header too long to be moved (rotate_one).  The count is of the accesses the
 ;; copies prove; shift's two checks left are the original's.  Answers
 ;; worked out in Python.
-;; stats -O2: bce_versioned=5 bce_version_sym=4
+;; stats -O2: bce_versioned=6 bce_version_sym=5
 ;; shape: shift b\.hs=2
 ;; run: shift 10 5 3 => i32:31
 ;; run: shift 10 7 3 => i32:21
@@ -50,6 +53,15 @@
 ;; run: ctop 10 6 3 => i32:46
 ;; run: ctop 10 7 3 => trap: out of bounds array access
 ;; run: qstep 10 6 => trap: out of bounds array access
+;; run: every 100 80 20 5 => i32:4650
+;; run: every 100 81 20 5 => trap: out of bounds array access
+;; run: skip 100 0 80 10 1 => i32:84
+;; run: skip 100 2147483600 80 -2147483564 2 => trap: out of bounds array access
+;; run: skip 229 2147483600 80 -2147483564 2 => i32:492
+;; run: skipu 100 74 80 -74 1 => i32:0
+;; run: skipu 100 74 80 -74 67108864 => trap: out of bounds array access
+;; run: skip2 100 0 80 7 1 => i32:78
+;; run: skip2 100 2147483600 80 0 2 => trap: out of bounds array access
 (module
   (type $B (array (mut i32)))
   ;; n long, a[i] = i
@@ -210,6 +222,68 @@
         (array.get $B (local.get $a) (i32.add (local.get $i) (local.get $x)))))
       (local.set $x (i32.add (local.get $x) (i32.const 2)))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $s))
+
+  ;; the sum of a[i + off] for i from q below k
+  (func $every (export "every") (param $n i32) (param $k i32) (param $off i32) (param $q i32) (result i32)
+    (local $a (ref $B)) (local $i i32) (local $s i32)
+    (local.set $a (call $iota (local.get $n)))
+    (block $d (loop $l
+      (br_if $d (i32.ge_s (local.get $i) (local.get $k)))
+      (if (i32.ge_u (local.get $i) (local.get $q)) (then
+        (local.set $s (i32.add (local.get $s)
+          (array.get $B (local.get $a) (i32.add (local.get $i) (local.get $off)))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $s))
+
+  ;; the sum of a[i + off] in rounds q to q + 2 while i < m, i stepping by 64
+  ;; from start in every round, the first to q - 1 too
+  (func $skip (export "skip") (param $n i32) (param $start i32) (param $m i32) (param $off i32) (param $q i32) (result i32)
+    (local $a (ref $B)) (local $i i32) (local $k i32) (local $s i32)
+    (local.set $a (call $iota (local.get $n)))
+    (local.set $i (local.get $start))
+    (block $d (loop $l
+      (local.set $k (i32.add (local.get $k) (i32.const 1)))
+      (if (i32.ge_u (local.get $k) (local.get $q)) (then
+        (br_if $d (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $s (i32.add (local.get $s)
+          (array.get $B (local.get $a) (i32.add (local.get $i) (local.get $off)))))
+        (br_if $d (i32.gt_u (local.get $k) (i32.add (local.get $q) (i32.const 1))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 64)))
+      (br $l)))
+    (local.get $s))
+
+  ;; the same, the test unsigned
+  (func $skipu (export "skipu") (param $n i32) (param $start i32) (param $m i32) (param $off i32) (param $q i32) (result i32)
+    (local $a (ref $B)) (local $i i32) (local $k i32) (local $s i32)
+    (local.set $a (call $iota (local.get $n)))
+    (local.set $i (local.get $start))
+    (block $d (loop $l
+      (local.set $k (i32.add (local.get $k) (i32.const 1)))
+      (if (i32.ge_u (local.get $k) (local.get $q)) (then
+        (br_if $d (i32.ge_u (local.get $i) (local.get $m)))
+        (local.set $s (i32.add (local.get $s)
+          (array.get $B (local.get $a) (i32.add (local.get $i) (local.get $off)))))
+        (br_if $d (i32.gt_u (local.get $k) (i32.add (local.get $q) (i32.const 1))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 64)))
+      (br $l)))
+    (local.get $s))
+
+  ;; skip's, of a[j], j stepping by 64 with i
+  (func $skip2 (export "skip2") (param $n i32) (param $start i32) (param $m i32) (param $j i32) (param $q i32) (result i32)
+    (local $a (ref $B)) (local $i i32) (local $k i32) (local $s i32)
+    (local.set $a (call $iota (local.get $n)))
+    (local.set $i (local.get $start))
+    (block $d (loop $l
+      (local.set $k (i32.add (local.get $k) (i32.const 1)))
+      (if (i32.ge_u (local.get $k) (local.get $q)) (then
+        (br_if $d (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $s (i32.add (local.get $s) (array.get $B (local.get $a) (local.get $j))))
+        (br_if $d (i32.gt_u (local.get $k) (i32.add (local.get $q) (i32.const 1))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 64)))
+      (local.set $j (i32.add (local.get $j) (i32.const 64)))
       (br $l)))
     (local.get $s))
 )

@@ -17702,12 +17702,15 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
          sum, so the copy's accesses are proven here, by the counter's
          range: in [start, m - 1] (m, for <=) at every access -- behind the
          test, or a test at the loop's end with start tested as it -- where
-         it steps up and no step passes 2^31 - 1, a test of its own.  An i32
+         it steps up, every time round passes the test, and no step from
+         there passes 2^31 - 1, a test of its own.  (A way round past the
+         test steps on beyond m and at last to below start.)  An i32
          counter up, tested i < m or i <= m (WARMC_NO_BV_SYM: none). */
       BvSym sym[BV_SYMS];
       Ref sacc[BV_SACC];
       uint32_t nsym = 0, nsacc = 0;
-      bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && !warmc_getenv("WARMC_NO_BV_SYM");
+      bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && dominates(f, tb, latch) &&
+                    !warmc_getenv("WARMC_NO_BV_SYM");
       for (uint32_t bi = 0; bi < nb0 && !full; bi++) {
         if (!inloop[bi] || (!bottom && !dominates(f, on, bi))) continue;
         Block *B = &f->blocks[bi];
