@@ -3809,7 +3809,7 @@ static void emit_block(Isel *s, uint32_t bi, uint32_t next_bi) {
 
       if (!tmoves) {
         size_t bsite = br_cc(s, kind, cc, zsf, zreg);
-        add_fix(s, bsite, !s->far_br, t->target);
+        add_fix(s, bsite, 1, t->target);
         parallel_copy(s, em, en);
         if (e->target != next_bi) { add_fix(s, B->len, 0, e->target); a64_b(B, 0); }
       } else if (!emoves) {
@@ -3817,7 +3817,7 @@ static void emit_block(Isel *s, uint32_t bi, uint32_t next_bi) {
         if (kind == 0) cc = cc_invert(cc);
         else kind = br_kind_invert(kind);
         size_t bsite = br_cc(s, kind, cc, zsf, zreg);
-        add_fix(s, bsite, !s->far_br, e->target);
+        add_fix(s, bsite, 1, e->target);
         parallel_copy(s, tm, tn);
         if (t->target != next_bi) { add_fix(s, B->len, 0, t->target); a64_b(B, 0); }
       } else if ((t->target == next_bi || e->target == next_bi) && !s->no_stub_out &&
@@ -3882,7 +3882,7 @@ static void emit_block(Isel *s, uint32_t bi, uint32_t next_bi) {
       Edge *de = &b->succs[n];
       size_t to_default = br_cc(s, 0, CC_HS, 0, 0);
       bool default_moves = edge_has_moves(s, de);
-      if (!default_moves) add_fix(s, to_default, !s->far_br, de->target);
+      if (!default_moves) add_fix(s, to_default, 1, de->target);
       /* The entries are halfwords, each its target's distance from the
          table in instructions: 128 KB either way, which a function past
          that size makes too few, and is made again with its branches far,

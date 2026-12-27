@@ -16,9 +16,10 @@ typedef struct { int src, dst; uint8_t fp, wide, vec, remat; Ref rv; } Move;
 
 struct Bfx { bool ok, sign; int immr, imms; Ref src; };
 
-/* is19: 0 a 26-bit branch, 1 a 19-bit one, BRFIX_TABLE a br_table word that
-   holds the target's offset from the table at base, BRFIX_TABLE16 a
-   halfword that holds it in instructions (arm64). */
+/* is19: 0 a jump, 1 a conditional branch -- a 19-bit one, or, with far
+   branches, the jump that one goes over (arm64's br_cc) -- BRFIX_TABLE a
+   br_table word that holds the target's offset from the table at base,
+   BRFIX_TABLE16 a halfword that holds it in instructions (arm64). */
 #define BRFIX_TABLE 2
 #define BRFIX_TABLE16 3
 typedef struct BrFix {

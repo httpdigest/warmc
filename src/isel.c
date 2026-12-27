@@ -4928,7 +4928,9 @@ static int produce_body(IrFunc *f, ObjBuilder *obj, const OptOpts *opt,
        instruction: left out, those blocks moved back with it.  8421 in the
        bench kernels: an arm of a branch made of an extendu or a copy the
        allocation made nothing of (rsbench/recurse's fib, after every
-       call), the last edge's moves after a br_table's. */
+       call), the last edge's moves after a br_table's.  Not the jump that
+       a conditional branch goes over (is19): without it that would go over
+       the block's first instruction. */
     /* (among the fixes the block before made: a br_table's table words
        come after its last stub's jump) */
     BrFix **jp = NULL;
