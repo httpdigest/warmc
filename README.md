@@ -1260,7 +1260,7 @@ and is disabled by `-fexact-trap`.
 |---|---|
 | `inline`, `reinline` | Inline whole functions or common early returns. `reinline` revisits calls after cleanup and devirtualisation. |
 | `selftail` | Turn self tail calls into loops. With `inline`, this also works for small mutually recursive pairs. |
-| `devirt`, `closed-world` | Resolve indirect calls and function references, including calls through constant vtables. Components disable closed-world analysis. |
+| `devirt`, `closed-world` | Resolve indirect calls and function references, including calls through constant vtables. Closed-world analysis is limited to single-module programs and modules whose boundary no reference crosses, unless `-fclosed-world` promises that no linked module creates or reads this module's objects; components disable it. |
 | `ictab` | Use per-signature code tables with trap stubs for eligible indirect calls through read-only table 0. |
 | `throw-jump` | Jump directly to a local catch that doesn't need an exception reference. |
 | `escape`, `partial-escape` | Replace local objects with their fields or allocate them only on paths where they escape. |
@@ -1761,8 +1761,9 @@ modules byte for byte like `wasm-tools`.
   a transformation breaks at least one test.
 - Runtime tests cover [traps](test/cases_traps/), [state after a trap](test/run_trapstate.py),
   [GC](test/cases_gc/), [stack switching](test/run_cont.sh), memory64 and
-  cgroup limits. Other checks cover linking, object layout, symbols,
-  custom sections and deterministic output across thread counts.
+  cgroup limits. Other checks cover [linked modules](test/cases_link/),
+  object layout, symbols, custom sections and deterministic output across
+  thread counts.
 - On Linux and macOS the suite runs AddressSanitizer and ThreadSanitizer
   builds. Windows checks runtime structure offsets against `windows.h`.
 

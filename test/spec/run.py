@@ -36,6 +36,10 @@ what warmc fails today.  A file that starts passing is as much of a mismatch
 as one that starts failing: the point of the file is that the number moves
 only when someone means it to.
 
+WASM_TESTSUITE=DIR runs the .wast files of DIR in the corpus's place, as
+`make check` does test/cases_link: modules of our own that `register` links
+with each other.  Nothing is recorded of those, and nothing in them may fail.
+
 Cost.  On macOS the first run of a freshly linked binary costs a fifth of a
 second of signature validation whatever is in it, and this used to link one
 per file per level -- five hundred and fourteen of them, a minute of waiting
@@ -133,8 +137,11 @@ def corpus_files():
 # every .wast again where no stamp says it is converted, and in one directory
 # a row read the JSON the other had just truncated to write anew ("harness
 # error: Expecting value: line 1 column 1"), on a corpus neither had yet.
+# WASM_TESTSUITE's has one of its own as well.
 WORK = os.path.join(BUILD, "spec")
 JIT_WORK = os.path.join(BUILD, "spec-jit")
+if "WASM_TESTSUITE" in os.environ:
+    WORK = JIT_WORK = os.path.join(BUILD, "spec-" + os.path.basename(os.path.abspath(SUITE)))
 WARMC = os.path.join(BUILD, "warmc") + (".exe" if os.name == "nt" else "")
 EXPECTED = os.path.join(ROOT, "test", "spec", "expected.json")
 
@@ -716,6 +723,10 @@ def main():
             if run.get("status") == "ok":
                 acc["runnable"] += 1
 
+            if (name not in expected and "WASM_TESTSUITE" in os.environ and
+                    run.get("status") == "ok" and
+                    not (got_fail or r.get("text_fail", 0) or run.get("fail", 0))):
+                continue
             if not update and (got_fail != want.get("fail", 0) or
                                run.get("fail", 0) != want.get("run_fail", 0) or
                                r.get("pass", 0) != want.get("pass", 0) or

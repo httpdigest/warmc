@@ -14230,11 +14230,10 @@ uint32_t opt_table0_target(const Module *m, uint32_t site_ti, uint64_t idx) {
    looking through ref casts, which pass the value unchanged. The first
    three provenances are non-null by construction;
    a vtable slot is non-null only when no creation site ever left it null.
-   The slot rung needs the closed world: another instance's structs carry
-   another instance's funcref cells, and a direct call would pass this one's
-   vmctx. */
-static uint32_t devirt_ref_target(IrFunc *f, const OptOpts *o, Ref callee,
-                                  bool *keep_null) {
+   The slot rung needs the closed world (Module.closed): another instance's
+   structs carry another instance's funcref cells, and a direct call would
+   pass this one's vmctx. */
+static uint32_t devirt_ref_target(IrFunc *f, Ref callee, bool *keep_null) {
   *keep_null = false;
   Ref r = ir_resolve(f, callee);
   for (int depth = 0; depth < 8; depth++) {
@@ -14258,7 +14257,7 @@ static uint32_t devirt_ref_target(IrFunc *f, const OptOpts *o, Ref callee,
       return FX_GFUNC_NONE;
     }
     if (in->op == I_FIELD_GET && (g_dv.rungs & DV_RUNG_VT) &&
-        o->closed_world && !fx_vt_poisoned && fx_vt) {
+        f->m->closed && !fx_vt_poisoned && fx_vt) {
       const Module *m = f->m;
       ValType rt = (ValType)f->insts[ir_resolve(f, ir_args(f, r)[0])].type;
       if (!vt_is_ref(rt) || !vt_concrete(rt)) return FX_GFUNC_NONE;
@@ -14343,7 +14342,7 @@ static bool pass_devirt(IrFunc *f, const OptOpts *o) {
           (g_dv.rungs & DV_RUNG_REF)) {
         Ref callee = ir_args(f, v)[in->nargs - 1];
         bool keep_null = false;
-        uint32_t fi = devirt_ref_target(f, o, callee, &keep_null);
+        uint32_t fi = devirt_ref_target(f, callee, &keep_null);
         if (fi == FX_GFUNC_NONE) continue;
         if (!devirt_abi_ok(m, (uint32_t)in->imm, fi)) continue;
         if (keep_null) {

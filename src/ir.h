@@ -782,7 +782,10 @@ typedef struct {
 
   bool gcpure;
 
-  bool closed_world;
+  /* No code but the module's own makes or reads its objects.  On, this is
+     taken where it is sure (compile.c module_is_closed); told, by
+     -fclosed-world, of every module, as the user's word. */
+  bool closed_world, closed_told;
   /* The output is an executable or a shared library of this one module, the
      only wasm instance there will be, entered from the host only through
      warmc_invoke_s: no function needs the check of another instance's call

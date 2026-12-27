@@ -534,6 +534,11 @@ typedef struct {
      declared set, which every ref.func names (compile.c
      module_escape_facts); NULL before compile_module works it out */
   uint8_t *escapes;
+  /* No code but the module's makes its objects or reads them
+     (compile.c module_is_closed): a field its code does not read is read
+     by nobody (module_reach), and one it gives a single function holds no
+     other (opt.c devirt_ref_target). */
+  bool closed;
   /* the module is the only instance its code meets (OptOpts.sole_instance):
      an escaping function is called from C, but from no other instance */
   bool sole_instance;

@@ -318,6 +318,10 @@ done
 
 start pressure ./test/run_pressure.sh
 start link     ./test/run_link.sh
+# modules that hand each other their globals, functions, objects and
+# exceptions, as objects linked at each level and as the JIT's
+start linked   env WASM_TESTSUITE=test/cases_link python3 test/spec/run.py \
+  "--levels=-O0,-O1,-O2,-O3,-O2 -fexact-trap,jit -O0,jit -O2"
 # functions' symbols named as the name section names them, in each object
 # format, and nothing that refers to one by its name
 start names    python3 test/run_names.py

@@ -29,6 +29,11 @@ change the counts of the one the module is for:
 
     ;; stats -O2 -fno-tails: gc_nonnull_params=10
 
+or, with -c among them, for an object that other modules can be linked with
+in place of a program, whose only module it is:
+
+    ;; stats -O2 -c: devirt_ref=0
+
 and how many instructions of a function's AArch64 code at -O2 match a
 pattern, checked on an AArch64 host -- for what changes the code and not
 what it computes:
@@ -98,7 +103,7 @@ LEVELS = ["-O0", "-O1", "-O2", "-O3"]
 CHECKED = "-O2 checked"
 RUN_TIMEOUT = float(os.environ.get("WARMC_RUN_TIMEOUT", "30"))
 RUN_LINE = re.compile(r"^;; run(?: (-O[0-3]))?: (\S+)((?: \S+)*) => (.*)$")
-STATS_LINE = re.compile(r"^;; stats(?: (-O[0-3]))?((?: -f[a-z0-9-]+)*)( a64)?: (.*)$")
+STATS_LINE = re.compile(r"^;; stats(?: (-O[0-3]))?((?: -(?:c|f[a-z0-9-]+))*)( a64)?: (.*)$")
 SHAPE_LINE = re.compile(r"^;; (shape|late|last|loop): (\S+) (.*)=(\d+)$")
 FLAGS_LINE = re.compile(r"^;; flags: (.+)$")
 OBJDUMP = shutil.which("llvm-objdump") or shutil.which("objdump")
@@ -325,7 +330,8 @@ def check_all(cases, build, warmc, target, run, tmp):
     def counted(job):
         (name, c), wasm, level, want = job
         # a program, as the cases' is (an object's module is not its program's
-        # only instance, which some counts depend on), but never run
+        # only instance, which some counts depend on) where no -c says an
+        # object, but never run
         r = subprocess.run([warmc] + level.split() + target + ["--stats", "-o",
                             hostbuild.exe(os.path.join(tmp, "%s%s" % (name, level.replace(" ", "")))), wasm],
                            capture_output=True, text=True, timeout=120, env=VERIFY)

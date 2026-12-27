@@ -657,6 +657,57 @@ static void test_link(void) {
   wasm_store_delete(s);
 }
 
+/* Two modules that hand each other objects, whose types are one where both
+   write them alike: the first never reads what is in $s's first field, and
+   puts a single function in $u's, and the second does both otherwise. */
+static void test_link_objects(void) {
+  static const char *const types =
+    "(type $f (func (result i32)))"
+    "(type $s (struct (field (ref $f)) (field i32)))"
+    "(type $u (struct (field (ref $f)) (field i64)))";
+  static const char *const wa =
+    "(module %s"
+    "  (func $x (type $f) (i32.const 1234)) (func $y (type $f) (i32.const 1))"
+    "  (global $o (export \"o\") (ref $s) (struct.new $s (ref.func $x) (i32.const 5)))"
+    "  (global $q (ref $u) (struct.new $u (ref.func $y) (i64.const 0)))"
+    "  (func (export \"take\") (param (ref $u)) (result i32)"
+    "    (call_ref $f (struct.get $u 0 (local.get 0))))"
+    "  (func (export \"own\") (param i32) (result i32) (i32.add (struct.get $s 1 (global.get $o))"
+    "    (call_ref $f (struct.get $u 0 (global.get $q))))))";
+  static const char *const wb =
+    "(module %s"
+    "  (import \"a\" \"o\" (global $o (ref $s)))"
+    "  (import \"a\" \"take\" (func $take (param (ref $u)) (result i32)))"
+    "  (elem declare func $y) (func $y (type $f) (i32.const 2))"
+    "  (func (export \"read\") (param i32) (result i32)"
+    "    (call_ref $f (struct.get $s 0 (global.get $o))))"
+    "  (func (export \"make\") (param i32) (result i32)"
+    "    (call $take (struct.new $u (ref.func $y) (i64.const 0)))))";
+  char a[1024], b[1024];
+  snprintf(a, sizeof a, wa, types);
+  snprintf(b, sizeof b, wb, types);
+  for (int tiered = 0; tiered < 2; tiered++) {
+    wasm_config_t *c = wasm_config_new();
+    warm_config_tiered_set(c, tiered);
+    wasm_engine_t *e = wasm_engine_new_with_config(c);
+    wasm_store_t *s = wasm_store_new(e);
+    wasm_module_t *ma = module(s, a), *mb = module(s, b);
+    wasm_instance_t *ia = instance(s, ma, NULL, 0);
+    wasm_extern_t *im[2] = { export(ia, 0), export(ia, 1) };
+    wasm_instance_t *ib = instance(s, mb, im, 2);
+    /* tiered, on the first tier's code and then on the second's */
+    for (int tier = 0; tier <= tiered; tier++) {
+      if (tier) CHECK(warm_module_optimized(ma, true) && warm_module_optimized(mb, true));
+      const char *msg;
+      CHECK(call_i32(ia, 2, 0, &msg) == 6);
+      CHECK(call_i32(ib, 0, 0, &msg) == 1234);
+      CHECK(call_i32(ib, 1, 0, &msg) == 2);
+    }
+    wasm_store_delete(s);
+    wasm_engine_delete(e);
+  }
+}
+
 /* ---- references -------------------------------------------------------------- */
 
 static void test_refs(void) {
@@ -1577,6 +1628,7 @@ int main(int argc, char **argv) {
   RUN(test_traps);
   RUN(test_boxes);
   RUN(test_link);
+  RUN(test_link_objects);
   RUN(test_refs);
   RUN(test_host_objects);
   RUN(test_serialize);

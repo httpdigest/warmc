@@ -885,6 +885,15 @@ static void module_escape_facts(Module *m) {
     if (m->tables[i].has_init) escape_init(m, &m->tables[i].init);
 }
 
+/* Whether no code but the module's makes its objects or reads them.  A
+   module others can be linked with (an object file's, the JIT's) shares
+   its types with every module that writes them alike, so this is sure of it
+   only where no reference crosses its boundary (sealed); it is sure of a
+   program's one module, and of any the user says it of. */
+static bool module_is_closed(const OptOpts *o, bool sealed) {
+  return o->closed_world && (o->closed_told || o->sole_instance || sealed);
+}
+
 void compile_module(Module *m, ObjBuilder *o, const OptOpts *opts) {
   g_guard_pages = opts->guard_pages;
   g_det_profile = opts->det_profile;
@@ -892,8 +901,10 @@ void compile_module(Module *m, ObjBuilder *o, const OptOpts *opts) {
   if (opts->trampoline) g_stats.tramp_funcs += module_untrampoline(m);
   if (opts->go_sp) g_stats.gosp_funcs += module_go_sp_args(m);
   codegen_prepare_module(m, o);
+  bool sealed = module_gc_sealed(m);
+  m->closed = module_is_closed(opts, sealed);
   if (opts->reach && !m->reached) {
-    m->reached = module_reach(m, opts->closed_world);
+    m->reached = module_reach(m, m->closed);
     if (m->reached) module_compact_funcs(m);
     if (m->type_entry) {
       uint32_t *slot = xmalloc((m->ntypes ? m->ntypes : 1) * sizeof(uint32_t));
@@ -904,7 +915,7 @@ void compile_module(Module *m, ObjBuilder *o, const OptOpts *opts) {
       else m->type_slot = slot;
     }
   }
-  m->gc_sealed = opts->sealed && module_gc_sealed(m);
+  m->gc_sealed = opts->sealed && sealed;
   module_field_writes(m);
   m->sole_instance = opts->sole_instance;
   module_escape_facts(m);
@@ -1094,7 +1105,7 @@ bool compile_parse_flag(OptOpts *o, const char *a) {
   else if (!strcmp(name, "addr-nowrap")) o->addr_nowrap = on;
   else if (!strcmp(name, "exact-trap")) o->exact_trap = on;
   else if (!strcmp(name, "gcpure")) o->gcpure = on;
-  else if (!strcmp(name, "closed-world")) o->closed_world = on;
+  else if (!strcmp(name, "closed-world")) o->closed_world = o->closed_told = on;
   else if (!strcmp(name, "sealed")) o->sealed = on;
   else if (!strcmp(name, "once")) o->once = on;
   else warmc_fatal("unknown pass %s", name);
