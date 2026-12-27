@@ -119,8 +119,11 @@ M = {
  'hosts_vt': d("(hosts && (c == '\\r' || c == '\\v' || c == '\\f'))", "(hosts && (c == '\\r' || c == '\\f'))"),
  'hosts_ff': d("(hosts && (c == '\\r' || c == '\\v' || c == '\\f'))", "(hosts && (c == '\\r' || c == '\\v'))"),
  'hosts_comment': d("      if (*c == '#') { end = c; break; }", "      if (0) { end = c; break; }"),
- 'hosts_ip4_strict': d('  if (strict_ip4((const u8 *)w, (u32)n, a.ip)) { *out = a; return 1; }',
-                       '  if (dns_aton(w, n, a.ip)) { *out = a; return 1; }'),
+ 'hosts_ip4_strict': (D, [('/* An address as the hosts file writes one: a.b.c.d',
+                           'static int dns_aton(const char *w, usz n, u8 *ip);\n'
+                           '/* An address as the hosts file writes one: a.b.c.d'),
+                          ('  if (strict_ip4((const u8 *)w, (u32)n, a.ip)) { *out = a; return 1; }',
+                           '  if (dns_aton(w, n, a.ip)) { *out = a; return 1; }')]),
  'hosts_ip6': d('  if (!text_ip6((const u8 *)w, (u32)n, a.ip)) return 0;\n  a.v6 = 1;\n  *out = a;\n  return 1;\n}\n\n/* An IPv4 address as inet_aton',
                 '  return 0;\n}\n\n/* An IPv4 address as inet_aton'),
  'hosts_zone': d('    if (!n || !dns_addr(w, n, &a)) continue;',

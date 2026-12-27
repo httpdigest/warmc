@@ -291,6 +291,10 @@ start gcthread env GCTHREAD_ROUNDS=50000 ./test/run_gcthread.sh
 # with real limits as well, where podman runs one)
 start limits ./test/run_limits.sh
 
+# That the mutants of test/mutants, which only make check-mutants runs, still
+# name what is in the source
+start mutant-specs python3 test/mutate.py --check
+
 # -O3, in the rows whose answers do not depend on how a float rounds: fma
 # fuses a multiply into the add that reads it, which every row comparing
 # float results with another engine would see

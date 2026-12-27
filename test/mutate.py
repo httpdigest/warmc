@@ -3,6 +3,7 @@ or loosened, a bound moved, an operand swapped -- must change what some
 test sees, or the tests do not pin the transform down.
 
   python3 test/mutate.py SPEC.py [-j J] [NAME ...]
+  python3 test/mutate.py --check [SPEC.py ...]    # that the specs fit the source
 
 SPEC.py, one per transform under test/mutants, defines
 
@@ -16,10 +17,14 @@ SPEC.py, one per transform under test/mutants, defines
 A mutant replaces each old, which must occur in path exactly once, by its
 new.  The suites run in order, from the repository's root, with BUILD set;
 the first that fails kills the mutant, and one that passes them all
-survives.  EQUIVALENT names the mutants no test can kill because they
-change nothing a program can see -- each with the reason -- which are
-reported but do not fail the run.  The run fails where any other survives
-or where an old no longer occurs once in the source as it is now.
+survives.  Each runs once without a mutant first, and has to pass: one that
+fails as it is would kill them all.  EQUIVALENT names the mutants no test
+can kill because they change nothing a program can see -- each with the
+reason -- which are reported but do not fail the run.  The run fails where
+any other survives, where one does not build, which no suite then sees, or
+where an old no longer occurs once in the source as it is now.  The last is
+all that --check looks at, of every spec by default, in under a second (a
+row of make check).
 
 Without rebuilding the world: each of J workers (4 by default) is a
 directory under build/mut with a copy of src/ of its own beside symlinks to
@@ -224,25 +229,22 @@ def trim_start():
         f.write(str(p.pid))
 
 
-def main():
-    args = sys.argv[1:]
-    if not args or args[0].startswith("-"):
-        sys.exit(__doc__)
-    spec = args.pop(0)
-    jobs = 4
-    if "-j" in args:
-        i = args.index("-j")
-        jobs = int(args[i + 1])
-        del args[i:i + 2]
+def load(spec):
     ns = {}
     with open(spec) as f:
         exec(f.read(), ns)
-    M, SUITES, EQUIV = ns["M"], ns["SUITES"], ns.get("EQUIVALENT", {})
-    targets = ns.get("TARGETS", ["build/warmc"])
-    sources = ns.get("SOURCES", ["src"])
-    own = ns.get("OWN", [])
-    names = args or list(M)
-    orig, stale = {}, []
+    return ns
+
+
+def first_error(out):
+    """what the compiler said first, of all that make printed"""
+    return next((l for l in out.splitlines() if "error" in l), out[-160:]).strip()[:200]
+
+
+def misfits(M, names, orig):
+    """What of the named mutants' texts does not occur once; orig: the files
+    read, by path"""
+    stale = []
     for n in names:
         path, edits = M[n]
         if path not in orig:
@@ -252,6 +254,43 @@ def main():
             if orig[path].count(a) != 1:
                 stale.append("%s: %s occurs %d times in %s"
                              % (n, a.splitlines()[0].strip()[:60], orig[path].count(a), path))
+    return stale
+
+
+def check(specs):
+    """--check"""
+    orig, n, rc = {}, 0, 0
+    for spec in specs or sorted(glob.glob(os.path.join(HERE, "mutants", "*.py"))):
+        M = load(spec)["M"]
+        n += len(M)
+        for l in misfits(M, list(M), orig):
+            print("mutants: %s no longer fits the source: %s" % (os.path.basename(spec), l))
+            rc = 1
+    if not rc:
+        print("mutants: the texts of %d mutants occur once each in the source" % n)
+    return rc
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--check":
+        return check(args[1:])
+    if not args or args[0].startswith("-"):
+        sys.exit(__doc__)
+    spec = args.pop(0)
+    jobs = 4
+    if "-j" in args:
+        i = args.index("-j")
+        jobs = int(args[i + 1])
+        del args[i:i + 2]
+    ns = load(spec)
+    M, SUITES, EQUIV = ns["M"], ns["SUITES"], ns.get("EQUIVALENT", {})
+    targets = ns.get("TARGETS", ["build/warmc"])
+    sources = ns.get("SOURCES", ["src"])
+    own = ns.get("OWN", [])
+    names = args or list(M)
+    orig = {}
+    stale = misfits(M, names, orig)
     if stale:
         sys.exit("mutate: the spec no longer fits the source\n  " + "\n  ".join(stale))
     t0 = time.time()
@@ -263,6 +302,25 @@ def main():
     print("%d workers built in %.0fs" % (jobs, time.time() - t0), flush=True)
     free = list(workers)
     lock = threading.Lock()
+
+    def suite(w, cmd, env):
+        return sh(cmd, w, dict(env, BUILD="build", WARMC_TESTCACHE_REFS_ONLY="1"))
+
+    def unmutated(one):
+        label, cmd, env = one
+        with lock:
+            w = free.pop()
+        try:
+            rc, out = suite(w, cmd, env)
+            return "%s:\n%s" % (label, out[-2000:]) if rc else None
+        finally:
+            with lock:
+                free.append(w)
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        failing = [x for x in ex.map(unmutated, SUITES) if x]
+    if failing:
+        sys.exit("mutate: a suite fails without any mutant, and would kill them all\n" + "\n".join(failing))
 
     def one(n):
         with lock:
@@ -278,11 +336,11 @@ def main():
             t = time.time()
             rc, out = sh(["make", "BUILD=build", "CFLAGS=" + CFLAGS] + targets, w)
             if rc:
-                res, killed = "does not build: " + out[-160:].replace("\n", " "), True
+                res, killed = "DOES NOT BUILD: " + first_error(out), None
             else:
                 res, killed = [], False
                 for label, cmd, env in SUITES:
-                    rc, out = sh(cmd, w, dict(env, BUILD="build", WARMC_TESTCACHE_REFS_ONLY="1"))
+                    rc, out = suite(w, cmd, env)
                     res.append("%s:%s" % (label, "KILL" if rc else "pass"))
                     if rc:
                         killed = True
@@ -300,14 +358,18 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         results = list(ex.map(one, names))
     trim_start()
-    survivors = [n for n, killed in results if not killed]
+    broken = [n for n, killed in results if killed is None]
+    survivors = [n for n, killed in results if killed is False]
     bad = [n for n in survivors if n not in EQUIV]
-    print("--- %d mutants in %.0fs: %d killed, %d equivalent, %d survive"
-          % (len(names), time.time() - t0, len(names) - len(survivors),
-             len(survivors) - len(bad), len(bad)))
+    print("--- %d mutants in %.0fs: %d killed, %d equivalent, %d survive%s"
+          % (len(names), time.time() - t0, len(names) - len(survivors) - len(broken),
+             len(survivors) - len(bad), len(bad),
+             ", %d do not build and test nothing" % len(broken) if broken else ""))
+    for n in broken:
+        print("  %-18s DOES NOT BUILD" % n)
     for n in survivors:
         print("  %-18s %s" % (n, EQUIV.get(n, "SURVIVES")))
-    return 1 if bad else 0
+    return 1 if bad or broken else 0
 
 
 if __name__ == "__main__":
