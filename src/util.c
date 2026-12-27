@@ -197,7 +197,7 @@ typedef struct { size_t size; size_t bucket; } XHdr;
    a third of it for a large function, at no measurable cost in time.  A
    mapped block past the size classes keeps its mapping's length in bucket,
    which is then above XB_MAX; bucket 0 is a block from malloc. */
-#ifdef _WIN32
+#if defined(_WIN32) || EXACT_BLOCKS
 #define XB_MAP (XB_MAX + 1)
 #else
 #define XB_MAP 18
@@ -287,7 +287,7 @@ static _Thread_local XCache g_xc;
 #define XBATCH_BYTES ((size_t)64 << 10)
 #define XBATCH_MAX 16u
 _Static_assert(XNUNITS == ((size_t)1 << XMETA_ORDER), "the tags fill the chunk's first block");
-_Static_assert(XB_MAP <= XB_CHUNK, "a chunk holds a block of every class it serves");
+_Static_assert(EXACT_BLOCKS || XB_MAP <= XB_CHUNK, "a chunk holds a block of every class it serves");
 
 /* A heap: its free blocks by order, its chunks, and how many of them
    nothing is allocated from.  There are two.  The second is for what
@@ -530,7 +530,7 @@ void xheap_end(void) {
 #define XHOLD_MAX ((size_t)1 << 20)
 
 static unsigned xbucket(size_t need) {
-  if (need > ((size_t)1 << XB_MAX)) return 0;
+  if (EXACT_BLOCKS || need > ((size_t)1 << XB_MAX)) return 0;
   if (need <= ((size_t)1 << XB_MIN)) return XB_MIN;
   return 64u - (unsigned)__builtin_clzll((unsigned long long)need - 1);
 }

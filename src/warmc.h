@@ -50,6 +50,20 @@ void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
 void xfree(void *p);
 void xcache_release(void);
+/* Under AddressSanitizer a block is one of malloc's own, as long as was
+   asked for, and so is every array of the IR (ir.c): what is read past its
+   end is reported, where in a size class or an arena's chunk it is only the
+   block's rest or the next array */
+#if defined(__SANITIZE_ADDRESS__)
+#define EXACT_BLOCKS 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EXACT_BLOCKS 1
+#endif
+#endif
+#ifndef EXACT_BLOCKS
+#define EXACT_BLOCKS 0
+#endif
 /* what xmalloc takes from the system, from a heap of its own until
    xheap_end destroys it, every block in it (util.c) */
 void xheap_begin(void);

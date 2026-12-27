@@ -13,7 +13,11 @@
 # So: compile everything with build/warmc-asan and let the sanitizer speak.
 # Both front ends are exercised -- the .wat fixtures go in as text, the .wasm
 # in build/testrun as binary -- and -O2 is used throughout because the passes
-# that own two of those three bugs do not run below it.
+# that own two of those three bugs do not run below it.  The optimiser's own
+# cases go in at -O2 and at -O3, which has passes of its own.  Every block of
+# such a build is one of malloc's own (EXACT_BLOCKS, src/warmc.h).
+#
+#   ASAN_ONLY="NAME ..." ./test/run_asan.sh    # the inputs of these names
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -82,12 +86,13 @@ skip=" ${CHECK_SKIP_CASES:-} " skipped=""
 left_out() {
   local b
   b=$(basename "$1"); b=${b%.*}
+  [ -n "${ASAN_ONLY:-}" ] && [[ " $ASAN_ONLY " != *" $b "* ]] && return 0
   case "$1" in test/cases/*.wat|"$BUILD"/testrun/*.wasm) ;; *) return 1 ;; esac
   [[ "$skip" == *" $b "* ]] || return 1
   [[ " $skipped " == *" $b "* ]] || skipped="${skipped:+$skipped }$b"
 }
 inputs=()
-for d in test/cases test/cases_gc test/cases_traps test/cases_relaxed test/wasi; do
+for d in test/cases test/cases_gc test/cases_traps test/cases_relaxed test/cases_opt test/wasi; do
   [ -d "$d" ] || continue
   for f in "$d"/*.wat; do [ -e "$f" ] && ! left_out "$f" && inputs+=("$f"); done
 done
@@ -97,7 +102,7 @@ for f in "$BUILD"/testrun/*.wasm; do [ -e "$f" ] && ! left_out "$f" && inputs+=(
 # returns before the link plan and before any compiling.  A component's core
 # modules reach ir_build by a different road from a core module named on the
 # command line, and the one thing that road did not do was validate them.
-for f in "$BUILD"/components/*.wasm; do [ -e "$f" ] && inputs+=("$f"); done
+for f in "$BUILD"/components/*.wasm; do [ -e "$f" ] && ! left_out "$f" && inputs+=("$f"); done
 
 # Each input at every level, but where the levels add nothing: the binary in
 # build/testrun of a fixture that is here as text (whose text goes through
@@ -117,6 +122,7 @@ for input in "${inputs[@]}"; do
       for d in test/cases test/cases_gc test/cases_traps test/cases_relaxed test/wasi; do
         [ -e "$d/$b.wat" ] && levels=$first
       done ;;
+    test/cases_opt/*.wat) levels=${ASAN_LEVELS:--O2 -O3} ;;
   esac
   for level in $levels; do printf '%s\0%s\0' "$input" "$level" >>"$pairs"; want=$((want + 1)); done
 done
@@ -144,4 +150,4 @@ fail=$(grep -c '^FAIL' "$results")
 grep -v '^ok$' "$results"
 [ -n "$skipped" ] && echo "asan: skipped (CHECK_SKIP_CASES): $skipped"
 echo "asan: $pass compiled clean, $fail failed (${#inputs[@]} inputs)"
-[ "$fail" -eq 0 ] && [ "$pass" -eq "$want" ]
+[ "$fail" -eq 0 ] && [ "$want" -gt 0 ] && [ "$pass" -eq "$want" ]

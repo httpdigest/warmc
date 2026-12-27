@@ -50,12 +50,12 @@ struct IrChunk { struct IrChunk *next; size_t cap; };
    of the arena unused: 4 GB of chunks for 2 GB asked for over the compile
    of Go's net/http server, and one function of zig's divmod 37 MB. */
 void *ir_alloc(IrFunc *f, size_t n) {
-  n = IR_ALIGN(n);
-  if (n > f->bump_left) {
+  if (!EXACT_BLOCKS) n = IR_ALIGN(n);
+  if (EXACT_BLOCKS || n > f->bump_left) {
     size_t want = IR_CHUNK_FIRST;
     if (f->bump_cap) want = f->bump_cap * 2 > IR_CHUNK_MAX ? IR_CHUNK_MAX : f->bump_cap * 2;
     size_t cap = n + sizeof(struct IrChunk);
-    bool own = cap > want / 4;
+    bool own = EXACT_BLOCKS || cap > want / 4;
     if (!own) cap = want;
     cap = xmalloc_fit(cap);
     struct IrChunk *c = xmalloc(cap);
