@@ -55,6 +55,11 @@ after themselves:
 
     ;; loop: FUNCTION REGEX=N
 
+or, with x64, of its x86-64 code at -O2, in an object for Windows, which
+every host's warmc makes -- where only a run there would tell:
+
+    ;; x64: FUNCTION REGEX=N
+
 and with what flags besides the levels the module is compiled -- on its own,
 every call checked against that too -- for a pass a flag the levels never
 give would expose:
@@ -104,7 +109,7 @@ CHECKED = "-O2 checked"
 RUN_TIMEOUT = float(os.environ.get("WARMC_RUN_TIMEOUT", "30"))
 RUN_LINE = re.compile(r"^;; run(?: (-O[0-3]))?: (\S+)((?: \S+)*) => (.*)$")
 STATS_LINE = re.compile(r"^;; stats(?: (-O[0-3]))?((?: -(?:c|f[a-z0-9-]+))*)( a64)?: (.*)$")
-SHAPE_LINE = re.compile(r"^;; (shape|late|last|loop): (\S+) (.*)=(\d+)$")
+SHAPE_LINE = re.compile(r"^;; (shape|late|last|loop|x64): (\S+) (.*)=(\d+)$")
 FLAGS_LINE = re.compile(r"^;; flags: (.+)$")
 OBJDUMP = shutil.which("llvm-objdump") or shutil.which("objdump")
 # the shapes are in Apple's syntax for vectors, add.4s v0, v1, v2, which an
@@ -158,11 +163,12 @@ def flag_sets(path):
     return out
 
 
-def shapes(path):
+def shapes(path, x64=False):
+    """a module's shape lines, of its AArch64 code or of its x86-64 code"""
     out = []
     for line in open(path):
         m = SHAPE_LINE.match(line.rstrip("\n"))
-        if m:
+        if m and (m.group(1) == "x64") == x64:
             out.append((m.group(2), m.group(3), int(m.group(4)), m.group(1)))
     return out
 
@@ -283,7 +289,7 @@ def shape_fails(name, funcs, want, alone=False):
         if got != n:
             fails.append("%s -O2: %s has %d instructions%s matching %s, not %d"
                          % (name, fn, got, {"late": " after its ret", "last": " after its last ret",
-                                            "loop": " in its loops"}.get(late, ""),
+                                            "loop": " in its loops", "x64": " for x86-64"}.get(late, ""),
                             pat, n))
     return fails
 
@@ -344,6 +350,20 @@ def check_all(cases, build, warmc, target, run, tmp):
                            % (name, level, " ".join(have) or "nothing", w))
         return out
 
+    def x64_shaped(job):
+        (name, c), wasm = job
+        want = shapes(c, x64=True)
+        if not want:
+            return []
+        obj = os.path.join(tmp, name + ".obj")
+        r = subprocess.run([warmc, "-O2", "--target", "windows", "-c", "-o", obj, wasm],
+                           capture_output=True, text=True, timeout=120, env=VERIFY)
+        if r.returncode:
+            return ["%s -O2 for x86-64: warmc: %s" % (name, r.stderr.strip()[:300])]
+        dump = functions(subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn", obj],
+                                        capture_output=True, text=True).stdout)
+        return shape_fails(name, dump, want, True)
+
     def launch(argv):
         try:
             p = hostbuild.run_program(run + argv, RUN_TIMEOUT)
@@ -378,6 +398,9 @@ def check_all(cases, build, warmc, target, run, tmp):
                 for lv, want in stats(nc[1]).items()]
         for f in ex.map(counted, jobs):
             fails += f
+        if OBJDUMP:
+            for f in ex.map(x64_shaped, zip(names, wasms)):
+                fails += f
         runs = []
         for level in LEVELS + [CHECKED]:
             exe, f = progs[level]

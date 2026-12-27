@@ -3689,8 +3689,10 @@ static void emit_prologue(Isel *s, Buf *b) {
   bool clash = false;
   {
     int ni = 1, nf = 0;
-    int dst[64], nd = 0, src_of[64];
-    for (uint32_t i = 0; i < f->sig->nparams && i < 64; i++) {
+    /* x1-x7 and v0-v7: a parameter arrives in one wherever it stands in
+       the signature, behind a hundred of the other kind too */
+    int dst[16], nd = 0, src_of[16];
+    for (uint32_t i = 0; i < f->sig->nparams; i++) {
       ValType t = f->sig->params[i];
       int fp = vt_is_vec_reg(t);
       int src = -1;
