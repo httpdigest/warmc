@@ -27602,8 +27602,11 @@ static bool slp_cross(IrFunc *f, const Block *b, uint32_t from, uint32_t to, Ref
         return false;
       continue;
     }
-    /* a vector loop's loads, which ir_has_no_effect passes */
-    if ((in->op == I_VLOAD || in->op == I_VLDN) && store) return false;
+    /* a vector loop's */
+    if (in->op == I_VLOAD || in->op == I_VLDN) {
+      if (store) return false;
+      continue;
+    }
     if (!ir_has_no_effect(in)) return false;
   }
   return true;
@@ -27903,7 +27906,7 @@ static void slp_share(IrFunc *f, uint32_t bi, Ref new0) {
   for (uint32_t i = 0; i < b->ninsts; i++) {
     Ref r = b->insts[i];
     const Inst *in = &f->insts[r];
-    if (in->op != I_LOAD && !ir_has_no_effect(in)) writes++;
+    if (in->op != I_LOAD && in->op != I_VLOAD && in->op != I_VLDN && !ir_has_no_effect(in)) writes++;
     if (r < new0) continue;
     if (in->op == I_VSPLAT) v[n++] = (SlpShared){ ir_args(f, r)[0], in->imm2, 0, in->op, 0, i, r };
     if (in->op == I_CONST) v[n++] = (SlpShared){ in->imm, in->imm2, 0, in->op, 0, i, r };

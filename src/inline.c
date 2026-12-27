@@ -1044,8 +1044,8 @@ static bool pinl_rerun_ok(IrFunc *g, Ref v) {
     case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_I31_GET:
     case I_DIVS: case I_DIVU: case I_REMS: case I_REMU:
     case I_TRUNCS: case I_TRUNCU:
-    case I_LOAD: case I_TABLE_GET: case I_MEM_SIZE: case I_TABLE_SIZE:
-    case I_REF_SLOT:
+    case I_LOAD: case I_VLOAD: case I_VLDN: case I_TABLE_GET: case I_MEM_SIZE:
+    case I_TABLE_SIZE: case I_REF_SLOT:
     /* the collector's bad mask; and a check, which traps where the callee
        would first, nothing written before it on the way to a cut */
     case I_GC_BADMASK: case I_TRAP_IF:
@@ -1082,15 +1082,7 @@ static bool pinl_idem_write(IrFunc *g, const uint8_t *ret, uint32_t bi, uint32_t
 
 /* What may stand between a write pinl_sink_to moves and where it goes: no
    effect and no read of memory, which would see the write not yet made. */
-static bool pinl_sink_past(const Inst *in) {
-  switch (in->op) {
-    case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_LOAD: case I_GLOBAL_GET:
-    case I_MEM_SIZE: case I_TABLE_GET: case I_TABLE_SIZE:
-      return false;
-    default:
-      return ir_has_no_effect(in);
-  }
-}
+static bool pinl_sink_past(const Inst *in) { return ir_is_pure(in); }
 
 /* A write the start makes on its way to a cut, whose call of the callee
    would make it again: where it can go instead -- past the rest of its

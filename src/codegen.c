@@ -656,7 +656,7 @@ static bool sw_rerun_ok(const Inst *in) {
     case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_I31_GET:
     case I_DIVS: case I_DIVU: case I_REMS: case I_REMU:
     case I_TRUNCS: case I_TRUNCU:
-    case I_LOAD: case I_MEM_SIZE: case I_REF_SLOT:
+    case I_LOAD: case I_VLOAD: case I_VLDN: case I_MEM_SIZE: case I_REF_SLOT:
     /* the collector's bad mask, which a load barrier tests a ref against */
     case I_GC_BADMASK:
     /* a check, which traps as the whole function's would first */
@@ -669,15 +669,7 @@ static bool sw_rerun_ok(const Inst *in) {
 
 /* What may stand between a write sw_sink_to moves and where it goes: no
    effect, no read of memory -- that would see the write not yet made. */
-static bool sw_sink_past(const Inst *in) {
-  switch (in->op) {
-    case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_LOAD: case I_GLOBAL_GET:
-    case I_MEM_SIZE: case I_TABLE_GET: case I_TABLE_SIZE:
-      return false;
-    default:
-      return ir_has_no_effect(in);
-  }
-}
+static bool sw_sink_past(const Inst *in) { return ir_is_pure(in); }
 
 /* A write the start makes on its way to a cut, which the whole would make
    again: where it can go instead -- past the rest of its block and the

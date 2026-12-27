@@ -120,7 +120,7 @@ M = {
         return false;''', '''      (void)a;'''),
  'x_effect': m('    if (!ir_has_no_effect(in)) return false;\n  }\n  return true;',
                '  }\n  return true;'),
- 'x_vload': m('    if ((in->op == I_VLOAD || in->op == I_VLDN) && store) return false;\n', ''),
+ 'x_vload': m('      if (store) return false;\n      continue;\n', '      continue;\n'),
  # emitting
  'e_const_hi': m('      f->insts[nd->val].imm2 = w[1];\n      return nd->val;', '      return nd->val;'),
  'e_nop_loads': m('    if (uses[nd->lane[j]] == 1) { ir_make_nop(&f->insts[nd->lane[j]]); continue; }',
@@ -131,7 +131,7 @@ M = {
                     '  return a->first < b->first ? -1 : a->first > b->first ? 1 : 0;'),
  'e_share': m('    if (made) slp_share(f, bi, new0);\n', ''),
  'e_share_outer': m('          slp_share(f, out[x].blk, new0);\n', ''),
- 'e_share_writes': m('    if (in->op != I_LOAD && !ir_has_no_effect(in)) writes++;\n', ''),
+ 'e_share_writes': m('    if (in->op != I_LOAD && in->op != I_VLOAD && in->op != I_VLDN && !ir_has_no_effect(in)) writes++;\n', ''),
  'e_nop_args': m('static inline void ir_make_nop(Inst *in) { in->op = I_NOP; in->nargs = 0; }',
                  'static inline void ir_make_nop(Inst *in) { in->op = I_NOP; }', 'src/ir.h'),
  'e_kept': m('      if (!uses[kept.r[x]]) ir_make_nop(&f->insts[kept.r[x]]);', '      (void)kept.r[x];'),
