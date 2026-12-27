@@ -3172,7 +3172,9 @@ static bool pair_is_fpr(IrFunc *f, Ref v) {
 }
 
 /* Does u read a value in reg -- directly, or through an operand folded into
-   it, which is emitted with u and reads its own operands there? */
+   it, which is emitted with u and reads its own operands there, or through a
+   spilled one recomputed at the read from its operands' registers
+   (recomp_read)? */
 static bool pair_reads(Isel *s, Ref u, int reg, bool fp, int depth) {
   IrFunc *f = s->f;
   Inst *un = &f->insts[u];
@@ -3180,7 +3182,8 @@ static bool pair_reads(Isel *s, Ref u, int reg, bool fp, int depth) {
   for (uint32_t t = 0; t < un->nargs; t++) {
     Ref x = ua[t];
     if (s->loc[x] == reg && pair_is_fpr(f, x) == fp) return true;
-    if (((s->folded && s->folded[x]) || (s->walias && s->walias[x])) && depth < 8 &&
+    if (((s->folded && s->folded[x]) || (s->walias && s->walias[x]) ||
+         (s->recomp && s->recomp[x])) && depth < 8 &&
         pair_reads(s, x, reg, fp, depth + 1))
       return true;
   }
