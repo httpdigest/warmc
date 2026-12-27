@@ -808,6 +808,51 @@ static int edge_moves(Isel *s, Edge *e, Move *mv) {
   return n;
 }
 
+/* One move and the same: from the one place to the other, in the one file
+   -- x2 from x0 is not s2 from s0 */
+static bool same_move(const Move *a, const Move *b) {
+  return a->src == b->src && a->dst == b->dst && a->fp == b->fp &&
+         a->wide == b->wide && a->vec == b->vec;
+}
+
+/* The moves both ways out of a branch make, for it to make once, ahead of
+   itself: out of tm and em, the two ways' lists, into hm, and how many.
+   None where one writes the register the branch tests (zreg, LOC_NONE where
+   it tests the flags) or one that another move reads.  A rematerialised move
+   stays on its edge: ahead of the branch it would land between the compare
+   and that, and x64 zeroes a register with an xor that rewrites the flags. */
+static int take_shared_moves(Move *tm, int *tn, Move *em, int *en, Move *hm, int zreg) {
+  int n = 0;
+  for (int i = 0; i < *tn; i++)
+    for (int j = 0; j < *en; j++)
+      if (!tm[i].remat && !em[j].remat && same_move(&tm[i], &em[j])) {
+        hm[n++] = tm[i];
+        break;
+      }
+  Move *way[2] = { tm, em };
+  int *len[2] = { tn, en };
+  for (int i = 0; i < n; i++) {
+    if (same_place(hm[i].dst, move_bank(&hm[i]), zreg, false)) return 0;
+    for (int w = 0; w < 2; w++)
+      for (int j = 0; j < *len[w]; j++) {
+        const Move *m = &way[w][j];
+        if (!m->remat && same_place(m->src, move_bank(m), hm[i].dst, move_bank(&hm[i]))) return 0;
+      }
+  }
+  for (int w = 0; n && w < 2; w++) {
+    int k = 0;
+    for (int j = 0; j < *len[w]; j++) {
+      bool shared = false;
+      for (int i = 0; i < n && !shared; i++)
+        shared = !way[w][j].remat && same_move(&way[w][j], &hm[i]);
+      if (!shared) way[w][k++] = way[w][j];
+    }
+    *len[w] = k;
+  }
+  g_stats.shared_moves += (uint64_t)n;
+  return n;
+}
+
 static void emit_edge(Isel *s, Edge *e) {
   Block *t = &s->f->blocks[e->target];
   if (t->nparams == 0) return;

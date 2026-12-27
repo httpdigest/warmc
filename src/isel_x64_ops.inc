@@ -3011,46 +3011,8 @@ static void emit_block(Isel *s, uint32_t bi, uint32_t next_bi) {
       uint32_t ecap = f->blocks[e->target].nparams + 1;
       Move *tm = xmalloc(tcap * sizeof(Move)), *em = xmalloc(ecap * sizeof(Move));
       int tn = edge_moves(s, t, tm), en = edge_moves(s, e, em);
-      int hoist = 0;
       Move *hm = xmalloc((tcap < ecap ? tcap : ecap) * sizeof(Move));
-      for (int i = 0; i < tn; i++)
-        for (int j = 0; j < en; j++)
-          /* A rematerialised move stays on its edge: hoisted, it would
-             land between the compare and the branch, and x64 zeroes a
-             register with an xor that rewrites the flags. */
-          if (!tm[i].remat && !em[j].remat &&
-              tm[i].src == em[j].src && tm[i].dst == em[j].dst &&
-              tm[i].fp == em[j].fp && tm[i].wide == em[j].wide &&
-              tm[i].vec == em[j].vec) {
-            hm[hoist++] = tm[i];
-            break;
-          }
-      for (int i = 0; i < hoist && hoist; i++) {
-        if (kind != 0 && !hm[i].fp && hm[i].dst == zreg) { hoist = 0; break; }
-        for (int j = 0; j < tn; j++)
-          if (tm[j].src == hm[i].dst && tm[j].dst != hm[i].dst) { hoist = 0; break; }
-        for (int j = 0; hoist && j < en; j++)
-          if (em[j].src == hm[i].dst && em[j].dst != hm[i].dst) { hoist = 0; break; }
-      }
-      if (hoist) {
-        int k = 0;
-        for (int i = 0; i < tn; i++) {
-          bool common = false;
-          for (int j = 0; j < hoist; j++)
-            if (tm[i].src == hm[j].src && tm[i].dst == hm[j].dst) { common = true; break; }
-          if (!common) tm[k++] = tm[i];
-        }
-        tn = k;
-        k = 0;
-        for (int i = 0; i < en; i++) {
-          bool common = false;
-          for (int j = 0; j < hoist; j++)
-            if (em[i].src == hm[j].src && em[i].dst == hm[j].dst) { common = true; break; }
-          if (!common) em[k++] = em[i];
-        }
-        en = k;
-        parallel_copy(s, hm, hoist);
-      }
+      parallel_copy(s, hm, take_shared_moves(tm, &tn, em, &en, hm, kind ? zreg : LOC_NONE));
       xfree(hm);
       bool tmoves = tn != 0, emoves = en != 0;
 

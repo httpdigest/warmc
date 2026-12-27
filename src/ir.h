@@ -995,6 +995,7 @@ typedef struct {
      whose way out moves none, and of those whose way out moves values of
      its own (arm64 isel_ops.inc T_BRIF) */
   uint64_t latch_hoists, latch_both;
+  uint64_t shared_moves;    /* moves both ways out of a branch make, made ahead of it */
   /* calls through a class initializer's global pass_once dropped: through a
      dead one, and where the empty function was certain to be there */
   uint64_t once_dead, once_dominated;
