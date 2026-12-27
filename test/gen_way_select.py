@@ -14,9 +14,9 @@ MEM = bytes([7, 9, 3, 200, 1, 5, 0, 11, 13, 0, 255, 2, 4, 6, 8, 0] + [0] * 16 +
             [7, 0, 0, 1, 9, 0, 0, 0, 1, 0, 1, 2] + [0] * 4)           # 48: wide's halfwords
 
 
-def s32(v):
-    v &= M32
-    return v - (1 << 32) if v >> 31 else v
+def s32(v, w=32):
+    v &= (1 << w) - 1
+    return v - (1 << w) if v >> (w - 1) else v
 
 
 # A scan of bytes that ends at a zero or at the byte looked for, and what it
@@ -399,17 +399,62 @@ def ehmade(c, a):
     return -7 if c == 3 else a + 9 if c else a
 
 
+# What a way picks is an instruction the ways in decide as well, and that is
+# folded before the select is: an and that clears no bit the value has, or an
+# or that sets none it has not, is the value.  The branch that returns bounds
+# x, the one on c has two arms with a store each, which meet at the select.
+FOLD = """  (func $%(n)s (export "%(n)s") (param $x %(t)s) (param $y %(t)s) (param $c i32) (result %(t)s)
+    (if %(out)s (then (return (%(t)s.const -7))))
+    (if (local.get $c)
+      (then (%(t)s.store (i32.const 232) (local.get $y)))
+      (else (%(t)s.store (i32.const 240) (local.get $x))))
+    %(tail)s)
+"""
+BYTE = "(i32.ge_u (local.get $x) (i32.const 256))", lambda x: x >= 256
+HIGH = "(i32.lt_u (local.get $x) (i32.const -256))", lambda x: x < M32 - 255
+WORD = "(i64.gt_u (local.get $x) (i64.const 0xffffffff))", lambda x: x > M32
+BOTH = BYTE[0] + " (then (return (i32.const -7))))\n    (if " + HIGH[0].replace("$x", "$y"), BYTE[1]
+SMALL = [(200, 3, 1), (200, 3, 0), (255, 0x80000001, 4), (0, 0x80000001, 0), (256, 5, 1)]
+LARGE = [(M32, 3, 1), (M32, 3, 0), (M32 - 255, 9, 256), (M32 - 77, 9, 0), (M32 - 256, 5, 1)]
+
+
+def fold(name, tail, pick, bound=BYTE, args=SMALL, t="i32"):
+    """the function name, whose select, tail, picks pick(x, y, c)"""
+    return (name, FOLD % dict(n=name, t=t, out=bound[0], tail=tail),
+            lambda x, y, c: -7 if bound[1](x) else pick(x, y, c), args, 0, t)
+
+
+FOLDS = [
+    fold("foldand", "(select (i32.and (local.get $x) (i32.const 255)) (local.get $y) (local.get $c))",
+         lambda x, y, c: x if c else y),
+    fold("foldand2", "(select (local.get $y) (i32.and (local.get $x) (i32.const 0x3ff)) (local.get $c))",
+         lambda x, y, c: y if c else x),
+    fold("foldor", "(select (i32.or (local.get $x) (i32.const -256)) (local.get $y) (local.get $c))",
+         lambda x, y, c: x if c else y, HIGH, LARGE),
+    fold("foldboth", "(select (i32.and (local.get $x) (i32.const 511)) (i32.or (local.get $y) (i32.const 0x80000000)) (local.get $c))",
+         lambda x, y, c: -7 if y < M32 - 255 else x if c else y, BOTH,
+         [(200, M32 - 9, 1), (200, M32 - 9, 0), (255, M32 - 255, 4), (0, M32, 0), (1, M32 - 256, 0), (256, M32, 1)]),
+    fold("foldlong", "(select (i64.and (local.get $x) (i64.const 0xffffffff)) (local.get $y) (local.get $c))",
+         lambda x, y, c: x if c else y, WORD, [(M32, 3, 1), (M32, 3, 0), (0, 1 << 63, 0), (1 << 32, 5, 1)], "i64"),
+    fold("foldzero", "(select (i32.and (local.get $x) (i32.const -256)) (local.get $y) (local.get $c))",
+         lambda x, y, c: 0 if c else y),
+    fold("foldless", "(select (i32.and (local.get $x) (i32.const 127)) (local.get $y) (local.get $c))",
+         lambda x, y, c: x & 127 if c else y),
+]
+
+
 CSEL = r"\scs(el|inv|inc|neg)\s"
 
 
 def main(path):
     funcs, shapes, runs = [], [], []
 
-    def add(name, wat, model, argsets, csels):
+    def add(name, wat, model, argsets, csels, t="i32"):
         funcs.append(wat)
         shapes.append(";; shape: %s %s=%d" % (name, CSEL, csels))
         for args in argsets:
-            runs.append(";; run: %s %s => i32:%d" % (name, " ".join(str(a) for a in args), s32(model(*args))))
+            runs.append(";; run: %s %s => %s:%d" % (name, " ".join(str(a) for a in args), t,
+                                                    s32(model(*args), int(t[1:]))))
 
     add("find", FIND, find, [(0, 3), (0, 200), (0, 77), (2, 5), (7, 13), (7, 99), (6, 1), (10, 2)], 0)
     add("three", THREE, three, [(0, 5, 9), (4, 5, 9), (7, 100, 3), (10, 1, 2), (11, 7, 0xff)], 0)
@@ -436,6 +481,8 @@ def main(path):
     add("ehconst", EHCONST, ehconst, [(0, 5), (1, 5), (3, 5), (2, 0x80000001)], 0)
     add("ehmade", EHMADE, ehmade, [(0, 5), (1, 5), (3, 5), (2, 0x80000001)], 0)
     add("ehresult", EHRESULT, ehresult, [(0, 5), (1, 5), (0, 3), (1, 3), (0, 0x80000001)], 0)
+    for a in FOLDS:
+        add(*a)
     data = "".join("\\%02x" % b for b in MEM)
     with open(path, "w") as f:
         f.write(HEAD + "\n".join(shapes) + "\n;;\n" + "\n".join(runs) +
@@ -490,8 +537,14 @@ HEAD = """;; A select whose condition each way into its block decides is what th
 ;;   ehmade    and what it picks, made in the select's block, is too
 ;;   ehresult  what one way picks is made of a call's result: on the way
 ;;             that begins after the call
+;;   foldand foldand2 foldor foldlong
+;;             what one way picks is an and or an or that the ways in fold
+;;             to its operand: that operand is handed on
+;;   foldboth  each way picks one of those
+;;   foldzero  one folded to a constant: that way's own
+;;   foldless  an and that clears a bit the value may have: made on its way
 ;;
-;; stats -O2: way_selects=14 way_select_made=5
+;; stats -O2: way_selects=21 way_select_made=6 way_folds=7
 ;; stats -O2 -fno-fold: way_selects=0
 """
 

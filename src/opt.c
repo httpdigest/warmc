@@ -8290,7 +8290,9 @@ static bool pass_bit_facts(IrFunc *f) {
       const BfSel *d = &sl[j];
       Inst *in = &f->insts[d->v];
       if (in->op != I_SELECT) continue;
-      Ref arm[2] = { ir_args(f, d->v)[0], ir_args(f, d->v)[1] };
+      /* (an arm that one of the folds above took for its operand is that
+         operand, made above the block) */
+      Ref arm[2] = { ir_resolve(f, ir_args(f, d->v)[0]), ir_resolve(f, ir_args(f, d->v)[1]) };
       Ref to = arm[d->take[0]];
       if (d->param) {
         to = ir_add_param(f, d->bi, (ValType)in->type);

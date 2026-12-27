@@ -37,8 +37,14 @@
 ;;   ehmade    and what it picks, made in the select's block, is too
 ;;   ehresult  what one way picks is made of a call's result: on the way
 ;;             that begins after the call
+;;   foldand foldand2 foldor foldlong
+;;             what one way picks is an and or an or that the ways in fold
+;;             to its operand: that operand is handed on
+;;   foldboth  each way picks one of those
+;;   foldzero  one folded to a constant: that way's own
+;;   foldless  an and that clears a bit the value may have: made on its way
 ;;
-;; stats -O2: way_selects=14 way_select_made=5
+;; stats -O2: way_selects=21 way_select_made=6 way_folds=7
 ;; stats -O2 -fno-fold: way_selects=0
 ;; shape: find \scs(el|inv|inc|neg)\s=0
 ;; shape: three \scs(el|inv|inc|neg)\s=0
@@ -62,6 +68,13 @@
 ;; shape: ehconst \scs(el|inv|inc|neg)\s=0
 ;; shape: ehmade \scs(el|inv|inc|neg)\s=0
 ;; shape: ehresult \scs(el|inv|inc|neg)\s=0
+;; shape: foldand \scs(el|inv|inc|neg)\s=0
+;; shape: foldand2 \scs(el|inv|inc|neg)\s=0
+;; shape: foldor \scs(el|inv|inc|neg)\s=0
+;; shape: foldboth \scs(el|inv|inc|neg)\s=0
+;; shape: foldlong \scs(el|inv|inc|neg)\s=0
+;; shape: foldzero \scs(el|inv|inc|neg)\s=0
+;; shape: foldless \scs(el|inv|inc|neg)\s=0
 ;;
 ;; run: find 0 3 => i32:2
 ;; run: find 0 200 => i32:3
@@ -176,6 +189,41 @@
 ;; run: ehresult 0 3 => i32:-7
 ;; run: ehresult 1 3 => i32:-7
 ;; run: ehresult 0 2147483649 => i32:-2147483634
+;; run: foldand 200 3 1 => i32:200
+;; run: foldand 200 3 0 => i32:3
+;; run: foldand 255 2147483649 4 => i32:255
+;; run: foldand 0 2147483649 0 => i32:-2147483647
+;; run: foldand 256 5 1 => i32:-7
+;; run: foldand2 200 3 1 => i32:3
+;; run: foldand2 200 3 0 => i32:200
+;; run: foldand2 255 2147483649 4 => i32:-2147483647
+;; run: foldand2 0 2147483649 0 => i32:0
+;; run: foldand2 256 5 1 => i32:-7
+;; run: foldor 4294967295 3 1 => i32:-1
+;; run: foldor 4294967295 3 0 => i32:3
+;; run: foldor 4294967040 9 256 => i32:-256
+;; run: foldor 4294967218 9 0 => i32:9
+;; run: foldor 4294967039 5 1 => i32:-7
+;; run: foldboth 200 4294967286 1 => i32:200
+;; run: foldboth 200 4294967286 0 => i32:-10
+;; run: foldboth 255 4294967040 4 => i32:255
+;; run: foldboth 0 4294967295 0 => i32:-1
+;; run: foldboth 1 4294967039 0 => i32:-7
+;; run: foldboth 256 4294967295 1 => i32:-7
+;; run: foldlong 4294967295 3 1 => i64:4294967295
+;; run: foldlong 4294967295 3 0 => i64:3
+;; run: foldlong 0 9223372036854775808 0 => i64:-9223372036854775808
+;; run: foldlong 4294967296 5 1 => i64:-7
+;; run: foldzero 200 3 1 => i32:0
+;; run: foldzero 200 3 0 => i32:3
+;; run: foldzero 255 2147483649 4 => i32:0
+;; run: foldzero 0 2147483649 0 => i32:-2147483647
+;; run: foldzero 256 5 1 => i32:-7
+;; run: foldless 200 3 1 => i32:72
+;; run: foldless 200 3 0 => i32:3
+;; run: foldless 255 2147483649 4 => i32:127
+;; run: foldless 0 2147483649 0 => i32:-2147483647
+;; run: foldless 256 5 1 => i32:-7
 
 (module
   (type $t1 (func (param i32)))
@@ -420,4 +468,47 @@
         (if (local.get $c) (then (i32.store8 (i32.const 231) (local.get $a))))
         (return (select (local.get $a) (i32.add (local.get $r) (i32.const 9)) (local.get $c)))))
     (i32.const -7))
+  (func $foldand (export "foldand") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.ge_u (local.get $x) (i32.const 256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (i32.and (local.get $x) (i32.const 255)) (local.get $y) (local.get $c)))
+  (func $foldand2 (export "foldand2") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.ge_u (local.get $x) (i32.const 256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (local.get $y) (i32.and (local.get $x) (i32.const 0x3ff)) (local.get $c)))
+  (func $foldor (export "foldor") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.lt_u (local.get $x) (i32.const -256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (i32.or (local.get $x) (i32.const -256)) (local.get $y) (local.get $c)))
+  (func $foldboth (export "foldboth") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.ge_u (local.get $x) (i32.const 256)) (then (return (i32.const -7))))
+    (if (i32.lt_u (local.get $y) (i32.const -256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (i32.and (local.get $x) (i32.const 511)) (i32.or (local.get $y) (i32.const 0x80000000)) (local.get $c)))
+  (func $foldlong (export "foldlong") (param $x i64) (param $y i64) (param $c i32) (result i64)
+    (if (i64.gt_u (local.get $x) (i64.const 0xffffffff)) (then (return (i64.const -7))))
+    (if (local.get $c)
+      (then (i64.store (i32.const 232) (local.get $y)))
+      (else (i64.store (i32.const 240) (local.get $x))))
+    (select (i64.and (local.get $x) (i64.const 0xffffffff)) (local.get $y) (local.get $c)))
+  (func $foldzero (export "foldzero") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.ge_u (local.get $x) (i32.const 256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (i32.and (local.get $x) (i32.const -256)) (local.get $y) (local.get $c)))
+  (func $foldless (export "foldless") (param $x i32) (param $y i32) (param $c i32) (result i32)
+    (if (i32.ge_u (local.get $x) (i32.const 256)) (then (return (i32.const -7))))
+    (if (local.get $c)
+      (then (i32.store (i32.const 232) (local.get $y)))
+      (else (i32.store (i32.const 240) (local.get $x))))
+    (select (i32.and (local.get $x) (i32.const 127)) (local.get $y) (local.get $c)))
 )

@@ -65,6 +65,8 @@ M = {
  'take_first': m(TAKE, '              d.q[d.ne] = q; d.s[d.ne] = s; d.take[d.ne] = 0;'),
  'mask_low': m('              kw->mask = 0xffffffffu;\n              kw->def = f->insts[x].block;', '              kw->mask = 0xffu;\n              kw->def = f->insts[x].block;'),
  # what is made of it
+ 'folded_first': m('ir_resolve(f, ir_args(f, d->v)[0]), ', 'ir_args(f, d->v)[0], '),
+ 'folded_second': m('ir_resolve(f, ir_args(f, d->v)[1]) };', 'ir_args(f, d->v)[1] };'),
  'one_edge': m('        for (uint32_t e = 0; e < d->ne; e++) {\n          Ref g = arm[d->take[e]];', '        for (uint32_t e = 0; e < 1; e++) {\n          Ref g = arm[d->take[e]];'),
  'select_stays': m('      ir_replace(f, d->v, to);\n      ir_make_nop(&f->insts[d->v]);\n      g_stats.way_selects++;', '      g_stats.way_selects++;'),
  'count': m('      ir_make_nop(&f->insts[d->v]);\n      g_stats.way_selects++;', '      ir_make_nop(&f->insts[d->v]);'),
