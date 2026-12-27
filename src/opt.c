@@ -21375,17 +21375,15 @@ static bool lh_merge_down(IrFunc *f, uint32_t hb) {
     b->insts[b->ninsts++] = tb->insts[i];
     f->insts[tb->insts[i]].block = hb;
   }
-  b->nsuccs = 0;
   b->term = tb->term;
   b->term_arg = tb->term_arg;
   b->term_imm = tb->term_imm;
   b->nret = tb->nret;
   b->ret_args = tb->ret_args;
   tb->ret_args = NULL; tb->nret = 0;
-  for (uint32_t i = 0; i < tb->nsuccs; i++)
-    ir_add_edge(f, hb, tb->succs[i].target, tb->succs[i].args,
-                tb->succs[i].nargs);
-  tb->nsuccs = 0;
+  /* the ways out as they are, a handler's still a handler's */
+  b->succs = tb->succs; b->nsuccs = tb->nsuccs; b->cap_succs = tb->cap_succs;
+  tb->succs = NULL; tb->nsuccs = tb->cap_succs = 0;
   tb->ninsts = 0;
   tb->term = T_NONE;
   tb->reachable = false;

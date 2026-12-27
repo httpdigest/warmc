@@ -16,9 +16,15 @@
 ;;            guard goes, its compare with it
 ;;   leavesi  leaves with the counter thrown: before the loop it is what the
 ;;            loop starts with
+;;   thrown   a guard that traps, and behind it a throw caught in the loop:
+;;            the guard goes, and what is left of its block is one with the
+;;            throw's, whose way to the handler goes with it
+;;   called   the same with a call that throws what is odd
 ;;
 ;; loop: leaves \scmp\s+w\d+, #0x3\b=0
 ;; loop: leavesi \scmp\s+w\d+, #0x3\b=0
+;; loop: thrown \scmp\s+w\d+, #0x3\b=0
+;; loop: called \scmp\s+w\d+, #0x3\b=0
 ;;
 ;; run: caught 5 9 => i32:505
 ;; run: caught 5 4 => i32:505
@@ -89,13 +95,23 @@
 ;; run: leavesi 9 3 => i32:18
 ;; run: leavesi 12 3 => i32:12
 ;; run: leavesi 15 -1 => i32:30
+;; run: thrown 1 3 => i32:10
+;; run: thrown 4 1 => i32:46
+;; run: thrown 0 -5 => i32:10
+;; run: thrown 7 3 => i32:91
+;; run: thrown 2 4 => trap: unreachable
+;; run: called 1 3 => i32:1001
+;; run: called 2 0 => i32:1001
+;; run: called 5 -7 => i32:3009
+;; run: called 8 3 => i32:4016
+;; run: called 3 4 => trap: unreachable
 (module
   (type $t2 (func (param i32 i32) (result i32)))
   (type $t1 (func (param i32)))
   (tag $e (param i32))
   (memory 1)
   (data (i32.const 4) "\01\00\00\00\02")
-  (table 3 funcref)
+  (table 9 funcref)
   (elem (i32.const 0) $leaves $leavesi $odd)
   ;; the three are called through the table at an index read from memory, which
   ;; keeps them out of line; this one throws what is odd
@@ -208,4 +224,30 @@
         (return (call_indirect (type $t2) (local.get $n) (local.get $k) (i32.load (i32.const 4)))))
       (unreachable))
     (local.set $n) (i32.sub (i32.const -1000) (local.get $n)))
+  (func $thrown (export "thrown") (param $n i32) (param $k i32) (result i32)
+    (local $i i32) (local $s i32) (local $r i32)
+    (loop $l
+      (if (i32.gt_s (local.get $k) (i32.const 3)) (then (unreachable)))
+      (block $h (result i32 exnref)
+        (try_table (catch_ref $e $h) (throw $e (local.get $i)))
+        (unreachable))
+      (global.set $last)
+      (local.set $r)
+      (local.set $s (i32.add (local.get $s) (i32.add (local.get $r) (i32.const 10))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.get $i) (local.get $n))))
+    (local.get $s))
+  (func $called (export "called") (param $n i32) (param $k i32) (result i32)
+    (local $s i32) (local $r i32)
+    (loop $l
+      (if (i32.gt_s (local.get $k) (i32.const 3)) (then (unreachable)))
+      (block $next
+        (block $h (result i32)
+          (try_table (catch $e $h)
+            (call_indirect (type $t1) (local.get $n) (i32.load (i32.const 8))))
+          (br $next))
+        (local.set $r)
+        (local.set $s (i32.add (local.get $s) (i32.add (local.get $r) (i32.const 1000)))))
+      (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (local.get $s))
 )
