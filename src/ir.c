@@ -1995,6 +1995,8 @@ uint64_t ir_value_max(IrFunc *f, Ref v, int depth) {
       if (b->npreds > 4) return all;
       uint64_t r = 0;
       for (uint32_t pi = 0; pi < b->npreds; pi++) {
+        /* (a table's block is listed once for each of its ways here) */
+        if (pi && b->preds[pi] == b->preds[pi - 1]) continue;
         Block *pb = &f->blocks[b->preds[pi]];
         bool seen = false;
         for (uint32_t si = 0; si < pb->nsuccs; si++) {
@@ -2115,7 +2117,9 @@ static uint64_t kb_compute(IrFunc *f, Ref v, int depth) {
       for (uint32_t i = 0; i < b->nparams; i++) if (b->params[i] == v) k = i;
       if (k == b->nparams || b->npreds == 0) return all;
       uint64_t r = 0;
-      for (uint32_t pi = 0; pi < b->npreds; pi++) {
+      for (uint32_t pi = 0; pi < b->npreds && r != all; pi++) {
+        /* (a table's block is listed once for each of its ways here) */
+        if (pi && b->preds[pi] == b->preds[pi - 1]) continue;
         Block *pb = &f->blocks[b->preds[pi]];
         bool seen = false;
         for (uint32_t si = 0; si < pb->nsuccs; si++) {
@@ -2333,6 +2337,8 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, SgWalk *W) {
       while (q < b->nparams && b->params[q] != x) q++;
       if (q == b->nparams || !b->npreds) return false;
       for (uint32_t pk = 0; pk < b->npreds; pk++) {
+        /* (a table's block is listed once for each of its ways here) */
+        if (pk && b->preds[pk] == b->preds[pk - 1]) continue;
         const Block *pb = &f->blocks[b->preds[pk]];
         for (uint32_t si = 0; si < pb->nsuccs; si++) {
           const Edge *e = &pb->succs[si];

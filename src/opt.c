@@ -7752,15 +7752,18 @@ static void kw_in(KWay *w, uint32_t y, KSet *r) {
   w->st[h] = 1;
   KSet acc = {0}, e;
   bool ok = true;
-  for (uint32_t pk = 0; pk < f->blocks[y].npreds && ok; pk++) {
-    uint32_t q = f->blocks[y].preds[pk];
-    bool seen = false;
-    for (uint32_t pj = 0; pj < pk; pj++) seen |= f->blocks[y].preds[pj] == q;
-    if (seen || q >= f->nblocks || !f->blocks[q].reachable) continue;
+  for (uint32_t pk = 0; pk < yb->npreds && ok; pk++) {
+    uint32_t q = yb->preds[pk];
+    /* (a table's block is listed once for each of its ways here, together) */
+    while (pk + 1 < yb->npreds && yb->preds[pk + 1] == q) pk++;
+    if (q >= f->nblocks || !f->blocks[q].reachable) continue;
     for (uint32_t s = 0; s < f->blocks[q].nsuccs && ok; s++) {
       if (f->blocks[q].succs[s].target != y) continue;
       kw_edge(w, q, s, &e);
       ok = ks_union(&acc, &e, w->mask);
+      /* any value there is: q's other ways add none, and this is asked for
+         each way out of a table as wide */
+      if (acc.hi[0] - acc.lo[0] == w->mask) break;
     }
   }
   if (ok) *r = acc;
@@ -17602,29 +17605,35 @@ static IrOp bv_mirror(IrOp op) {
    a constant of at most 64, or p itself, or a param of a block of the loop
    (not the header) whose every way in gives one: a counter that steps up,
    or stays, each way round (mergeSort's i, i + 1 in one arm, i in the
-   other) */
-#define BV_MONO_DEPTH 4
+   other).  Each such param is asked once, however many ways hand it on: the
+   first no ends the walk, so one asked before has given no no.  As many of
+   them as the prover looks through (RP_DEPTH), which has to follow. */
+#define BV_MONO_PARAMS 16
+typedef struct { Ref x[BV_MONO_PARAMS]; uint32_t n; } BvMono;
 static bool bv_mono(IrFunc *f, Ref x, Ref p, uint32_t hb, const uint8_t *inloop, uint32_t nb0,
-                    int depth) {
+                    BvMono *M) {
   x = ir_resolve(f, x);
   int64_t c;
   if (rp_lin(f, x, &c) == p && c >= 0 && c <= 64) return true;
   const Inst *in = &f->insts[x];
-  if (depth <= 0 || in->op != I_PARAM || in->block == hb || in->block >= nb0 ||
-      !inloop[in->block])
+  if (in->op != I_PARAM || in->block == hb || in->block >= nb0 || !inloop[in->block])
     return false;
+  for (uint32_t i = 0; i < M->n; i++) if (M->x[i] == x) return true;
+  if (M->n == BV_MONO_PARAMS) return false;
+  M->x[M->n++] = x;
   const Block *B = &f->blocks[in->block];
   int k = gc_param_index(B, x);
   if (k < 0 || !B->npreds) return false;
   for (uint32_t q = 0; q < B->npreds; q++) {
     uint32_t pb = B->preds[q];
+    if (q && pb == B->preds[q - 1]) continue;
     if (pb >= nb0 || !inloop[pb]) return false;
     const Block *P = &f->blocks[pb];
     for (uint32_t s = 0; s < P->nsuccs; s++) {
       const Edge *e = &P->succs[s];
       if (e->target != in->block) continue;
       if (e->eh || (uint32_t)k >= e->nargs ||
-          !bv_mono(f, e->args[k], p, hb, inloop, nb0, depth - 1))
+          !bv_mono(f, e->args[k], p, hb, inloop, nb0, M))
         return false;
     }
   }
@@ -17690,8 +17699,9 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       /* or one each way round steps up by a constant, or leaves, that is
          tested at the loop's top (bv_mono): the prover takes its range
          round the loop itself, from the copy's tests */
-      if (warmc_getenv("WARMC_NO_BV_MONO") ||
-          !bv_mono(f, back->args[pi], p, hb, inloop, nb0, BV_MONO_DEPTH))
+      BvMono M;
+      M.n = 0;
+      if (warmc_getenv("WARMC_NO_BV_MONO") || !bv_mono(f, back->args[pi], p, hb, inloop, nb0, &M))
         continue;
       mono = true;
       step = 1;

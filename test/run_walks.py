@@ -1,14 +1,32 @@
 """The time the walks over the ways into a block take.
 
 What is known of a value that a block is handed is what is known of it on
-every way in.  Each way hands on a value of the block before, which has ways
-in of its own, so a walk that asks again on each of them is one of W to the
-power of N questions for N tables of W ways in a row, however deep it may
-go.  Every compile here has the CPU time any has (6 s), and its answers are
-those of a model of the module:
+every way in: how many copies of its sign it has, which of its bits may be
+one, what it is at most, whether it steps up, what the branches on the way
+say of it.  Each way hands on a value of the block before, which has ways in
+of its own, so a walk that asks again on each of them is one of W to the
+power of N questions for N tables of W ways in a row, however deep it may go;
+and as a table's block stands in its target's list of predecessors once for
+each way, one that goes through all its ways for each entry of the list takes
+the square of their number.  Every compile here has the CPU time any has
+(6 s), and its answers are those of a model of the module:
 
   sign     7 tables of 13 ways, each swapping two signed bytes or not, one of
            them extended after: its sign's copies (ir.c ir_sign_ge)
+  copies   a table of 9000 ways that swaps two signed bytes or not, extended
+           300 times after: the same
+  bits     as copies, of bytes that 900 masks follow: the bits that may be
+           one (ir.c kb_compute)
+  switch   a loop with 3000 ways round, each swapping two of six values, two
+           of them extended in each: the same
+  bounds   1000 functions, each with five tables of four ways that swap two
+           bytes or not, and two arrays read by both: their greatest value
+           (ir.c ir_value_max)
+  counter  a loop's counter, stepped up or not by four tables of 24000 ways,
+           as an array's index (opt.c bv_mono)
+  facts    two tables of 9000 ways in a loop, half of them to a block that
+           tests what it is handed: what each way says of it (opt.c kw_in)
+  known    as facts, of values a test before the table has bounded
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -81,7 +99,200 @@ def sign():
     return [f], [("sign", (p,), model(p)) for p in (0, 1, 5, 20, 33, 70)]
 
 
-SHAPES = {"sign": sign}
+WIDE = 9000
+WIDE_INDEX = "(i32.and (i32.load16_u offset=2 (local.get $p)) (i32.const 0x3fff))"
+
+
+def wide(name, load, uses):
+    """two bytes, swapped or not by a table of WIDE ways, and what is made
+    of them after"""
+    return ('  (func (export "%s") ' % name + TWO +
+            "    (local.set $x (%s (local.get $p)))\n"
+            "    (local.set $y (%s offset=1 (local.get $p)))\n" % (load, load) +
+            swaps(0, WIDE, WIDE_INDEX) + uses + "    (local.get $s))\n")
+
+
+def wide_pair(x, y, p):
+    return (y, x) if swapped(u16(p + 2) & 0x3fff, WIDE) else (x, y)
+
+
+def copies():
+    uses = 300
+    f = wide("copies", "i32.load8_s", "".join(
+        "    (local.set $s (i32.add (local.get $s) (i32.extend16_s (i32.xor (local.get $x) (i32.const %d)))))\n"
+        % (q + 1) for q in range(uses)))
+
+    def model(p):
+        x, _ = wide_pair(sx(byte(p), 8), sx(byte(p + 1), 8), p)
+        return sx(sum(sx(x ^ (q + 1), 16) for q in range(uses)), 32)
+    return [f], [("copies", (p,), model(p)) for p in (0, 1, 2, 9, 31, 64)]
+
+
+def bits():
+    masks = 900
+    f = wide("bits", "i32.load8_u", "".join(
+        "    (local.set $s (i32.add (local.get $s) (i32.and (local.get $x) (i32.const %d))))\n"
+        % (7 * q + 1) for q in range(masks)) +
+             "    (local.set $s (i32.add (local.get $s) (i32.extend16_s (local.get $y))))\n")
+
+    def model(p):
+        x, y = wide_pair(byte(p), byte(p + 1), p)
+        return sx(sum(x & (7 * q + 1) for q in range(masks)) + y, 32)
+    return [f], [("bits", (p,), model(p)) for p in (0, 1, 2, 9, 31, 64)]
+
+
+def switch():
+    ways, v = 3000, "abcdef"
+    pick = []
+    for k in range(ways):
+        a, b, c = v[k % 6], v[(k * 5 + 1) % 6], v[(k * 3 + 2) % 6]
+        pick.append((a, v[(k + 1) % 6] if a == b else b, c))
+    f = ['  (func (export "switch") (param $n i32) (result i32) (local $s i32)%s\n'
+         % "".join(" (local $%s i32)" % x for x in v)]
+    f += ["    (local.set $%s (i32.load8_s offset=%d (local.get $n)))\n" % (x, i) for i, x in enumerate(v)]
+    f.append("    (loop $l\n")
+    for k, (a, b, c) in enumerate(pick):
+        f.append("      (local.get $%s) (local.get $%s) (local.set $%s) (local.set $%s)\n"
+                 "      (local.set $%s (i32.xor (local.get $%s) (local.get $%s)))\n" % (a, b, a, b, c, c, a))
+        f += ["      (local.set $s (i32.add (local.get $s) (i32.extend16_s (local.get $%s))))\n" % v[(k + e) % 6]
+              for e in range(2)]
+        f.append("      (br_if $l (i32.and (i32.load8_u (local.tee $n (i32.add (local.get $n) (i32.const 1))))"
+                 " (i32.const %d)))\n" % (1 << k % 8))
+    f.append("    )\n    (local.get $s))\n")
+
+    def model(n):
+        x, s, k = {c: sx(byte(n + i), 8) for i, c in enumerate(v)}, 0, 0
+        while k < ways:
+            a, b, c = pick[k]
+            x[a], x[b] = x[b], x[a]
+            x[c] ^= x[a]
+            s += sx(x[v[k % 6]], 16) + sx(x[v[(k + 1) % 6]], 16)
+            n += 1
+            k = 0 if byte(n) & (1 << k % 8) else k + 1
+        return sx(s, 32)
+    return ["".join(f)], [("switch", (n,), model(n)) for n in (0, 7, 40, 90, 200)]
+
+
+def bounds():
+    count = 1000
+    funcs = []
+    for i in range(count):
+        funcs.append('  (func (export "b%d") ' % i +
+                     TWO.replace("\n", " (local $a (ref null $A)) (local $b (ref null $A))\n") +
+                     "    (local.set $a (array.new $A (i32.const 3) (i32.const 256)))\n"
+                     "    (local.set $b (array.new $A (i32.const 5) (i32.const 256)))\n"
+                     "    (local.set $x (i32.load8_u (local.get $p)))\n"
+                     "    (local.set $y (i32.load8_u offset=1 (local.get $p)))\n" +
+                     "".join(swaps(k, 4, "(i32.load8_u offset=%d (local.get $p))" % (k + 2)) for k in range(5)) +
+                     "    (local.set $s (i32.add (local.get $x) (i32.const %d)))\n" % i +
+                     "".join("    (local.set $s (i32.add (local.get $s) (array.get $A (local.get $%s) (local.get $%s))))\n"
+                             % (a, x) for a in "ab" for x in "xy") +
+                     "    (local.get $s))\n")
+
+    def model(i, p):
+        x, y = byte(p), byte(p + 1)
+        for k in range(5):
+            if swapped(byte(p + k + 2), 4):
+                x, y = y, x
+        return x + i + 2 * (3 + 5)
+    return funcs, [("b%d" % i, (p,), model(i, p)) for i, p in ((0, 0), (1, 13), (599, 40), (count - 1, 77))]
+
+
+def counter():
+    tables, ways = 4, 24000
+    f = ('  (func (export "counter") (param $n i32) (param $p i32) (result i32)\n'
+         "    (local $i i32) (local $j i32) (local $s i32) (local $a (ref $A))\n"
+         "    (local.set $a (array.new_default $A (i32.const 100)))\n"
+         "    (block $q (loop $r\n"
+         "      (br_if $q (i32.ge_s (local.get $j) (i32.const 100)))\n"
+         "      (array.set $A (local.get $a) (local.get $j) (i32.mul (local.get $j) (local.get $j)))\n"
+         "      (local.set $j (i32.add (local.get $j) (i32.const 1)))\n"
+         "      (br $r)))\n"
+         "    (block $out (loop $l\n"
+         "      (br_if $out (i32.ge_s (local.get $i) (local.get $n)))\n"
+         "      (local.set $s (i32.add (local.get $s) (array.get $A (local.get $a) (local.get $i))))\n"
+         "      (local.set $p (i32.add (local.get $p) (i32.const 1)))\n"
+         "      (local.set $j (local.get $i))\n" +
+         "".join("      (local.set $j (block $t%d (result i32) (drop (block $u%d (result i32)\n"
+                 "          (br_table %s (local.get $j) (i32.and (i32.load16_u offset=%d (local.get $p)) (i32.const 0x7fff)))))\n"
+                 "        (i32.add (local.get $i) (i32.const %d))))\n"
+                 % (k, k, " ".join(["$t%d" % k] * ways + ["$u%d" % k]), k, k + 1) for k in range(tables)) +
+         "      (local.set $i (local.get $j)) (br $l)))\n"
+         "    (local.get $s))\n")
+
+    def model(n, p):
+        i = s = 0
+        while i < n:
+            if i >= 100:
+                return "trap: out of bounds array access"
+            assert p < len(MEM), "no byte past the data steps the counter"
+            s += i * i
+            p += 1
+            j = i
+            for k in range(tables):
+                if u16(p + k) & 0x7fff >= ways:
+                    j = i + k + 1
+            i = j
+        return sx(s, 32)
+    return [f], [("counter", (n, p), model(n, p)) for n, p in ((0, 0), (3, 0), (40, 0), (25, 9), (12, 30))]
+
+
+def facts_of(name, bounded):
+    ways = 9000
+    index = "(i32.and (i32.load16_u offset=%d (i32.add (local.get $p) (local.get $g))) (i32.const 0x3fff))"
+    f = ('  (func (export "%s") ' % name + TWO.replace("\n", " (local $g i32) (local $a (ref null $A))\n") +
+         "    (local.set $a (array.new_default $A (i32.const 1000)))\n" +
+         ("    (local.set $x (i32.load16_u (local.get $p)))\n"
+          "    (local.set $y (i32.load16_u offset=1 (local.get $p)))\n"
+          "    (if (i32.gt_u (local.get $x) (i32.const 40000)) (then (return (i32.const -1))))\n"
+          "    (if (i32.gt_u (local.get $y) (i32.const 40000)) (then (return (i32.const -2))))\n" if bounded else "") +
+         "    (block $out (loop $l\n"
+         "      (br_if $out (i32.ge_s (local.get $x) (i32.const 45000)))\n"
+         "      (local.set $g (i32.add (local.get $g) (i32.const 1)))\n" +
+         "".join("      (local.set $s (i32.add (local.get $s) (i32.rem_u (local.get $%s) (i32.const %d))))\n"
+                 "      (array.set $A (local.get $a) (i32.rem_u (local.get $%s) (i32.const 999)) (local.get $s))\n"
+                 % ("xy"[q % 2], q + 3, "yx"[q % 2]) for q in range(6)) +
+         "".join("      (local.set $%s (block $t%d (result i32) (block $x%d (result i32) (br $t%d (block $u%d (result i32)\n"
+                 "        (br_table %s (local.get $%s) %s)))) (drop) (i32.add (local.get $%s) (i32.const %d))))\n"
+                 % (v, k, k, k, k,
+                    " ".join("$t%d %s%d" % (k, "$u" if w % 2 else "$x", k) for w in range(ways // 2)),
+                    v, index % (2 * k), w2, k + 1)
+                 for k, (v, w2) in enumerate((("x", "y"), ("y", "x")))) +
+         "      (br_if $l (i32.lt_s (local.get $g) (i32.const 50)))))\n"
+         "    (i32.add (local.get $s) (array.get $A (local.get $a) (i32.const 5))))\n")
+
+    def model(p):
+        x = y = s = g = 0
+        a = [0] * 1000
+        if bounded:
+            x, y = u16(p), u16(p + 1)
+            if x > 40000:
+                return -1
+            if y > 40000:
+                return -2
+        while x < 45000:
+            g += 1
+            for q in range(6):
+                s = (s + (y if q % 2 else x) % (q + 3)) & M32
+                a[(x if q % 2 else y) % 999] = s
+            for k in range(2):
+                # the ways: $t, $x or $u by turns; $x alone hands on the other's
+                i = min(u16(p + g + 2 * k) & 0x3fff, ways - 1)
+                if i & 1 and not (i >> 1) & 1:
+                    if k:
+                        y = x + 2
+                    else:
+                        x = y + 1
+            if g >= 50:
+                break
+        return sx(s + a[5], 32)
+    return [f], [(name, (p,), model(p)) for p in (0, 3, 11, 17, 60, 80)]
+
+
+SHAPES = {
+    "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
+    "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
+}
 
 
 def compile_limited(args):

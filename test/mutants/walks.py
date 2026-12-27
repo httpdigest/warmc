@@ -1,0 +1,36 @@
+"""What bounds the walks over the ways into a block: one entry of a table's
+block among the predecessors taken for all of them (kb_compute, sign_ge,
+ir_value_max, bv_mono, kw_in), an end where no way can add more (kb_compute,
+kw_in), a parameter asked once, and so many of them (bv_mono).  Killed by
+test/run_walks.py, whose modules take the compiler far more than its time
+without them, and by test/cases_opt/merge_walks.wat, which has what the
+walks are to find for all that."""
+I, O = 'src/ir.c', 'src/opt.c'
+def m(old, new, path=I): return (path, [(old, new)])
+ONCE = '        if (pi && b->preds[pi] == b->preds[pi - 1]) continue;\n'
+EDGES = ('        Block *pb = &f->blocks[b->preds[pi]];\n        bool seen = false;\n'
+         '        for (uint32_t si = 0; si < pb->nsuccs; si++) {\n'
+         '          if (pb->succs[si].target != bi) continue;\n'
+         '          if (k >= pb->succs[si].nargs) return all;\n')
+M = {
+ # known bits
+ 'bits_each': m(ONCE + EDGES + '          r |=', EDGES + '          r |='),
+ 'bits_all': m('      for (uint32_t pi = 0; pi < b->npreds && r != all; pi++) {', '      for (uint32_t pi = 0; pi < b->npreds; pi++) {'),
+ # the sign's copies
+ 'sign_each': m('        if (pk && b->preds[pk] == b->preds[pk - 1]) continue;\n', ''),
+ # the greatest value
+ 'most_each': m(ONCE + EDGES + '          Ref inv', EDGES + '          Ref inv'),
+ # the counter that steps up
+ 'step_each': m('    if (q && pb == B->preds[q - 1]) continue;\n', '', O),
+ 'step_again': m('  for (uint32_t i = 0; i < M->n; i++) if (M->x[i] == x) return true;\n', '', O),
+ 'step_few': m('#define BV_MONO_PARAMS 16\n', '#define BV_MONO_PARAMS 15\n', O),
+ 'step_many': m('#define BV_MONO_PARAMS 16\n', '#define BV_MONO_PARAMS 17\n', O),
+ 'step_any': m('          !bv_mono(f, e->args[k], p, hb, inloop, nb0, M))\n        return false;',
+               '          !bv_mono(f, e->args[k], p, hb, inloop, nb0, M))\n        return M->n > 2;', O),
+ # what each way says
+ 'facts_each': m('    while (pk + 1 < yb->npreds && yb->preds[pk + 1] == q) pk++;\n', '', O),
+ 'facts_all': m('      if (acc.hi[0] - acc.lo[0] == w->mask) break;\n', '', O),
+}
+EQUIVALENT = {}
+SUITES = (('walks', ['python3', 'test/run_walks.py'], {}),
+          ('optcases', ['python3', 'test/run_optcases.py', 'merge_walks'], {}))
