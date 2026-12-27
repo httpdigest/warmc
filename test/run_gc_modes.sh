@@ -33,7 +33,8 @@ run() {
         echo "gc-modes $label: $(printf '%s' "$out" | tail -1)" > "$OUTDIR/$slot"
       fi
     } &
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || break; done
+    # (no wait -n in macOS's bash 3.2)
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.1; done
     return
   fi
   local out

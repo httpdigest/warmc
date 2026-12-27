@@ -66,7 +66,8 @@ run_seed() {
 s=1
 while [ "$s" -le "$SEEDS" ]; do
   run_seed "$s" &
-  while [ "$(jobs -rp | wc -l)" -ge "$SJOBS" ]; do wait -n 2>/dev/null || break; done
+  # (no wait -n in macOS's bash 3.2)
+  while [ "$(jobs -rp | wc -l)" -ge "$SJOBS" ]; do wait -n 2>/dev/null || sleep 0.1; done
   s=$((s+1))
 done
 wait
