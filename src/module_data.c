@@ -53,6 +53,7 @@ static void tail_scan_one(void *ctx, uint32_t k, uint32_t w) {
     if (op == 0x12 || op == 0x13 || op == 0x15) {
       Rd at = r;
       uint32_t x = rd_u32(&at);
+      if (op == 0x12 && m->func_map) x = m->func_map[x];
       uint32_t ti = op == 0x12 ? (x < m->nfuncs ? m->funcs[x].type_index
                                                  : UINT32_MAX)
                                : x;

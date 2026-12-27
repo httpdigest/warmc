@@ -528,6 +528,10 @@ typedef struct {
 
   bool *data_read;
 
+  /* a function's number now by the one it has in the file, which is what
+     the bytes of every body go on naming it by (UINT32_MAX for those
+     nothing reaches, which module_compact_funcs leaves out); NULL when all
+     are kept */
   uint32_t *func_map;
 
   uint32_t *type_slot;
