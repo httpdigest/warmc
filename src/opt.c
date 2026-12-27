@@ -29323,6 +29323,21 @@ static bool pass_once_loops(IrFunc *f) {
   return changed;
 }
 
+/* What code in the loop cid, or in none, reads for r.  What a loop's last
+   copy was handed may be a value of another loop, ahead of it and unrolled
+   too: then that one's last copy has it.  (Another value of the same loop
+   is the one the copy before the last had, which is right as it is.) */
+static Ref unroll_reads(const IrFunc *f, const Ref *fixmap, const uint32_t *cycleid,
+                        uint32_t ninsts0, uint32_t cid, Ref r) {
+  while (r < ninsts0 && fixmap[r] != REF_NONE) {
+    uint32_t c = cycleid[f->insts[r].block];
+    if (c == cid) break;
+    r = fixmap[r];
+    cid = c;
+  }
+  return r;
+}
+
 /* Code after an unrolled loop reads what the last copy made (fixmap, by
    the loop's cycleid).  All reachable blocks, not f->order: guarded fires
    add blocks whose clones may read values an earlier in-place fire
@@ -29333,8 +29348,7 @@ static void unroll_fix(IrFunc *f, const Ref *fixmap, const uint32_t *cycleid,
     Block *b = &f->blocks[bi];
     if (!b->reachable) continue;
     uint32_t cid = bi < nblocks0 ? cycleid[bi] : 0xffffffffu;
-#define UFIX(r) do { if ((r) < ninsts0 && fixmap[r] != REF_NONE && \
-      cycleid[f->insts[r].block] != cid) (r) = fixmap[r]; } while (0)
+#define UFIX(r) ((r) = unroll_reads(f, fixmap, cycleid, ninsts0, cid, (r)))
     for (uint32_t j = 0; j < b->ninsts; j++) {
       Ref *a = ir_args(f, b->insts[j]);
       for (uint32_t x = 0; x < f->insts[b->insts[j]].nargs; x++) UFIX(a[x]);
