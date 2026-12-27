@@ -6632,20 +6632,22 @@ static bool lx_branch(IrFunc *f, uint32_t bi) {
   ka[0] = lx_key(f, bi, &at, &x, &x.s[0]);
   ka[1] = lx_key(f, bi, &at, &x, &x.s[1]);
   Ref k = emit_before(f, bi, &at, (IrOp)x.op, VT_I32, ka, 2, 0);
-  /* the ways on are the ones the firsts' compare had */
+  /* the ways on are the ones the firsts' compare had, both made before
+     either takes its place: what bi hands the two blocks is read off its
+     edges to them */
+  Edge way[2];
   for (uint32_t e = 0; e < 2; e++) {
-    Edge old = f->blocks[sn].succs[e];
-    Ref *na = old.nargs ? ir_alloc(f, old.nargs * sizeof(Ref)) : NULL;
-    for (uint32_t j = 0; j < old.nargs; j++) {
+    way[e] = f->blocks[sn].succs[e];
+    Ref *na = way[e].nargs ? ir_alloc(f, way[e].nargs * sizeof(Ref)) : NULL;
+    for (uint32_t j = 0; j < way[e].nargs; j++) {
       /* (a constant of the block that goes: one of this block's) */
-      na[j] = lx_bring(f, bi, &at, old.args[j], se, sn);
+      na[j] = lx_bring(f, bi, &at, way[e].args[j], se, sn);
     }
-    Edge *ne = &f->blocks[bi].succs[e];
-    ne->target = old.target;
-    ne->args = na;
-    ne->nargs = ne->cap = old.nargs;
-    ne->cold = old.cold;
+    way[e].args = na;
+    way[e].cap = way[e].nargs;
   }
+  f->blocks[bi].succs[0] = way[0];
+  f->blocks[bi].succs[1] = way[1];
   f->blocks[bi].term_arg = k;
   g_stats.lex_brs++;
   return true;

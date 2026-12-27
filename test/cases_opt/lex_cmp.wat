@@ -150,6 +150,11 @@
 ;;             blocks have parameters, one handed on to the two places: the
 ;;             keys are made of what the branch on the firsts hands them, and
 ;;             the branch hands on the same
+;;   brjoinpn   the same branched on whether the firsts differ, whose first
+;;             way is then the firsts' block: what the second hands on is
+;;             read off that way still
+;;   brjoinnn   and the firsts' block alone entered another way: the branch
+;;             hands the seconds' nothing
 ;;   brgen      outside any loop, one pair an i64's halves and the other two
 ;;             i32s: a rotation, a shift and an or are more than the first
 ;;             compare and its branch were, and the branches stay
@@ -183,7 +188,7 @@
 ;;             the least of those left picked by the select and moved down,
 ;;             then each entry counted against every other by the branches
 ;;
-;; stats -O2: lex_cmps=33 lex_brs=19
+;; stats -O2: lex_cmps=33 lex_brs=21
 ;; shape: rot \bror\b=2
 ;; shape: rot \bcsel\b=0
 ;; shape: rot \bcmp\b=1
@@ -1661,6 +1666,86 @@
 ;; run: brjoinp 11150031900141442680 11150031900141442680 0 => i32:122
 ;; run: brjoinp 11150031900141442680 11150031900141442680 1 => i32:222
 ;; run: brjoinp 11150031900141442680 11150031900141442680 2 => i32:322
+;; run: brjoinpn 4294967297 4294967297 0 => i32:122
+;; run: brjoinpn 4294967297 4294967297 1 => i32:211
+;; run: brjoinpn 4294967297 4294967297 2 => i32:322
+;; run: brjoinpn 4294967301 12884901890 0 => i32:111
+;; run: brjoinpn 4294967301 12884901890 1 => i32:222
+;; run: brjoinpn 4294967301 12884901890 2 => i32:311
+;; run: brjoinpn 8589934595 21474836481 0 => i32:122
+;; run: brjoinpn 8589934595 21474836481 1 => i32:211
+;; run: brjoinpn 8589934595 21474836481 2 => i32:322
+;; run: brjoinpn 4294967299 21474836481 0 => i32:111
+;; run: brjoinpn 4294967299 21474836481 1 => i32:211
+;; run: brjoinpn 4294967299 21474836481 2 => i32:322
+;; run: brjoinpn 4294967301 12884901889 0 => i32:122
+;; run: brjoinpn 4294967301 12884901889 1 => i32:222
+;; run: brjoinpn 4294967301 12884901889 2 => i32:322
+;; run: brjoinpn 9223372036854775808 1 0 => i32:122
+;; run: brjoinpn 9223372036854775808 1 1 => i32:211
+;; run: brjoinpn 9223372036854775808 1 2 => i32:322
+;; run: brjoinpn 4294967296 2147483648 0 => i32:111
+;; run: brjoinpn 4294967296 2147483648 1 => i32:211
+;; run: brjoinpn 4294967296 2147483648 2 => i32:311
+;; run: brjoinpn 32212254720 4294967303 0 => i32:122
+;; run: brjoinpn 32212254720 4294967303 1 => i32:222
+;; run: brjoinpn 32212254720 4294967303 2 => i32:322
+;; run: brjoinpn 30064771073 9223372036854775815 0 => i32:111
+;; run: brjoinpn 30064771073 9223372036854775815 1 => i32:211
+;; run: brjoinpn 30064771073 9223372036854775815 2 => i32:322
+;; run: brjoinpn 18446744073709551615 18446744073709551615 0 => i32:122
+;; run: brjoinpn 18446744073709551615 18446744073709551615 1 => i32:222
+;; run: brjoinpn 18446744073709551615 18446744073709551615 2 => i32:322
+;; run: brjoinpn 4294967295 1 0 => i32:111
+;; run: brjoinpn 4294967295 1 1 => i32:222
+;; run: brjoinpn 4294967295 1 2 => i32:311
+;; run: brjoinpn 4294967296 18446744069414584320 0 => i32:122
+;; run: brjoinpn 4294967296 18446744069414584320 1 => i32:211
+;; run: brjoinpn 4294967296 18446744069414584320 2 => i32:322
+;; run: brjoinpn 9223372039002259456 9223372034707292160 0 => i32:122
+;; run: brjoinpn 9223372039002259456 9223372034707292160 1 => i32:222
+;; run: brjoinpn 9223372039002259456 9223372034707292160 2 => i32:322
+;; run: brjoinpn 1311768467463790320 11150031900141442680 0 => i32:122
+;; run: brjoinpn 1311768467463790320 11150031900141442680 1 => i32:222
+;; run: brjoinpn 1311768467463790320 11150031900141442680 2 => i32:322
+;; run: brjoinpn 1311768467463790320 1311768467463790320 0 => i32:111
+;; run: brjoinpn 1311768467463790320 1311768467463790320 1 => i32:222
+;; run: brjoinpn 1311768467463790320 1311768467463790320 2 => i32:311
+;; run: brjoinpn 11150031900141442680 11150031900141442680 0 => i32:122
+;; run: brjoinpn 11150031900141442680 11150031900141442680 1 => i32:222
+;; run: brjoinpn 11150031900141442680 11150031900141442680 2 => i32:322
+;; run: brjoinnn 4294967297 4294967297 0 => i32:122
+;; run: brjoinnn 4294967297 4294967297 1 => i32:322
+;; run: brjoinnn 21474836481 12884901890 0 => i32:111
+;; run: brjoinnn 21474836481 12884901890 1 => i32:311
+;; run: brjoinnn 12884901890 21474836481 0 => i32:122
+;; run: brjoinnn 12884901890 21474836481 1 => i32:322
+;; run: brjoinnn 12884901889 21474836481 0 => i32:111
+;; run: brjoinnn 12884901889 21474836481 1 => i32:322
+;; run: brjoinnn 21474836481 12884901889 0 => i32:122
+;; run: brjoinnn 21474836481 12884901889 1 => i32:322
+;; run: brjoinnn 2147483648 1 0 => i32:122
+;; run: brjoinnn 2147483648 1 1 => i32:322
+;; run: brjoinnn 1 2147483648 0 => i32:111
+;; run: brjoinnn 1 2147483648 1 => i32:311
+;; run: brjoinnn 9223372036854775815 4294967303 0 => i32:122
+;; run: brjoinnn 9223372036854775815 4294967303 1 => i32:322
+;; run: brjoinnn 4294967303 9223372036854775815 0 => i32:111
+;; run: brjoinnn 4294967303 9223372036854775815 1 => i32:322
+;; run: brjoinnn 18446744073709551615 18446744073709551615 0 => i32:122
+;; run: brjoinnn 18446744073709551615 18446744073709551615 1 => i32:322
+;; run: brjoinnn 18446744069414584320 1 0 => i32:111
+;; run: brjoinnn 18446744069414584320 1 1 => i32:311
+;; run: brjoinnn 1 18446744069414584320 0 => i32:122
+;; run: brjoinnn 1 18446744069414584320 1 => i32:322
+;; run: brjoinnn 9223372039002259456 9223372034707292160 0 => i32:122
+;; run: brjoinnn 9223372039002259456 9223372034707292160 1 => i32:322
+;; run: brjoinnn 11150031900141442680 11150031900141442680 0 => i32:122
+;; run: brjoinnn 11150031900141442680 11150031900141442680 1 => i32:322
+;; run: brjoinnn 11150031900141442680 1311768467463790320 0 => i32:111
+;; run: brjoinnn 11150031900141442680 1311768467463790320 1 => i32:311
+;; run: brjoinnn 1311768467463790320 11150031900141442680 0 => i32:122
+;; run: brjoinnn 1311768467463790320 11150031900141442680 1 => i32:322
 ;; run: brgen 4294967297 1 1 => i32:22
 ;; run: brgen 21474836481 2 3 => i32:11
 ;; run: brgen 12884901890 1 5 => i32:22
@@ -2119,6 +2204,54 @@
           (br_if $t (i32.lt_u (local.get $ha) (local.get $lb)))
           (br $f))
         (br_if $t (i32.lt_u (local.get $la) (local.get $y)))
+        (br $f))
+      (i32.store (i32.const 512) (local.get $g))
+      (return (i32.add (local.get $r) (i32.const 11))))
+    (i32.store (i32.const 516) (local.get $g))
+    (i32.add (local.get $r) (i32.const 22)))
+  (func $brjoinpn (export "brjoinpn") (param $a i64) (param $b i64) (param $g i32) (result i32)
+    (local $y i32) (local $r i32)
+    (local $la i32) (local $lb i32) (local $ha i32) (local $hb i32)
+    (local.set $la (i32.wrap_i64 (local.get $a)))
+    (local.set $lb (i32.wrap_i64 (local.get $b)))
+    (local.set $ha (i32.wrap_i64 (i64.shr_u (local.get $a) (i64.const 32))))
+    (local.set $hb (i32.wrap_i64 (i64.shr_u (local.get $b) (i64.const 32))))
+    (local.set $y (local.get $hb))
+    (local.set $r (i32.const 100))
+    (block $f
+      (block $t
+        (block $n
+          (block $e
+            (if (i32.eq (local.get $g) (i32.const 1))
+              (then (local.set $y (i32.const 5)) (local.set $r (i32.const 200)) (br $e)))
+            (if (i32.eq (local.get $g) (i32.const 2))
+              (then (local.set $r (i32.const 300)) (br $n)))
+            (br_if $n (i32.ne (local.get $ha) (local.get $lb))))
+          (br_if $t (i32.lt_u (local.get $la) (local.get $y)))
+          (br $f))
+        (br_if $t (i32.lt_u (local.get $ha) (local.get $lb)))
+        (br $f))
+      (i32.store (i32.const 512) (local.get $g))
+      (return (i32.add (local.get $r) (i32.const 11))))
+    (i32.store (i32.const 516) (local.get $g))
+    (i32.add (local.get $r) (i32.const 22)))
+  (func $brjoinnn (export "brjoinnn") (param $a i64) (param $b i64) (param $g i32) (result i32)
+    (local $r i32)
+    (local $la i32) (local $lb i32) (local $ha i32) (local $hb i32)
+    (local.set $la (i32.wrap_i64 (local.get $a)))
+    (local.set $lb (i32.wrap_i64 (local.get $b)))
+    (local.set $ha (i32.wrap_i64 (i64.shr_u (local.get $a) (i64.const 32))))
+    (local.set $hb (i32.wrap_i64 (i64.shr_u (local.get $b) (i64.const 32))))
+    (block $f
+      (block $t
+        (block $n
+          (if (local.get $g)
+            (then (local.set $r (i32.const 300)) (br $n)))
+          (local.set $r (i32.const 100))
+          (br_if $n (i32.ne (local.get $la) (local.get $lb)))
+          (br_if $t (i32.lt_u (local.get $ha) (local.get $hb)))
+          (br $f))
+        (br_if $t (i32.lt_u (local.get $la) (local.get $lb)))
         (br $f))
       (i32.store (i32.const 512) (local.get $g))
       (return (i32.add (local.get $r) (i32.const 11))))

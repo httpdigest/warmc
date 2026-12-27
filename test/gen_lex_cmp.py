@@ -592,6 +592,54 @@ case('brjoinp', 'each of the two blocks entered another way with values of its o
     (i32.store (i32.const 516) (local.get $g))
     (i32.add (local.get $r) (i32.const 22)))
 ''' % HALVES, joinp_model, [(na | ma << 32, mb | nb << 32, g) for ma, na, mb, nb in QUADS for g in (0, 1, 2)], 0, 1)
+case('brjoinpn', 'the same branched on whether the firsts differ, whose first way is then the firsts\' '
+     'block: what the second hands on is read off that way still', '''
+  (func $brjoinpn (export "brjoinpn") (param $a i64) (param $b i64) (param $g i32) (result i32)
+    (local $y i32) (local $r i32)
+    %s
+    (local.set $y (local.get $hb))
+    (local.set $r (i32.const 100))
+    (block $f
+      (block $t
+        (block $n
+          (block $e
+            (if (i32.eq (local.get $g) (i32.const 1))
+              (then (local.set $y (i32.const 5)) (local.set $r (i32.const 200)) (br $e)))
+            (if (i32.eq (local.get $g) (i32.const 2))
+              (then (local.set $r (i32.const 300)) (br $n)))
+            (br_if $n (i32.ne (local.get $ha) (local.get $lb))))
+          (br_if $t (i32.lt_u (local.get $la) (local.get $y)))
+          (br $f))
+        (br_if $t (i32.lt_u (local.get $ha) (local.get $lb)))
+        (br $f))
+      (i32.store (i32.const 512) (local.get $g))
+      (return (i32.add (local.get $r) (i32.const 11))))
+    (i32.store (i32.const 516) (local.get $g))
+    (i32.add (local.get $r) (i32.const 22)))
+''' % HALVES, joinp_model, [(na | ma << 32, mb | nb << 32, g) for ma, na, mb, nb in QUADS for g in (0, 1, 2)], 0, 1)
+case('brjoinnn', 'and the firsts\' block alone entered another way: the branch hands the seconds\' '
+     'nothing', '''
+  (func $brjoinnn (export "brjoinnn") (param $a i64) (param $b i64) (param $g i32) (result i32)
+    (local $r i32)
+    %s
+    (block $f
+      (block $t
+        (block $n
+          (if (local.get $g)
+            (then (local.set $r (i32.const 300)) (br $n)))
+          (local.set $r (i32.const 100))
+          (br_if $n (i32.ne (local.get $la) (local.get $lb)))
+          (br_if $t (i32.lt_u (local.get $ha) (local.get $hb)))
+          (br $f))
+        (br_if $t (i32.lt_u (local.get $la) (local.get $lb)))
+        (br $f))
+      (i32.store (i32.const 512) (local.get $g))
+      (return (i32.add (local.get $r) (i32.const 11))))
+    (i32.store (i32.const 516) (local.get $g))
+    (i32.add (local.get $r) (i32.const 22)))
+''' % HALVES,
+     lambda a, b, g: (300 if g else 100) + (11 if (rel('lt_u', phi(a), phi(b)) if not g and plo(a) == plo(b) else rel('lt_u', plo(a), plo(b))) else 22),
+     JRUNS, 0, 1)
 BR3 = '''
   (func $%(n)s (export "%(n)s") (param $a i64) (param $m i32) (param $n i32) (result i32)
     (block $f

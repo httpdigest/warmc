@@ -40,6 +40,7 @@ BRING = '  if (in.block != b0 && in.block != b1) return v;'
 BLOCKS = '  if (E->term != T_BRIF || N->term != T_BRIF || !lx_plain(f, E) || !lx_plain(f, N)) return false;'
 WAYS = ('  if (!same && !(lx_same_edge(f, bi, &N->succs[0], &E->succs[1], se, sn) &&\n'
         '                 lx_same_edge(f, bi, &N->succs[1], &E->succs[0], se, sn)))\n    return false;\n')
+PLACED = '  }\n  f->blocks[bi].succs[0] = way[0];\n  f->blocks[bi].succs[1] = way[1];\n'
 COST = ('    if (s->kind >= LX_ROT ? !lx_outside(f, s->src, bi, se, sn)\n'
         '        : s->kind == LX_GEN && (!lx_outside(f, s->m, bi, se, sn) || !lx_outside(f, s->n, bi, se, sn)))')
 
@@ -168,9 +169,9 @@ M = {
  'members_not_brought': m('    s->m = lx_bring(f, bi, &at, s->m, se, sn);\n    s->n = lx_bring(f, bi, &at, s->n, se, sn);\n', ''),
  'br_keys_swapped': m('  ka[0] = lx_key(f, bi, &at, &x, &x.s[0]);\n  ka[1] = lx_key(f, bi, &at, &x, &x.s[1]);',
                       '  ka[1] = lx_key(f, bi, &at, &x, &x.s[0]);\n  ka[0] = lx_key(f, bi, &at, &x, &x.s[1]);'),
- 'seconds_ways': m('    Edge old = f->blocks[sn].succs[e];', '    Edge old = f->blocks[se].succs[e];'),
- 'values_not_brought': m('      na[j] = lx_bring(f, bi, &at, old.args[j], se, sn);', '      na[j] = old.args[j];'),
- 'hint': m('    ne->cold = old.cold;\n', ''),
+ 'seconds_ways': m('    way[e] = f->blocks[sn].succs[e];', '    way[e] = f->blocks[se].succs[e];'),
+ 'values_not_brought': m('      na[j] = lx_bring(f, bi, &at, way[e].args[j], se, sn);', '      na[j] = way[e].args[j];'),
+ 'placed_as_made': m(PLACED, '    f->blocks[bi].succs[e] = way[e];\n  }\n'),
  'branch_kept': m('  f->blocks[bi].term_arg = k;\n  g_stats.lex_brs++;', '  (void)k;\n  g_stats.lex_brs++;'),
  'branch_uncounted': m('  f->blocks[bi].term_arg = k;\n  g_stats.lex_brs++;', '  f->blocks[bi].term_arg = k;'),
  'branch_off': m('    if (lx_branch(f, f->order[oi])) changed = true;', '    if (0 && lx_branch(f, f->order[oi])) changed = true;'),
@@ -179,7 +180,6 @@ EQUIVALENT = {
  'signed_anywhere': 'a first member that may be negative fits no place narrower than its type, which the tests of what fits come to: known bits say of a value all that the bits it is made of do',
  'firsts_block_not_brought': 'of the firsts\' block only a constant it hands on is read, and a constant an edge hands on is made on the edge wherever it is listed',
  'any_layout': 'a side that is no one value\'s bits has no layout, a key of no bits: nothing fits beside it but members known to be 0, which are constants the fold has made of the whole test before',
- 'hint': 'only where the code is put: no case has a branch hint',
 }
 SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'lex_cmp'], {}),
           ('cases', ['./test/run_tests.sh'], {'WARMC_FLAGS': '-O2'}))
