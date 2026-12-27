@@ -322,6 +322,18 @@ static void reach_init(Reach *R, const InitExpr *e) {
   }
 }
 
+/* What the tables hold from the start and what the segments bring them, run
+   whether it is read or not.  Like a live global's it is walked again each
+   round: a field of an object made there may be read by a body reached
+   later, and the function it holds is then called. */
+static void reach_tables(Reach *R) {
+  const Module *m = R->m;
+  for (uint32_t i = 0; i < m->ntables; i++) reach_init(R, &m->tables[i].init);
+  for (uint32_t i = 0; i < m->nelems; i++)
+    for (uint32_t k = 0; k < m->elems[i].n && m->elems[i].mode != SEG_DECLARATIVE; k++)
+      reach_init(R, &m->elems[i].items[k]);
+}
+
 static void reach_init_types(Reach *R, const InitExpr *e) {
   for (uint32_t i = 0; i < e->n; i++)
     switch (e->ins[i].op) {
@@ -500,15 +512,9 @@ static bool *module_reach(Module *m, bool closed) {
   }
   if (m->has_start) reach_fn(&R, m->start_func);
 
-  for (uint32_t i = 0; i < m->ntables; i++) reach_init(&R, &m->tables[i].init);
   for (uint32_t i = 0; i < m->ndatas; i++) reach_init(&R, &m->datas[i].offset);
-  for (uint32_t i = 0; i < m->nelems; i++) {
-    reach_init(&R, &m->elems[i].offset);
-
-    if (m->elems[i].mode == SEG_DECLARATIVE) continue;
-    for (uint32_t k = 0; k < m->elems[i].n; k++)
-      reach_init(&R, &m->elems[i].items[k]);
-  }
+  for (uint32_t i = 0; i < m->nelems; i++) reach_init(&R, &m->elems[i].offset);
+  reach_tables(&R);
 
   bool ok = true;
 
@@ -537,6 +543,7 @@ static bool *module_reach(Module *m, bool closed) {
         reach_init(&R, &m->globals[gi].init);
         reach_init_types(&R, &m->globals[gi].init);
       }
+    reach_tables(&R);
     if (!R.fntop && !R.gntop) break;
 
     if (round > m->ntypes + 8u) { ok = false; break; }
