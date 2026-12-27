@@ -30252,10 +30252,21 @@ static bool i_first_effect(IrFunc *f, const Block *b, uint32_t i) {
    slow path that calls the runtime and rejoins -- luawasm's tables' and
    records' fields, read again after every access whose slow path calls --
    pays a load after its call, the hot way none.  The value at the read on
-   each way in, or REF_NONE where some way can have it neither way. */
-static Ref rle_pre(IrFunc *f, uint32_t bi, Ref v, Ref root, uint32_t size, const RleSet *out) {
+   each way in, or REF_NONE where some way can have it neither way.
+
+   The read made on a way comes before all that stands ahead of it at the
+   merge (its instruction i): before another trap, which a null would now
+   be told ahead of, before a write, which the trap would leave undone, and
+   before the access or test that let the read off its own null check.
+   Past any of these (stops_block) it is made only of an object that is no
+   null there; with none, its check, or that it has none, is as right at
+   the end of the way as at the top of the merge. */
+static Ref rle_pre(IrFunc *f, uint32_t bi, uint32_t i, Ref root, uint32_t size, const RleSet *out) {
   if (warmc_getenv("WARMC_NO_RLEPRE")) return REF_NONE;
   Block *b = &f->blocks[bi];
+  bool first = true;
+  for (uint32_t k = 0; k < i && first; k++) first = !stops_block(&f->insts[b->insts[k]]);
+  Ref v = b->insts[i];
   const Inst *in = &f->insts[v];
   Ref *a = ir_args(f, v);
   /* the object made before the merge; a barrier's mask made again where
@@ -30284,6 +30295,7 @@ static Ref rle_pre(IrFunc *f, uint32_t bi, Ref v, Ref root, uint32_t size, const
     /* missing: only a cold way that goes nowhere else */
     const Block *P = &f->blocks[pb];
     if (!P->cold || P->is_pad || P->nsuccs != 1 || P->succs[0].target != bi || P->succs[0].eh) return REF_NONE;
+    if (!first && !gc_nonnull_at(f, obj, pb, P->ninsts)) return REF_NONE;
   }
   if (!have) return REF_NONE;
   /* (a block listed twice is one way in, read once) */
@@ -30295,6 +30307,7 @@ static Ref rle_pre(IrFunc *f, uint32_t bi, Ref v, Ref root, uint32_t size, const
     if (val[p] != REF_NONE) continue;
     Ref na[2] = { obj, REF_NONE };
     if (in->nargs == 2) na[1] = ir_emit(f, pb, I_GC_BADMASK, VT_I64, NULL, 0, 0, 0);
+    in = &f->insts[v];
     val[p] = ir_emit(f, pb, I_FIELD_GET, (ValType)in->type, na, in->nargs, in->imm, in->imm2);
     f->insts[val[p]].flags = f->insts[v].flags;
     g_stats.gc_loads_pre++;
@@ -30546,7 +30559,7 @@ static bool pass_gc_rle(IrFunc *f) {
         /* at a merge's top, before anything it does: what the hot ways in
            read, made on the cold ones */
         if (hit == REF_NONE && fwd >= 2 && !back && !b->is_pad && bi != f->entry && i_first_effect(f, b, i)) {
-          hit = rle_pre(f, bi, v, root, size, out);
+          hit = rle_pre(f, bi, i, root, size, out);
           b = &f->blocks[bi];
           in = &f->insts[v];
         }
