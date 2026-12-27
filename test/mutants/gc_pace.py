@@ -37,8 +37,12 @@ M = {
  # ---- what the clock says
  'clock_ran': m('    u64 ran = ST->gc_ran, worked', '    u64 ran = 0, worked'),
  'clock_worked': m(', worked = ST->gc_worked;', ', worked = 0;'),
- 'clock_looks': m(' : sys_nanos() - ST->gc_t_on;', ' : 0;'),
- 'clock_on': m('  if (!look || ST->gc_ncycles) ST->gc_t_on = t;\n', ''),
+ 'clock_looks': m('  u64 ran = gc_now(ST->gc_mut.alloc_since) - ST->gc_t_on;\n', '  u64 ran = 0;\n'),
+ 'clock_on': m('  if (!look || ST->gc_ncycles) ST->gc_t_on = gc_now(0);\n', ''),
+ 'clock_on_look': m('  if (!look || ST->gc_ncycles) ST->gc_t_on = gc_now(0);\n', '  ST->gc_t_on = gc_now(0);\n'),
+ 'clock_made': m('  ST->gc_t_began = gc_now(ST->gc_mut.alloc_since);\n', '  ST->gc_t_began = gc_now(0);\n'),
+ 'clock_moved': m('    ST->gc_worked = gc_now(0) - ST->gc_t_began;\n', '    ST->gc_worked = 0;\n'),
+ 'clock_never': m('  if (!gc_opt_clock) return sys_nanos();\n', '  if (!gc_opt_clock) return 0;\n'),
  'next_never': m('gc_opt_own_work && ST->gc_col.work > gc_opt_own_work,', '0,'),
  'next_always': m('gc_opt_own_work && ST->gc_col.work > gc_opt_own_work,', '1,'),
  # ---- the work of a cycle

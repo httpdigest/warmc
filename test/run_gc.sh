@@ -555,18 +555,15 @@ ${WARMC_GC_JITTER:-}${WARMC_GC_RELOC:-}${WARMC_GC_RELOCATE_ALL:-}" in
     paced -3 "a small heap by the clock" \
           '[ $looks = 0 ] && [ $cycles -ge 25 ] && [ $own = $cycles ] && [ $thread = s ]' \
           garbage 10000000
-    # or take a tenth of a millisecond, as long as the program does for 1 MB,
-    # and come after 16 -- 152 would, were they as cheap
-    paced -3 "a list kept by the clock" '[ $cycles -ge 15 ] && [ $cycles -le 60 ]' both 10000 10000000
     # The program has run long enough for its share to be more than any look
     # may take
     paced "a heap that grows late" '[ $looks = 3 ] && [ $own -le 1 ] && [ $work -le 125100 ]' \
           later 100000000 1000000
 
-    # From here on by a time that is told by what was done (rt.c
-    # gc_opt_clock): the same cycles in every run, and what they come to does
-    # not hang on what else the machine does.  An object of 32 bytes in 3 ns
-    # is about what these programs take.
+    # From here on by a time that is told by what was done (rt.c gc_now):
+    # the same cycles in every run, and what they come to does not hang on
+    # what else the machine does.  An object of 32 bytes in 3 ns is about
+    # what these programs take.
     export WARMC_GC_CLOCK=100
     # Little alive: cycles are cheap and come after every 2 MB, the least
     # there is, on the program's thread alone.

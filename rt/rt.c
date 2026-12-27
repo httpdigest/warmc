@@ -2208,12 +2208,20 @@ static u64 gc_first_trigger = 2ull << 20;
    cycle of 3 us to a thread that is not running either. */
 static u64 gc_opt_own_work = 125000;
 #define GC_WORK_OBJ 8u
-/* WARMC_GC_CLOCK=PS, for the tests: what gc_look and gc_pace take for time is
-   not the clock's but told by what was done, PS picoseconds of the program's
-   for each byte it made and a nanosecond of a cycle's for each unit of its
+/* WARMC_GC_CLOCK=PS, for the tests: the time that gc_look and gc_pace go by
+   (gc_now) is not the clock's but told by what was done, PS picoseconds for
+   each byte the program made and a nanosecond for each unit of a cycle's
    work, so that a program's cycles are the same in every run, however busy
    the machine is with others */
 static u64 gc_opt_clock;
+/* That time; made: the bytes the program allocated since the last mark
+   began, where it is the program that asks.  By what was done it is the time
+   that mark began, when both counts were set to nothing, and what was made
+   and marked since. */
+static u64 gc_now(u64 made) {
+  if (!gc_opt_clock) return sys_nanos();
+  return ST->gc_t_began + made * gc_opt_clock / 1000 + ST->gc_col.work;
+}
 /* What the barrier of a load that finds a stale reference takes, in ns */
 #define GC_HEAL_NS 16u
 static u32 gc_opt_reloc = 4;
@@ -2588,7 +2596,7 @@ static void gc_init(void) {
   if (gc_opt_pace) ST->gc_trigger = gc_after(ST->gc_trigger);
   ST->gc_unit[0] = ST->gc_unit[1] = ~0ull;
   ST->gc_least = gc_first_trigger;
-  ST->gc_t_on = sys_nanos();
+  ST->gc_t_on = gc_now(0);
 }
 
 /* The modules whose heap types some store registered, and in how many:
@@ -3596,13 +3604,13 @@ static u32 gc_round_mark_end(void) {
       }
       ST->gc_nrounds_held++;
 
-      u64 t0 = sys_nanos();
+      u64 t0 = gc_now(0);
       ST->gc_col.mark_wait_took += gc_take_queue();
       while (ST->gc_col.ngrey) {
         gc_scan_object(ST->gc_grey[--ST->gc_col.ngrey]);
         ST->gc_col.mark_conc_objs++;
       }
-      ST->gc_worked += sys_nanos() - t0;
+      ST->gc_worked += gc_now(0) - t0;
       gc_jitter(GCJ_MARK);
       gc_round_repost(GCR_MARK_END, n);
       continue;
@@ -3786,7 +3794,7 @@ static void gc_cycle_end(void) {
    already (gc_look) */
 static void gc_mark_start(u32 look) {
   gc_lab_close();
-  ST->gc_t_began = sys_nanos();
+  ST->gc_t_began = gc_now(ST->gc_mut.alloc_since);
   ST->gc_ran = ST->gc_t_began - ST->gc_t_on;
   ST->gc_made = ST->gc_mut.alloc_since + ST->gc_looked;
   u64 heals = ST->gc_mut.barrier_slow + ST->gc_fast.healed;
@@ -3837,9 +3845,9 @@ static void gc_mark_finish(void) {
   __atomic_store_n(&ST->gc_mqp.pub, ST->gc_mqp.head, __ATOMIC_RELEASE);
   ST->gc_mark_end_took += gc_take_queue();
   if (ST->gc_col.ngrey) {
-    u64 t0 = sys_nanos();
+    u64 t0 = gc_now(0);
     gc_drain();
-    ST->gc_worked += sys_nanos() - t0;
+    ST->gc_worked += gc_now(0) - t0;
   }
   ST->gc_looked = 0;
   ST->gc_fast.marking = 0;
@@ -3891,10 +3899,6 @@ static void gc_pace(void) {
   u64 most = gc_most();
   if (gc_opt_pace) {
     u64 ran = ST->gc_ran, worked = ST->gc_worked;
-    if (gc_opt_clock) {
-      ran = ST->gc_made * gc_opt_clock / 1000;
-      worked = ST->gc_col.work;
-    }
     u64 unit = worked * 1024 / (ST->gc_col.work + 1) + 1, least = unit;
     if (least > ST->gc_unit[0]) least = ST->gc_unit[0];
     if (least > ST->gc_unit[1]) least = ST->gc_unit[1];
@@ -4015,16 +4019,15 @@ static u32 gc_hand_over(u32 from) {
 #define GC_NO_LIMIT (~0ull >> 1)
 static void gc_collect_here(u64 limit, u32 look) {
   if (!gc_may_collect()) return;
+  u64 p0 = gc_opt_stats ? sys_nanos() : 0;
   gc_mark_start(look);
-  u64 t0 = ST->gc_t_began;
   do {
     /* tables of more slots than the limit are not begun, as an array is not
        (gc_drain_to): the collector's thread looks through them itself */
     u32 tabs = !limit || gc_visit_tables(0) <= limit;
     if (tabs) gc_add_roots(gc_visit_tables(gc_mark_slot_shared));
     u32 done = !tabs ? 0 : limit ? gc_drain_to(limit) : !(ST->gc_cycle_no & 1);
-    u64 t1 = sys_nanos();
-    ST->gc_worked = t1 - t0;
+    ST->gc_worked = gc_now(0) - ST->gc_t_began;
     if (ST->gc_col.work > ST->gc_pause_work) ST->gc_pause_work = ST->gc_col.work;
     if (!done && look) {
       ST->gc_fast.marking = 0;
@@ -4039,16 +4042,15 @@ static void gc_collect_here(u64 limit, u32 look) {
     gc_prepare();
     gc_reloc_start();
     if (ST->gc_reloc_bytes > (look ? gc_opt_own_work : limit) * 2 && gc_hand_over(GCH_RELOC)) break;
-    t1 = sys_nanos();
+    u64 t1 = gc_now(0);
     gc_relocate();
-    ST->gc_worked += sys_nanos() - t1;
+    ST->gc_worked += gc_now(0) - t1;
     gc_cycle_end();
     if (gc_opt_verify) gc_verify();
   } while (0);
-  u64 t = sys_nanos();
-  if (!look || ST->gc_ncycles) ST->gc_t_on = t;
+  if (!look || ST->gc_ncycles) ST->gc_t_on = gc_now(0);
   if (gc_opt_stats) {
-    u64 dt = t - t0;
+    u64 dt = sys_nanos() - p0;
     ST->gc_t_total += dt;
     ST->gc_pause_count++;
     if (dt > ST->gc_pause_max) ST->gc_pause_max = dt;
@@ -4070,7 +4072,7 @@ static void gc_collect_here(u64 limit, u32 look) {
 static u32 gc_look(void) {
   u64 most = gc_min_trigger(), all = ST->gc_looked + ST->gc_mut.alloc_since;
   if (ST->gc_ncycles || !gc_opt_own_work || gc_opt_stress || all >= most) return 0;
-  u64 ran = gc_opt_clock ? all * gc_opt_clock / 1000 : sys_nanos() - ST->gc_t_on;
+  u64 ran = gc_now(ST->gc_mut.alloc_since) - ST->gc_t_on;
   u64 limit = ran / 100 * gc_opt_cost;
   if (limit > gc_opt_own_work) limit = gc_opt_own_work;
   gc_collect_here(limit + 1, 1);
@@ -4129,9 +4131,9 @@ static void gc_cycle_body(void) {
     if (from == GCH_NONE) ST->gc_worked = 0;
   }
   if (from != GCH_RELOC && !gc_cycle_mark()) return;
-  u64 t0 = sys_nanos();
+  u64 t0 = gc_now(0);
   gc_relocate();
-  ST->gc_worked += sys_nanos() - t0;
+  ST->gc_worked += gc_now(0) - t0;
   gc_cycle_end();
 
   if (gc_opt_verify) gc_round(GCR_VERIFY);
@@ -4148,10 +4150,10 @@ static u32 gc_cycle_mark(void) {
     }
   }
   for (;;) {
-    u64 t0 = sys_nanos();
+    u64 t0 = gc_now(0);
     gc_add_roots(gc_visit_tables(gc_mark_slot_shared));
     gc_mark_conc();
-    ST->gc_worked += sys_nanos() - t0;
+    ST->gc_worked += gc_now(0) - t0;
     if (gc_round_mark_end()) break;
     if (__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) return 0;
     gcth_pause(GC_ROUND_BACKOFF_NS);
