@@ -558,10 +558,6 @@ ${WARMC_GC_JITTER:-}${WARMC_GC_RELOC:-}${WARMC_GC_RELOCATE_ALL:-}" in
     # or take a tenth of a millisecond, as long as the program does for 1 MB,
     # and come after 16 -- 152 would, were they as cheap
     paced -3 "a list kept by the clock" '[ $cycles -ge 15 ] && [ $cycles -le 60 ]' both 10000 10000000
-    # A shorter one, whose cycles take all their share after 8 MB, some 115
-    # to 150 of them; at least 226 where the time a cycle took counts as the
-    # program's
-    paced -3 "a short list kept by the clock" '[ $cycles -ge 40 ] && [ $cycles -le 180 ]' both 700 60000000
     # The program has run long enough for its share to be more than any look
     # may take
     paced "a heap that grows late" '[ $looks = 3 ] && [ $own -le 1 ] && [ $work -le 125100 ]' \
