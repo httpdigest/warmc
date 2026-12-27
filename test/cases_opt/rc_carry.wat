@@ -17,6 +17,10 @@
 ;;          its only way in the test's block but laid out after the likely
 ;;          one, reads them the last first -- from their slots, not from the
 ;;          cache the likely way left
+;;   pad    ten, all of them thrown and caught in the function: the handler,
+;;          emitted right after the throw and with no other way in, gives -1
+;;          where one it reads again is not what was thrown.  What the throw
+;;          read from a slot is in x29, which the unwinder does not put back
 ;;
 ;; f(v) is v xor 0x55, through a function that calls itself so that it is
 ;; not inlined.  Answers worked out by hand.
@@ -40,7 +44,11 @@
 ;; run: apart 77 => i32:214750379
 ;; run: apart 1000 => i32:11626
 ;; run: apart -3 => i32:246
+;; run: pad 0 => i32:620004
+;; run: pad 1 => i32:2077542
+;; run: pad 5 => i32:1809950
 (module
+  (tag $e (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32))
   (global $g (mut i32) (i32.const 0))
   (global $g2 (mut i32) (i32.const 0))
   ;; adds its argument to g and gives it back xored with 0x55, by way of
@@ -141,4 +149,35 @@
       (then (return (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (local.get $v0) (local.get $v1)) (local.get $v2)) (local.get $v3)) (local.get $v4)) (local.get $v5)) (local.get $v6)) (local.get $v7)) (local.get $v8)) (local.get $v9)) (local.get $v10)) (local.get $v11)))))
     (local.set $w (call $f (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (i32.xor (i32.mul (local.get $v11) (i32.const 31)) (local.get $v10)) (i32.const 31)) (local.get $v9)) (i32.const 31)) (local.get $v8)) (i32.const 31)) (local.get $v7)) (i32.const 31)) (local.get $v6)) (i32.const 31)) (local.get $v5)) (i32.const 31)) (local.get $v4)) (i32.const 31)) (local.get $v3)) (i32.const 31)) (local.get $v2)) (i32.const 31)) (local.get $v1)) (i32.const 31)) (local.get $v0))))
     (i32.add (local.get $w) (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (i32.add (local.get $v0) (local.get $v1)) (local.get $v2)) (local.get $v3)) (local.get $v4)) (local.get $v5)) (local.get $v6)) (local.get $v7)) (local.get $v8)) (local.get $v9)) (local.get $v10)) (local.get $v11)) (local.get $v12)) (local.get $v13)) (local.get $v14)) (local.get $v15)) (local.get $v16)) (local.get $v17)) (local.get $v18)) (local.get $v19)) (local.get $v20)) (local.get $v21)) (local.get $v22)) (local.get $v23))))
+  (func $pad (export "pad") (param $n i32) (result i32)
+    (local $a i32) (local $b i32) (local $c i32) (local $d i32) (local $e i32)
+    (local $h i32) (local $i i32) (local $j i32) (local $k i32) (local $l i32)
+    (local $pa i32) (local $pb i32) (local $pc i32) (local $pd i32) (local $pe i32)
+    (local $ph i32) (local $pi i32) (local $pj i32) (local $pk i32) (local $pl i32)
+    (local.set $a (call $f (i32.add (local.get $n) (i32.const 1))))
+    (local.set $b (call $f (i32.add (local.get $a) (i32.const 1))))
+    (local.set $c (call $f (i32.add (local.get $b) (i32.const 1))))
+    (local.set $d (call $f (i32.add (local.get $c) (i32.const 1))))
+    (local.set $e (call $f (i32.add (local.get $d) (i32.const 1))))
+    (local.set $h (call $f (i32.add (local.get $e) (i32.const 1))))
+    (local.set $i (call $f (i32.add (local.get $h) (i32.const 1))))
+    (local.set $j (call $f (i32.add (local.get $i) (i32.const 1))))
+    (local.set $k (call $f (i32.add (local.get $j) (i32.const 1))))
+    (local.set $l (call $f (i32.add (local.get $k) (i32.const 1))))
+    (block $c (result i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
+      (try_table (catch $e $c)
+        (throw $e (local.get $a) (local.get $b) (local.get $c) (local.get $d) (local.get $e) (local.get $h) (local.get $i) (local.get $j) (local.get $k) (local.get $l)))
+      (return (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (local.get $l) (i32.const 3)) (local.get $k)) (i32.const 3)) (local.get $j)) (i32.const 3)) (local.get $i)) (i32.const 3)) (local.get $h)) (i32.const 3)) (local.get $e)) (i32.const 3)) (local.get $d)) (i32.const 3)) (local.get $c)) (i32.const 3)) (local.get $b)) (i32.const 3)) (local.get $a))))
+      (local.set $pl)
+      (local.set $pk)
+      (local.set $pj)
+      (local.set $pi)
+      (local.set $ph)
+      (local.set $pe)
+      (local.set $pd)
+      (local.set $pc)
+      (local.set $pb)
+      (local.set $pa)
+    (if (i32.ne (i32.or (i32.xor (local.get $pl) (local.get $l)) (i32.or (i32.xor (local.get $pk) (local.get $k)) (i32.or (i32.xor (local.get $pj) (local.get $j)) (i32.or (i32.xor (local.get $pi) (local.get $i)) (i32.or (i32.xor (local.get $ph) (local.get $h)) (i32.or (i32.xor (local.get $pe) (local.get $e)) (i32.or (i32.xor (local.get $pd) (local.get $d)) (i32.or (i32.xor (local.get $pc) (local.get $c)) (i32.or (i32.xor (local.get $pb) (local.get $b)) (i32.or (i32.xor (local.get $pa) (local.get $a)) (i32.const 0))))))))))) (i32.const 0)) (then (return (i32.const -1))))
+    (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (i32.add (i32.mul (local.get $l) (i32.const 3)) (local.get $k)) (i32.const 3)) (local.get $j)) (i32.const 3)) (local.get $i)) (i32.const 3)) (local.get $h)) (i32.const 3)) (local.get $e)) (i32.const 3)) (local.get $d)) (i32.const 3)) (local.get $c)) (i32.const 3)) (local.get $b)) (i32.const 3)) (local.get $a)))
 )

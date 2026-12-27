@@ -470,10 +470,13 @@ static bool is_imm_at(Isel *s, Ref user, uint32_t idx, Ref v) {
    with the reload cache p ends with.  What comes between keeps the cache as
    it goes: the loop pieces' loads and saves, and the edges' moves, which
    only drop what they overwrite (emit_move_to, emit_remat_move) -- the
-   other edge's too, made ahead of the way into b.  A landing pad's way in
-   is a call, after which the cache is empty (emit_inst). */
+   other edge's too, made ahead of the way into b.  A landing pad starts
+   with none: its way in is a call or a throw that did not return, and what
+   was loaded for that is in x29, which a call that returns keeps and the
+   unwinder does not put back. */
 static bool rc_carries(Isel *s, uint32_t b, uint32_t p) {
   const Block *bb = &s->f->blocks[b];
+  if (bb->is_pad) return false;
   return bb->npreds == 1 && bb->preds[0] == p && !warmc_getenv("WARMC_NO_RC_CARRY");
 }
 
