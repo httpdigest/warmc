@@ -567,6 +567,13 @@ void ir_mark_cold(IrFunc *f);
      those reads is. */
 bool ir_has_no_effect(const Inst *in);
 bool ir_is_pure(const Inst *in);
+/* Whether op hands on an operand, or one of two, under a type of its own.
+   For a reference that is a claim, which what stands before the instruction
+   may be what proves (opt.c gc_claim_holds_at): WARMC_CHECK_TYPES tests it,
+   and the instruction goes up only to where it is proven too. */
+static inline bool ir_op_retypes(uint16_t op) {
+  return op == I_REF_CONVERT || op == I_SELECT || op == I_ANY_OF_EXTERN || op == I_EXTERN_OF_ANY;
+}
 
 static inline uint64_t mem_guaranteed_bytes(const Module *m, uint32_t k) {
   if (k >= m->nmemories) return 0;

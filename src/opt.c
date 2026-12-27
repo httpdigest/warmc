@@ -350,6 +350,22 @@ static Ref gc_ref_root(IrFunc *f, Ref r) {
   return r;
 }
 
+/* Whether reference r is no null by a type: its own, or that of what it was
+   converted from, down to the object (gc_ref_root).  A type is true
+   wherever the value it is of is made (gc_claim_holds_at).  The builder
+   asks the type a local or a field was declared with; what flowed in may
+   be known better -- a global's object, a call's result, a cast's. */
+static bool gc_typed_nonnull(IrFunc *f, Ref r) {
+  r = ir_resolve(f, r);
+  for (int hop = 0;; hop++) {
+    const Inst *in = &f->insts[r];
+    ValType t = (ValType)in->type;
+    if (vt_is_ref(t) && !vt_nullable(t)) return true;
+    if (hop == 8 || in->op != I_REF_CONVERT || in->nargs != 1) return false;
+    r = ir_resolve(f, ir_args(f, r)[0]);
+  }
+}
+
 /* Field index behind an I_FIELD_GET/SET's byte offset, from the operand's
    static type; UINT32_MAX when that type names no concrete struct.  Sound
    against subtyping: a subtype may neither change a field's mutability
@@ -18451,14 +18467,6 @@ static bool access_dominates(IrFunc *f, AccList *acc, Ref addr, uint64_t imm,
   return false;
 }
 
-/* Whether a GC read moved to the end of block target still has the checks
-   it was let off answered there.  Where it stood, a guard inside the loop
-   may have answered them; at target they hold if its object is non-null by
-   type all the way to its root -- a cast's convert hoists without its test
-   -- or if an access to that root dominates target, which ran and so
-   proved it not null, and for an element, read at the same index, in
-   bounds.  A field or a length also takes pass_gc_nullchk's branch facts:
-   the non-null arm of a null test or a ref.test above target. */
 /* Whether the type a conversion narrows to holds at the end of block
    target.  A cast is its test, a trap_if on it or a branch on it, and then
    a conversion that is pure and moves on its own: a GC read of its result
@@ -18505,19 +18513,6 @@ static bool gc_convert_holds_at(IrFunc *f, Ref c, uint32_t target) {
   return false;
 }
 
-/* Every narrowing conversion between a GC access's operand and its root
-   holds at target (gc_convert_holds_at). */
-static bool gc_types_hold_at(IrFunc *f, Ref v, uint32_t target) {
-  Ref r = ir_resolve(f, ir_args(f, v)[0]);
-  for (int hop = 0; hop < 8; hop++) {
-    Inst *in = &f->insts[r];
-    if (in->op != I_REF_CONVERT || in->nargs != 1) return true;
-    if (!gc_convert_holds_at(f, r, target)) return false;
-    r = ir_resolve(f, ir_args(f, r)[0]);
-  }
-  return false;
-}
-
 /* Whether reference x is no null where instruction pos of block bi runs:
    by its type; past an access of the object or a null
    trap of it, in a block that dominates bi or earlier in bi, which trapped
@@ -18527,8 +18522,7 @@ static bool gc_types_hold_at(IrFunc *f, Ref v, uint32_t target) {
    instructions looked at). */
 static bool gc_nonnull_in(IrFunc *f, Ref x, uint32_t bi, uint32_t pos, int depth,
                           uint32_t *budget) {
-  ValType t = (ValType)f->insts[x].type;
-  if (vt_is_ref(t) && !vt_nullable(t)) return true;
+  if (gc_typed_nonnull(f, x)) return true;
   Ref r = gc_ref_root(f, x);
   for (uint32_t d = bi; d != REF_NONE && d < f->nblocks; d = f->blocks[d].idom) {
     Block *b = &f->blocks[d];
@@ -18544,9 +18538,17 @@ static bool gc_nonnull_in(IrFunc *f, Ref x, uint32_t bi, uint32_t pos, int depth
         case I_ARRAY_LEN: case I_I31_GET:
           on = ui->nargs >= 1;
           break;
-        case I_TRAP_IF:
-          on = ui->imm == TRAP_NULL_REF && ui->nargs == 1;
+        case I_TRAP_IF: {
+          if (ui->nargs != 1) break;
+          on = ui->imm == TRAP_NULL_REF;
+          /* or a cast's, of a test that null fails */
+          Ref t = ir_resolve(f, ir_args(f, u)[0]);
+          const Inst *ti = &f->insts[t];
+          if ((ti->op == I_REF_TEST || ti->op == I_REF_SLOT) && ti->nargs == 1 &&
+              !(RTEST_KIND(ti->imm) & RTK_NULLABLE) && gc_ref_root(f, ir_args(f, t)[0]) == r)
+            return true;
           break;
+        }
         default: break;
       }
       if (on && gc_ref_root(f, ir_args(f, u)[0]) == r) return true;
@@ -18580,13 +18582,39 @@ bool gc_nonnull_at(IrFunc *f, Ref x, uint32_t bi, uint32_t pos) {
   return gc_nonnull_in(f, x, bi, pos, 2, &budget);
 }
 
+/* Whether all that the type of v, which hands on an operand under a type of
+   its own (ir_op_retypes), says of it is so at the end of block target: that
+   it is no null, and a conversion's heap type (gc_convert_holds_at).  The
+   passes take a value's type for true wherever the value is, and make params
+   of that type, so v goes up only as far as this: a conversion hoisted above
+   its cast, a null then, came to a param of a type with no null, whose field
+   was read ahead of the loop; and a select's type may hold by the traps on
+   null before it alone, or by the merge its operand was the param of
+   (test/cases_opt/claims.wat). */
+static bool gc_claim_holds_at(IrFunc *f, Ref v, uint32_t target) {
+  ValType to = (ValType)f->insts[v].type;
+  if (!vt_is_ref(to)) return true;
+  uint32_t of = f->insts[v].op == I_SELECT ? 2 : 1;
+  for (uint32_t k = 0; k < of && !vt_nullable(to); k++)
+    if (!gc_nonnull_at(f, ir_resolve(f, ir_args(f, v)[k]), target, f->blocks[target].ninsts))
+      return false;
+  return f->insts[v].op != I_REF_CONVERT || gc_convert_holds_at(f, v, target);
+}
+
+/* Whether a GC read moved to the end of block target, which what it reads
+   dominates, still has the checks it was let off answered there.  Where it
+   stood, a guard inside the loop may have answered them; at target they
+   hold if its operand is non-null by a type, true wherever the operand is
+   (gc_claim_holds_at), or if an access to its object dominates target,
+   which ran and so proved it not null, and for an element, read at the
+   same index, in bounds.  A field or a length also takes pass_gc_nullchk's
+   branch facts: the non-null arm of a null test or a ref.test above
+   target. */
 static bool gc_checks_hold_at(IrFunc *f, Ref v, uint32_t target) {
   Inst *in = &f->insts[v];
-  if (!gc_types_hold_at(f, v, target)) return false;
   Ref r = gc_ref_root(f, ir_args(f, v)[0]);
   Ref idx = in->op == I_ARRAY_GET ? ir_resolve(f, ir_args(f, v)[1]) : REF_NONE;
-  ValType rt = (ValType)f->insts[r].type;
-  if (idx == REF_NONE && vt_is_ref(rt) && !vt_nullable(rt)) return true;
+  if (idx == REF_NONE && gc_typed_nonnull(f, ir_args(f, v)[0])) return true;
   uint32_t budget = 4096;
   for (uint32_t bi = target; bi != REF_NONE; bi = f->blocks[bi].idom) {
     Block *b = &f->blocks[bi];
@@ -18735,6 +18763,7 @@ static bool inst_hoistable(IrFunc *f, Ref v, bool reach_mem, bool reach_any,
   }
 
   if (in->type == 0 && !reach_any) return false;
+  if (ir_op_retypes(in->op)) return gc_claim_holds_at(f, v, preheader);
   if (ir_is_pure(in)) return true;
   if (!reach_any) return false;
   if (in->op == I_BOUNDS_CHECK) return !lf->may_grow;
