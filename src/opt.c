@@ -27216,6 +27216,10 @@ typedef struct {
   uint64_t want_imm;
   bool wrap32;
   bool ne_latch;
+  /* The latch compares signed, and so the guard does: a bound of -5 is
+     below a start of 0, where the scalar loop runs once, and four billion
+     above it as an unsigned number. */
+  bool sgn_latch;
 } VSearch;
 
 static bool vs_pure(uint16_t op) {
@@ -27314,6 +27318,7 @@ static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
   Inst *li = &f->insts[lc];
   if (li->nargs != 2) VSREJ("latch test has the wrong shape");
   Ref *la = ir_args(f, lc);
+  S->sgn_latch = li->op == I_LTS || li->op == I_GTS;
 
   bool ok_latch = false;
   if (li->op == I_EQ && back == 1) ok_latch = true;
@@ -27512,6 +27517,7 @@ static bool vs_match_unrolled(IrFunc *f, uint32_t hb, uint8_t *inloop,
     Inst *li = &f->insts[lc];
     if (li->nargs != 2) VSREJ("unrolled: latch test has the wrong shape");
     Ref *la = ir_args(f, lc);
+    S->sgn_latch = li->op == I_LTS || li->op == I_GTS;
     if (li->op == I_EQ && back == 1) S->ne_latch = true;
     else if (li->op == I_NE && back == 0) S->ne_latch = true;
     else if (!(((li->op == I_LTU || li->op == I_LTS) && back == 0 && la[0] == S->ivnext) ||
@@ -27599,7 +27605,8 @@ static void vs_emit(IrFunc *f, uint32_t hb, const VSearch *S) {
      need i0 below the bound first.  REF_NONE is a bound of zero. */
   Ref bnd = S->bound != REF_NONE ? S->bound
           : ir_emit(f, vguard, I_CONST, VT_I32, NULL, 0, 0, 0);
-  Ref le = S->ne_latch ? REF_NONE : vemit(f, vguard, I_LEU, VT_I32, i0, bnd, 0, 0);
+  Ref le = S->ne_latch ? REF_NONE
+         : vemit(f, vguard, S->sgn_latch ? I_LES : I_LEU, VT_I32, i0, bnd, 0, 0);
   Ref room = vemit(f, vguard, I_SUB, VT_I32, bnd, i0, 0, 0);
   Ref fits = vemit(f, vguard, I_GTU, VT_I32, room, vfc, 0, 0);
   Ref ok = S->ne_latch ? fits : vemit(f, vguard, I_AND, VT_I32, le, fits, 0, 0);

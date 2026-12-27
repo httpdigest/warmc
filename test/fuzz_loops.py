@@ -11,8 +11,9 @@ instruction.  A module is made of
     two memories, or one with 64-bit addresses), f32 or f64 alone in it, or
     GC arrays of i8, i16, i32, i64, f32, f64 and of references to boxes;
   * two to four functions of (n, k), each a loop -- counted up or down, by
-    one or more, compared signed or not, tested at the top or the bottom, a
-    pointer in place of the counter, one loop in another -- or a run of
+    one or more, compared signed or not, tested at the top or the bottom or
+    at the bottom alone, wherever the bound lies, a pointer in place of the
+    counter, one loop in another -- a search and nothing else, or a run of
     neighbouring stores.  What a loop does is a few of: a store of a random
     expression, a reduction, a value carried to the next round, a store or an
     exit on a condition, or one of the shapes compilers know by name: copies
@@ -493,19 +494,19 @@ class Module:
             self.unsigned.add(self.idx)
         b = "\n      ".join(body)
         inc = "(local.set %s (i32.add %s (i32.const %d)))" % (i, g, step)
-        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "down", "ne"))
+        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "down", "ne"))
         init = "(local.set %s (i32.const %d))" % (i, start)
         if form == "top":
             return "%s (block %s (loop %s (br_if %s (i32.ge_%s %s %s))\n      %s\n      %s (br %s)))" % (
                 init, done, top, done, su, g, n, b, inc, top)
-        if form == "bottom":
+        if form in ("bottom", "once"):
             back = "(br_if %s (i32.lt_%s %s %s))" % (top, su, g, n)
             if self.p(.4):
                 back = "(br_if %s (i32.lt_%s (local.tee %s (i32.add %s (i32.const %d))) %s))" % (
                     top, su, i, g, step, n)
                 inc = ""
-            return "%s (block %s (br_if %s (i32.ge_%s %s %s)) (loop %s\n      %s\n      %s %s))" % (
-                init, done, done, su, g, n, top, b, inc, back)
+            first = "(br_if %s (i32.ge_%s %s %s)) " % (done, su, g, n) if form == "bottom" else ""
+            return "%s (block %s %s(loop %s\n      %s\n      %s %s))" % (init, done, first, top, b, inc, back)
         if form == "down":                      # while (n--)
             return "(local.set %s %s) (block %s (br_if %s (i32.le_s %s (i32.const 0))) (loop %s " \
                    "(local.set %s (i32.sub %s (i32.const 1)))\n      %s\n      (br_if %s %s)))" % (
@@ -517,6 +518,37 @@ class Module:
         return "%s (block %s (br_if %s (i32.le_s %s (i32.const 0)))\n      (local.set $%s (i32.add (i32.const %d) " \
                "(i32.mul %s (i32.const %d))))\n      (loop %s\n      %s\n      %s (br_if %s (i32.ne %s " \
                "(local.get $%s)))))" % (init, done, done, n, e, start, n, step, top, b, inc, top, g, e)
+
+    def search(self, f):
+        """a loop that does nothing but look for an element, up to sixteen
+        bytes a round, and runs once wherever the bound lies"""
+        r = self.r
+        m = self.place(f, True)
+        e = m["e"] = r.choice(("i8u", "i8u", "i8u", "i16u", "i32"))
+        size = ELEMS[e][1]
+        u = r.choice((1, 1, 2, 4, 4, 8, 16)) if size == 1 else 1
+        su = r.choice("su")
+        if su == "u":
+            self.unsigned.add(self.idx)
+        w = "i64" if self.mem64 else "i32"
+        i = "(i64.extend_i32_u (local.get $i))" if self.mem64 else "(local.get $i)"
+        if size > 1:
+            i = "(%s.shl %s (%s.const %d))" % (w, i, w, size // 2)
+        p, q = f["tmp"](w), f["tmp"](w)         # a base the compiler cannot tell, mostly
+        base = "(i32.add (i32.const %d) (i32.and (local.get $k) (i32.const %d)))" % (
+            m["base"], r.choice((0, 1, 4, 12, 63, 63)))
+        f["init"][p] = "(local.set $%s %s)" % (p, "(i64.extend_i32_u %s)" % base if self.mem64 else base)
+        test, key = r.choice(("eq", "eq", "ne")), self.lit("i32", r.choice((0, 1, 2, 3, 7, 128, 255)))
+        s = ["(local.set $%s (%s.add (local.get $%s) %s))" % (q, w, p, i)]
+        for k in range(u):
+            at = "(%s.add (local.get $%s) (%s.const %d))" % (w, q, w, k) if k else "(local.get $%s)" % q
+            if k:
+                s.append("(local.set $i (i32.add (local.get $i) (i32.const 1)))")
+            s.append("(br_if $d_i (i32.%s (%s %s%s) %s))" % (test, ELEMS[e][2], "$m1 " if m["mem"] else "", at, key))
+        start = r.choice(("(i32.const 0)", "(i32.const %d)" % r.choice((1, 5, 16, -3, -40)),
+                          "(i32.and (local.get $k) (i32.const 31))"))
+        return "(local.set $i %s) (block $d_i (loop $l_i\n      %s\n      (br_if $l_i (i32.lt_%s (local.tee $i " \
+               "(i32.add (local.get $i) (i32.const 1))) (local.get $n)))))" % (start, "\n      ".join(s), su)
 
     def function(self, idx):
         r = self.r
@@ -544,6 +576,8 @@ class Module:
             else:
                 inner = [self.loop(f, "i", inner, "(i32.const %d)" % c)]
             text = self.loop(f, "j", inner, "(i32.and (local.get $n) (i32.const 7))")
+        elif shape < .33 and self.kind == "int":
+            text = self.search(f)
         else:
             text = self.loop(f, "i", self.body(f))
             if self.p(.15):                     # a second loop behind it
