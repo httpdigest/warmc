@@ -159,8 +159,13 @@
 ;;                         it now reads, waits a run and keeps the counter
 ;;   addrearly    -         the address is made above the step: it stays
 ;;   addresc      -         the sum leaves the loop too: it stays
+;;   jumpedin     exit      the way out reads the counter as it was and is
+;;                         given a block of its own, and leads to a loop that
+;;                         is come into at each case of its switch, by which
+;;                         case is known on each way: the second loop has no
+;;                         block all its ways in lead through
 ;;
-;; stats -O2: lockstep=37 lockstep_exits=9 lockstep_addrs=3
+;; stats -O2: lockstep=37 lockstep_exits=10 lockstep_addrs=3
 ;; shape: oldafter \sb\s=0
 ;; shape: oldafter \smov\s=2
 ;; shape: wrapzero \sadd\s=3
@@ -544,6 +549,11 @@
 ;; run: addresc 100 1 => i32:100102
 ;; run: addresc 7 5 => i32:11497
 ;; run: addresc 4294967294 9 => i32:-1472
+;; run: jumpedin 0 1 => i32:0
+;; run: jumpedin 5 1 => i32:77
+;; run: jumpedin 5 3 => i32:4
+;; run: jumpedin 1 2 => i32:0
+;; run: jumpedin 9 4 => i32:8
 
 (module
   (type $t1 (func (param i32)))
@@ -1520,4 +1530,22 @@
       (local.set $i (local.get $q))
       (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
     (i32.add (i32.add (local.get $s) (local.get $i)) (i32.mul (local.get $r) (i32.const 1000))))
+  (func $jumpedin (export "jumpedin") (param $q i64) (param $m i32) (result i32)
+    (local $i i64) (local $some i32) (local $last i64)
+    (i32.store (i32.const 220) (i32.const 77))
+    (loop $l
+      (if (i64.lt_u (local.get $i) (local.get $q))
+        (then
+          (local.set $some (i32.const 1))
+          (local.set $last (local.get $i))
+          (local.set $i (i64.add (local.get $i) (i64.const 1)))
+          (br $l))))
+    (block $out
+      (loop $h
+        (block $c1
+          (block $c0 (br_table $c0 $c1 $out (local.get $some)))
+          (i32.store (i32.const 220) (i32.wrap_i64 (local.get $last))))
+        (local.set $some (i32.const 0))
+        (br_if $h (local.tee $m (i32.sub (local.get $m) (i32.const 1))))))
+    (i32.add (i32.load (i32.const 220)) (local.get $m)))
 )

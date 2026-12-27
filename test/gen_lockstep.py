@@ -1894,6 +1894,44 @@ case('addresc', 'the sum leaves the loop too: it stays', '''
 ''', addresc, ADDR_RUNS, (0, 0, 0))
 
 
+def jumpedin(q, m):
+    kept, i, some, last = 77, 0, 0, 0
+    while i < q:
+        some, last = 1, i
+        i += 1
+    while True:
+        if some == 0:
+            kept = last
+        some = 0
+        m -= 1
+        if m == 0:
+            return kept
+
+
+case('jumpedin', 'the way out reads the counter as it was and is given a block of its own, and leads to a loop '
+     'that is come into at each case of its switch, by which case is known on each way: the second loop '
+     'has no block all its ways in lead through', '''
+  (func $jumpedin (export "jumpedin") (param $q i64) (param $m i32) (result i32)
+    (local $i i64) (local $some i32) (local $last i64)
+    (i32.store (i32.const 220) (i32.const 77))
+    (loop $l
+      (if (i64.lt_u (local.get $i) (local.get $q))
+        (then
+          (local.set $some (i32.const 1))
+          (local.set $last (local.get $i))
+          (local.set $i (i64.add (local.get $i) (i64.const 1)))
+          (br $l))))
+    (block $out
+      (loop $h
+        (block $c1
+          (block $c0 (br_table $c0 $c1 $out (local.get $some)))
+          (i32.store (i32.const 220) (i32.wrap_i64 (local.get $last))))
+        (local.set $some (i32.const 0))
+        (br_if $h (local.tee $m (i32.sub (local.get $m) (i32.const 1))))))
+    (i32.add (i32.load (i32.const 220)) (local.get $m)))
+''', jumpedin, [(0, 1), (5, 1), (5, 3), (1, 2), (9, 4)], (0, 1, 0))
+
+
 HEAD = """;; A loop's counters that step together (opt.c pass_iv_lockstep): parameters
 ;; of its header that every way round hands their own value plus one
 ;; constant.  One the loop reads nothing of is taken out where it starts a

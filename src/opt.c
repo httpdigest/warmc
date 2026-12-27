@@ -22671,7 +22671,9 @@ static bool pass_iv_lockstep(IrFunc *f, bool *again) {
       const Block *c = &f->blocks[stack[--sp]];
       for (uint32_t p = 0; p < c->npreds; p++) {
         uint32_t q = c->preds[p];
-        if (inloop[q]) continue;
+        /* (a block a loop before this one was given on a way out: the one it
+           leads to is dirty, and this loop waits) */
+        if (q >= nb0 || inloop[q]) continue;
         inloop[q] = 1; body[nbody++] = q; stack[sp++] = q;
       }
     }
