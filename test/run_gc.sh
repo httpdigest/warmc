@@ -41,6 +41,7 @@ assemble test/cases_gc/tightheap.wat tightheap
 assemble test/cases_gc/pace.wat pace
 assemble test/cases_gc/activedata.wat activedata
 assemble test/cases_gc/shrinkwrap.wat shrinkwrap
+assemble test/cases_gc/padroots.wat padroots
 assemble test/cases_gc/kidx.wat kidx
 assemble test/cases_gc/kidx.wat kidx_nr
 assemble "$WORK/gcgen.wat" gcgen
@@ -66,7 +67,7 @@ BIN=()
 # checks on their first run, each row.  A module built with a flag of its
 # own has a program of its own.
 BUNDLED="gc gccollect constroot exnpayload devirt_vt ictab_sub escape castfacts brcast
-  arraycopy arraynew tightheap pace activedata shrinkwrap kidx gcgen"
+  arraycopy arraynew tightheap pace activedata shrinkwrap padroots kidx gcgen"
 BUNDLE="$WORK/gcall$FTAG"
 
 # compiled every time: warmc's cache (hostenv.sh) hands back by their
@@ -425,6 +426,14 @@ expect bump2_many    "OK" 4000 4000 3000
 WARMC_GC_VERIFY=1 WARMC_GC_STRESS=1 expect push_many     "OK" 2000 1999000
 WARMC_GC_VERIFY=1 WARMC_GC_STRESS=1 expect throw_through "OK" 1000 100 127
 WARMC_GC_VERIFY=1 WARMC_GC_STRESS=1 expect deep          "OK" 1000 333833500
+
+# what only an exception's handler reads, a root of the call that raises it
+build_one padroots
+for t in one two nested many maybe carried payload again elements both convert; do
+  expect $t "OK" 8 600
+  WARMC_GC_STRESS=1 expect $t "OK" 8 12
+  WARMC_GC_VERIFY=1 WARMC_GC_STRESS=1 WARMC_GC_RELOCATE_ALL=1 expect $t "OK" 8 12
+done
 
 # reads of references at constant indices, every one after a collection
 # through the barrier's slow path, which heals the slot the read made

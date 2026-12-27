@@ -901,10 +901,39 @@ static void note_site(Isel *s) {
   site->n = n;
 }
 
+/* One more root of the site whose first is FIRST, unless it is there */
+static void add_gcroot(Isel *s, uint32_t first, uint32_t entry) {
+  for (uint32_t j = first; j < s->ngcroots; j++)
+    if (s->gcroots[j] == entry) return;
+  if (s->ngcroots == s->cap_gcroots) {
+    s->cap_gcroots = s->cap_gcroots ? s->cap_gcroots * 2 : 16;
+    s->gcroots = xrealloc(s->gcroots, s->cap_gcroots * sizeof(uint32_t));
+  }
+  s->gcroots[s->ngcroots++] = entry;
+}
+
 static void note_safepoint(Isel *s, Ref v) {
-  if (!s->sp_n || !s->sp_n[v]) return;
+  if (!s->sp_n) return;
   IrFunc *f = s->f;
   uint32_t first = s->ngcroots;
+  /* What a handler of this call takes is in its slots since before the call
+     (emit_eh_stores), and not among what lives across it, which is what the
+     call's own way on reads. */
+  if (s->at_eh_site) {
+    Block *b = &f->blocks[s->cur_block];
+    for (uint32_t i = 0; i < b->nsuccs; i++) {
+      if (!b->succs[i].eh) continue;
+      Block *pad = &f->blocks[b->succs[i].target];
+      for (uint32_t p = 0; p < pad->nparams; p++) {
+        int l = s->loc[pad->params[p]];
+        if (!vt_is_ref((ValType)f->insts[pad->params[p]].type) || l == LOC_NONE) continue;
+        if (!IS_SLOT(l))
+          warmc_fatal("internal: a reference a handler in %s takes is in register %d",
+                      f->m->funcs[f->func_index].sym, l);
+        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));
+      }
+    }
+  }
   for (uint32_t k = 0; k < s->sp_n[v]; k++) {
     Ref x = s->sp_vals[s->sp_first[v] + k];
     int l = s->loc[x];
@@ -936,16 +965,7 @@ static void note_safepoint(Isel *s, Ref v) {
                     f->m->funcs[f->func_index].sym, l);
       entry = GCROOT_REG((uint32_t)ci);
     }
-
-    bool seen = false;
-    for (uint32_t j = first; j < s->ngcroots && !seen; j++)
-      if (s->gcroots[j] == entry) seen = true;
-    if (seen) continue;
-    if (s->ngcroots == s->cap_gcroots) {
-      s->cap_gcroots = s->cap_gcroots ? s->cap_gcroots * 2 : 16;
-      s->gcroots = xrealloc(s->gcroots, s->cap_gcroots * sizeof(uint32_t));
-    }
-    s->gcroots[s->ngcroots++] = entry;
+    add_gcroot(s, first, entry);
   }
 
   if (s->ngcroots == first) return;
