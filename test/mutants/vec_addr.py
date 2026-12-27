@@ -1,8 +1,9 @@
 """Where a vector loop's groups lie and what they read (opt.c v_goes_with,
 v_group_rise, vectorize_one's guard and steps, IRF_TRAPS): a member keeps its
 group's stride, a static offset is added past the wrapping sum, a load nobody
-reads still traps, and each group's pointer steps by its own ways.  Killed by
-test/cases_opt/vec_addr.wat's answers and count."""
+reads still traps, each group's pointer steps by its own ways, and two groups
+are a fixed distance apart only where their addresses are the same function of
+the counter.  Killed by test/cases_opt/vec_addr.wat's answers and count."""
 O, I = 'src/opt.c', 'src/ir.c'
 GOES = '''  return a->store == G->store && a->base == G->base && a->mem == G->mem &&
          a->ivx == G->ivx && a->coeff == G->coeff;
@@ -10,6 +11,7 @@ GOES = '''  return a->store == G->store && a->base == G->base && a->mem == G->me
 LEAST = '''  for (uint32_t t = 1; t < kG; t++)
     if ((acc[pick[t]].off - acc[low].off) & sign) low = pick[t];
 '''
+APART = 'bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;'
 M = {
  'member_store': (O, [(GOES, GOES.replace('a->store == G->store && ', ''))]),
  'member_base': (O, [(GOES, GOES.replace('a->base == G->base && ', ''))]),
@@ -40,6 +42,9 @@ M = {
         step[s] = ir_emit(f, vb, I_CONST, VT_I64, NULL, 0, (uint64_t)W * m * RC, 0);
       B->nptr[g] = vemit(f, vb, backward ? I_SUB : I_ADD, VT_I64, B->pptr[g], step[s], 0, 0);
 ''')]),
+ 'apart_coeff': (O, [(APART, APART.replace('A->coeff == Bg->coeff', 'A->m == Bg->m'))]),
+ 'apart_counter': (O, [(APART, APART.replace('A->ivx == Bg->ivx && ', ''))]),
+ 'apart_base': (O, [(APART, APART.replace('A->base == Bg->base && ', ''))]),
  'traps_none': (O, [('      uint8_t traps = memsz[g] == REF_NONE ? IRF_TRAPS : 0;\n', '      uint8_t traps = 0;\n')]),
  'traps_wide': (O, [('          f->insts[raw[c][v]].flags |= traps;\n', '')]),
  'traps_ways': (O, [('            f->insts[G->loaded[c][v]].flags |= traps;\n', '')]),

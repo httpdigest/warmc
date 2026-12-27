@@ -24,6 +24,10 @@
 ;;               none, of two pointers and of two memories
 ;;   ways*       two and three ways interleaved, whose first element is the
 ;;               one that traps
+;;   co*         a load at i and a store at i * (2^32 / s + 1), of a counter
+;;               that steps by s, 2, 4 or 8: as far a round as one another,
+;;               and how far apart is up to where i starts: the store one
+;;               element ahead of the load, one behind it, or 1024 bytes on
 ;;   dead*       loads nothing reads, past the memory's end in the first
 ;;               rounds alone, which the vector loop runs: their trap stays,
 ;;               of one place, of three ways, and of one way of two
@@ -32,7 +36,7 @@
 ;;               beside one another where the loop starts: a[2i], a[2i + 1]
 ;;               and a[i + 2] are no three places of one vector
 ;;
-;; stats -O2 a64: vectorised=40
+;; stats -O2 a64: vectorised=58
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-dce
 ;;
@@ -100,6 +104,24 @@
 ;; run: ways3 0 1 37 => i64:3252019767
 ;; run: ways3dn 0 37 38 => trap: out of bounds memory access
 ;; run: ways3dn 0 37 37 => i64:3252020909
+;; run: co2_ahead 4096 401 50 => i64:3974948885163053224
+;; run: co2_ahead_dn 4096 401 50 => i64:3459903468389602285
+;; run: co2_behind 4096 401 50 => i64:7376891098786355692
+;; run: co2_behind_dn 4096 401 50 => i64:-2703497716027830761
+;; run: co2_far 4096 401 50 => i64:-2044484288504635398
+;; run: co2_far_dn 4096 401 50 => i64:6575207573857766624
+;; run: co4_ahead 4096 401 50 => i64:-375623537327736309
+;; run: co4_ahead_dn 4096 401 50 => i64:5284177707093679595
+;; run: co4_behind 4096 401 50 => i64:2435136828694073637
+;; run: co4_behind_dn 4096 401 50 => i64:1966436822140836597
+;; run: co4_far 4096 401 50 => i64:8494709917299627791
+;; run: co4_far_dn 4096 401 50 => i64:1661378990077457642
+;; run: co8_ahead 4096 401 50 => i64:3841040020327512923
+;; run: co8_ahead_dn 4096 401 50 => i64:-4358120152083952847
+;; run: co8_behind 4096 401 50 => i64:-1768267417733453843
+;; run: co8_behind_dn 4096 401 50 => i64:-7543937007649258903
+;; run: co8_far 4096 401 50 => i64:2988817357900607792
+;; run: co8_far_dn 4096 401 50 => i64:-6641020886368469147
 ;; run: dead 130912 41 41 => trap: out of bounds memory access
 ;; run: dead 130912 40 40 => trap: out of bounds memory access
 ;; run: dead 130912 39 39 => i64:0
@@ -171,6 +193,12 @@
 ;; run: bways3 0 1 37 => i64:3252019767
 ;; run: bways3dn 0 37 38 => trap: out of bounds memory access
 ;; run: bways3dn 0 37 37 => i64:3252020909
+;; run: bco4_ahead 4096 401 50 => i64:-375623537327736309
+;; run: bco4_ahead_dn 4096 401 50 => i64:5284177707093679595
+;; run: bco4_behind 4096 401 50 => i64:2435136828694073637
+;; run: bco4_behind_dn 4096 401 50 => i64:1966436822140836597
+;; run: bco4_far 4096 401 50 => i64:8494709917299627791
+;; run: bco4_far_dn 4096 401 50 => i64:1661378990077457642
 ;; run: bdead 130912 41 41 => trap: out of bounds memory access
 ;; run: bdead 130912 40 40 => trap: out of bounds memory access
 ;; run: bdead 130912 39 39 => i64:0
@@ -393,6 +421,132 @@
       (local.set $s (i32.add (local.get $s) (i32.add (i32.add (i32.add (i32.load offset=4096 (i32.add (i32.mul (local.get $i) (i32.const 12)) (i32.const -12))) (i32.load offset=4100 (i32.add (i32.mul (local.get $i) (i32.const 12)) (i32.const -12)))) (i32.load offset=4104 (i32.add (i32.mul (local.get $i) (i32.const 12)) (i32.const -12)))) (i32.load offset=9000 (i32.shl (local.get $i) (i32.const 2))))))
       (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 1))) (local.get $n))))
     (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))))
+  (func (export "co2_ahead") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const -2147483646)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co2_ahead_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const -2147483646)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co2_behind") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const 2147483646)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co2_behind_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const 2147483646)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co2_far") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const -2147482624)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co2_far_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 2))))
+    (loop $l
+      (local.set $x (i32.load16_u (i32.add (local.get $p) (local.get $i))))
+      (i32.store16 (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const -2147483647))) (i32.const -2147482624)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 2))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_ahead") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073741820)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_ahead_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073741820)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_behind") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073741828)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_behind_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073741828)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_far") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073740800)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co4_far_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 4))))
+    (loop $l
+      (local.set $x (i32.load (i32.add (local.get $p) (local.get $i))))
+      (i32.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 1073741825))) (i32.const -1073740800)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_ahead") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536870904)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_ahead_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536870904)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_behind") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536870920)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_behind_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536870920)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_far") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.add (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536869888)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
+  (func (export "co8_far_dn") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i64) (local $x i64)
+    (local.set $n (i32.sub (local.get $i) (i32.mul (local.get $n) (i32.const 8))))
+    (loop $l
+      (local.set $x (i64.load (i32.add (local.get $p) (local.get $i))))
+      (i64.store (i32.add (i32.add (local.get $p) (i32.mul (local.get $i) (i32.const 536870913))) (i32.const -536869888)) (i64.add (local.get $x) (i64.const 91)))
+      (br_if $l (i32.ne (local.tee $i (i32.sub (local.get $i) (i32.const 8))) (local.get $n))))
+    (i64.add (i64.xor (local.get $s) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 31))) (call $hash32)))
   (func (export "dead") (param $p i32) (param $i i32) (param $n i32) (result i64) (local $s i32) (local $x i32)
     (local.set $n (i32.sub (local.get $i) (local.get $n)))
     (loop $l
@@ -594,6 +748,48 @@
       (local.set $s (i32.add (local.get $s) (i32.add (i32.add (i32.add (i32.load $big offset=4096 (i64.add (i64.mul (local.get $i) (i64.const 12)) (i64.const -12))) (i32.load $big offset=4100 (i64.add (i64.mul (local.get $i) (i64.const 12)) (i64.const -12)))) (i32.load $big offset=4104 (i64.add (i64.mul (local.get $i) (i64.const 12)) (i64.const -12)))) (i32.load $big offset=9000 (i64.shl (local.get $i) (i64.const 2))))))
       (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 1))) (local.get $n))))
     (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))))
+  (func (export "bco4_ahead") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427387900)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
+  (func (export "bco4_ahead_dn") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.sub (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427387900)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
+  (func (export "bco4_behind") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427387908)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
+  (func (export "bco4_behind_dn") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.sub (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427387908)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
+  (func (export "bco4_far") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.add (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427386880)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.add (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
+  (func (export "bco4_far_dn") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
+    (local.set $n (i64.sub (local.get $i) (i64.mul (local.get $n) (i64.const 4))))
+    (loop $l
+      (local.set $x (i32.load $big (i64.add (local.get $p) (local.get $i))))
+      (i32.store $big (i64.add (i64.add (local.get $p) (i64.mul (local.get $i) (i64.const 4611686018427387905))) (i64.const -4611686018427386880)) (i32.add (local.get $x) (i32.const 91)))
+      (br_if $l (i64.ne (local.tee $i (i64.sub (local.get $i) (i64.const 4))) (local.get $n))))
+    (i64.add (i64.xor (i64.extend_i32_u (local.get $s)) (i64.mul (local.get $i) (i64.const 31))) (call $hash64)))
   (func (export "bdead") (param $p i64) (param $i i64) (param $n i64) (result i64) (local $s i32) (local $x i32)
     (local.set $n (i64.sub (local.get $i) (local.get $n)))
     (loop $l

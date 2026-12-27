@@ -104,6 +104,7 @@ class Module:
         # billion rounds
         self.unsigned = set()
         self.steps = 1                          # how often a loop may step by more than one
+        self.turn = None                        # (start, step) of a loop that steps by a power of two
 
     def p(self, q):
         return self.r.random() < q
@@ -216,6 +217,10 @@ class Module:
                 "(%s.mul %s (%s.const %d))" % (w, i, w, size)
         if base:
             i = "(%s.add %s %s)" % ((w, base, i) if self.p(.7) else (w, i, base))
+        if self.turn and not self.mem64 and self.p(.25):
+            # nothing, mod 2^32, but a step of its own to look at
+            start, step = self.turn
+            i = "(i32.add %s (i32.mul (i32.sub (local.get $i) (i32.const %d)) (i32.const %d)))" % (i, start, (1 << 32) // step)
         a = "" if size == 1 or self.p(.6) else " align=%d" % r.choice([x for x in (1, 2, 4, 8) if x <= size])
         return "%s%s%s %s" % ("$m1" if m["mem"] else "", " offset=%d" % off if off else "", a, i)
 
@@ -446,12 +451,14 @@ class Module:
             u = r.choice(("i32", "i64"))
             v = self.acc(f, u)
             return ["(local.set $%s (%s.add (local.get $%s) (%s.mul %s %s)))" % (v, u, v, u, ea(i, u), eb(i, u))]
-        if which == "inter":
+        if which in ("inter", "deinter"):
             two = "(i32.shl %s (i32.const 1))" % f["i"]
-            return [self.put(d, (two, 0), ea()), self.put(d, (two, 1), eb())]
-        if which == "deinter":
-            two = "(i32.shl %s (i32.const 1))" % f["i"]
-            return [self.put(d, i, "(%s.add %s %s)" % (t, ea((two, 0)), ea((two, 1))))]
+            if self.p(.3):                      # within one array, at two speeds
+                d, i = a, (f["i"], r.choice((0, 1, 8, 16, 33, 64)))
+                t = self.vt(d)
+            if which == "inter":
+                return [self.put(d, (two, 0), ea(i, t)), self.put(d, (two, 1), eb(i, t))]
+            return [self.put(d, i, "(%s.add %s %s)" % (t, ea((two, 0), t), ea((two, 1), t)))]
         if which == "blend":
             k = "(i32.and (local.get $k) (i32.const 255))"
             v = "(i32.shr_u (i32.add (i32.mul %s %s) (i32.mul %s (i32.sub (i32.const 255) %s))) (i32.const 8))" % (
@@ -508,20 +515,21 @@ class Module:
 
     # ---- the loops
 
-    def loop(self, f, name, body, n="(local.get $n)"):
+    def loop(self, f, name, body, n="(local.get $n)", by=None):
         """`body` for the values of the counter $name under n, in one of the
-        forms a compiler or a person writes"""
+        forms a compiler or a person writes; by: (start, step)"""
         r = self.r
         i, g = "$" + name, "(local.get $%s)" % name
         done, top = "$d_" + name, "$l_" + name
         step = r.choice((1, 1, 1, 1, 1, 1, 2, 3, 4)) if name == "i" and self.p(self.steps) else 1
         start = r.choice((0, 0, 0, 0, 1, 2, 5)) if name == "i" else 0
+        start, step = by or (start, step)
         su = r.choice("su")
         if su == "u" and n == "(local.get $n)":
             self.unsigned.add(self.idx)
         b = "\n      ".join(body)
         inc = "(local.set %s (i32.add %s (i32.const %d)))" % (i, g, step)
-        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "down", "ne"))
+        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "ne") + (() if by else ("down",)))
         init = "(local.set %s (i32.const %d))" % (i, start)
         if form == "top":
             return "%s (block %s (loop %s (br_if %s (i32.ge_%s %s %s))\n      %s\n      %s (br %s)))" % (
@@ -634,7 +642,11 @@ class Module:
         k = r.choice((2, 3, 4, 4, 4, 8, 8))
         d = self.place(f, False)
         t = self.vt(d)
-        f["i"] = "(i32.mul (local.get $i) (i32.const %d))" % k
+        f["i"], by = "(i32.mul (local.get $i) (i32.const %d))" % k, None
+        if self.p(.4):                          # the counter goes from group to group itself
+            f["i"], by = "(local.get $i)", (r.choice((0, 0, 1, 2, 5)), k)
+            if k != 3:
+                self.turn = by
         for _ in range(2):
             f["src"].append(self.place(f, True))
         state = r.getstate()
@@ -654,9 +666,12 @@ class Module:
             lanes.append(self.put(d, (f["i"], j), v))
         r.setstate(after)
         r.random()
+        self.turn = None
         if self.p(.2):
             r.shuffle(lanes)
         body = "\n      ".join(lanes)
+        if by:
+            return self.loop(f, "i", [body], by=by)
         if self.p(.5):
             return "(local.set $i (i32.and (local.get $k) (i32.const 3)))\n      " + body
         return self.loop(f, "i", [body], "(i32.and (local.get $n) (i32.const 15))")

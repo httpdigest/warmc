@@ -25960,13 +25960,16 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
       if (A->mem != Bg->mem) continue;
 
-      bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->m == Bg->m;
+      bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;
       /* Two groups apart by a constant stay that far apart only when they
          move as fast: one interleaved m ways steps m times as far as one
          that is not, and sweeps over what lies ahead of the other however
          far apart they start (test/cases/ilvloops_*.wat's overlap rows,
          c[i] = a[2i] + a[2i + 1] with c 16 elements past a), so those are
-         checked as their whole extents. */
+         checked as their whole extents.  So are two that move as fast by
+         coefficients of their own: a counter that steps by four takes i and
+         i * 0x40000001 equally far, mod 2^32, and how far apart they are is
+         up to where it starts. */
       if (!same_root && !(A->stat && Bg->stat && A->m == Bg->m)) {
         if (nchk == VEC_MAX_CHECK) VREJ("too many alias checks");
         chk[nchk][0] = g;

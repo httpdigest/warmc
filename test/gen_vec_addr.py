@@ -25,6 +25,12 @@ def s64(v):
     return v - (1 << 64) if v >> 63 else v
 
 
+def num(t, v):
+    """v as t's constant"""
+    v = s64(v)
+    return "(%s.const %d)" % (t, v if t == "i64" else (v + (1 << 31) & 0xffffffff) - (1 << 31))
+
+
 class Acc:
     """an access of w bytes at base + i * step + off (mod 2^32 or 2^64), base
     being nothing, the argument p or the argument q, and at the static offset
@@ -45,13 +51,14 @@ def S(step, off, extra, k=0x5b, **kw):
 
 
 class Fn:
-    """n rounds of a loop from i = i0, counting up or down by one, each run a
+    """n rounds of a loop from i = i0, counting up or down by `by`, each run a
     (p, i0, n) or (p, i0, n, q).  What a round loads is added to the sum as
     many at a time as the slowest access has elements a round: one, or each
     on its own"""
 
-    def __init__(self, name, w, accs, runs, down=False, big=False):
+    def __init__(self, name, w, accs, runs, down=False, big=False, by=1):
         self.name, self.w, self.accs, self.runs, self.down, self.big = name, w, accs, runs, down, big
+        self.by = by
         self.each = min(a.step for a in accs) > w
         self.copies = any(a.store is not None for a in accs) and any(a.store is None for a in accs)
         self.two = any(a.base == "q" for a in accs)
@@ -66,11 +73,11 @@ class Fn:
             if a.step != 1:
                 sh = a.step.bit_length() - 1
                 e = ("(%s.shl %s (%s.const %d))" % (t, e, t, sh) if a.step == 1 << sh
-                     else "(%s.mul %s (%s.const %d))" % (t, e, t, a.step))
+                     else "(%s.mul %s %s)" % (t, e, num(t, a.step)))
             if a.base:
                 e = "(%s.add (local.get $%s) %s)" % (t, a.base, e)
             if a.off:
-                e = "(%s.add %s (%s.const %d))" % (t, e, t, a.off)
+                e = "(%s.add %s %s)" % (t, e, num(t, a.off))
             mem = " $other" if a.other else " $big" if self.big else ""
             at = "%s%s %s" % (mem, " offset=%d" % a.extra if a.extra else "", e)
             if a.store is not None:
@@ -92,11 +99,12 @@ class Fn:
         step = "sub" if self.down else "add"
         out = ["  (func (export \"%s\") (param $p %s) (param $i %s) (param $n %s)%s (result i64) (local $s %s) (local $x %s)"
                % (self.name, t, t, t, " (param $q %s)" % t if self.two else "", v, v),
-               "    (local.set $n (%s.%s (local.get $i) (local.get $n)))" % (t, step),
+               "    (local.set $n (%s.%s (local.get $i) %s))" % (
+                   t, step, "(local.get $n)" if self.by == 1 else "(%s.mul (local.get $n) (%s.const %d))" % (t, t, self.by)),
                "    (loop $l"]
         out += ["      " + b for b in body]
-        out += ["      (br_if $l (%s.ne (local.tee $i (%s.%s (local.get $i) (%s.const 1))) (local.get $n))))"
-                % (t, t, step, t)]
+        out += ["      (br_if $l (%s.ne (local.tee $i (%s.%s (local.get $i) (%s.const %d))) (local.get $n))))"
+                % (t, t, step, t, self.by)]
         s = "(local.get $s)" if v == "i64" else "(i64.extend_i32_u (local.get $s))"
         i = "(local.get $i)" if self.big else "(i64.extend_i32_u (local.get $i))"
         h = "(i64.xor %s (i64.mul %s (i64.const 31)))" % (s, i)
@@ -122,7 +130,7 @@ class Fn:
                     x += int.from_bytes(mem[at:at + self.w], "little")
                 elif not a.dead:
                     s = s + int.from_bytes((OTHER if a.other else mem)[at:at + self.w], "little") & vm
-            i = i + (-1 if self.down else 1) & mask
+            i = i + (-self.by if self.down else self.by) & mask
         h = s ^ i * 31 & M64
         if any(a.store is not None for a in self.accs):
             h += digest(mem)
@@ -206,6 +214,16 @@ def functions():
         fn(b + "ways2dn", 4, [L(8, -8, 4096), L(8, -8, 4100), L(4, 0, 9000)], [(0, 37, 38), (0, 37, 37)], down=True, big=big)
         fn(b + "ways3", 4, [L(12, -12, 4096), L(12, -12, 4100), L(12, -12, 4104), L(4, 0, 9000)], [(0, 0, 37), (0, 1, 37)], big=big)
         fn(b + "ways3dn", 4, [L(12, -12, 4096), L(12, -12, 4100), L(12, -12, 4104), L(4, 0, 9000)], [(0, 37, 38), (0, 37, 37)], down=True, big=big)
+        # i and i * (2^32 / w + 1) step alike where i steps by w, but how far
+        # apart they are is up to where i starts, 401 here: one element or
+        # 1024 bytes, where the numbers added to the two say 2^32 / w more
+        for w in (4,) if big else (2, 4, 8):
+            turn = (1 << (64 if big else 32)) // w
+            for name, d in (("ahead", w), ("behind", -w), ("far", 1024)):
+                for down in (False, True):
+                    fn(b + "co%d_%s%s" % (w, name, "_dn" if down else ""), w,
+                       [L(1, 0, 0, base="p"), S(turn + 1, d - turn, 0, base="p")],
+                       [(4096, 401, 50)], down=down, big=big, by=w)
         # what nothing reads, past the memory's end at the start alone
         fn(b + "dead", 4, [L(4, 0, 0, base="p", dead=True)], [(SIZE - 160, 41, 41), (SIZE - 160, 40, 40), (SIZE - 160, 39, 39)], down=True, big=big)
         fn(b + "dead3", 4, [L(12, 0, 0, base="p", dead=True), L(12, 4, 0, base="p", dead=True), L(12, 8, 0, base="p", dead=True), L(4, 0, 9000)],
@@ -255,6 +273,10 @@ HEAD = """;; Where the accesses of a vectorised loop are (opt.c v_access_addr,
 ;;               none, of two pointers and of two memories
 ;;   ways*       two and three ways interleaved, whose first element is the
 ;;               one that traps
+;;   co*         a load at i and a store at i * (2^32 / s + 1), of a counter
+;;               that steps by s, 2, 4 or 8: as far a round as one another,
+;;               and how far apart is up to where i starts: the store one
+;;               element ahead of the load, one behind it, or 1024 bytes on
 ;;   dead*       loads nothing reads, past the memory's end in the first
 ;;               rounds alone, which the vector loop runs: their trap stays,
 ;;               of one place, of three ways, and of one way of two
