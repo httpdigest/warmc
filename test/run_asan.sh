@@ -30,14 +30,6 @@ if [ ! -x "$ASAN" ]; then
   exit 0
 fi
 
-# make's own verdict, from what the build is made of: not every file in
-# src/ is (jit.c, capi.c and warmrun.c are the JIT library's), and a newer
-# one of those made the build look stale after each change to the JIT
-if ! make -s -q BUILD="$BUILD" "$ASAN" 2>/dev/null; then
-  echo "asan: $ASAN is older than what it is built from -- run \`make asan\`"
-  exit 1
-fi
-
 WORK="$BUILD/testrun/asan"
 mkdir -p "$WORK"
 export ASAN_OPTIONS=abort_on_error=0:detect_leaks=0
@@ -78,6 +70,14 @@ CLEAN="$BUILD/testcache/asan-clean"
 if [ "${1:-}" = --one ]; then
   check "$2" "$3" "${4:-}"
   exit 0
+fi
+
+# make's own verdict, from what the build is made of: not every file in
+# src/ is (jit.c, capi.c and warmrun.c are the JIT library's), and a newer
+# one of those made the build look stale after each change to the JIT
+if ! make -s -q BUILD="$BUILD" "$ASAN" 2>/dev/null; then
+  echo "asan: $ASAN is older than what it is built from -- run \`make asan\`"
+  exit 1
 fi
 
 # the cases CHECK_SKIP_CASES leaves out (see test/run_cases.py), as text

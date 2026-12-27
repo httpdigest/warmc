@@ -487,9 +487,11 @@ wasm-tools: $(WASM_TOOLS_STAMP)
 # The Kotlin the corpora are built with, which CI installs too
 # (.github/scripts/install-language-tools.sh, whose KOTLIN_VERSION must match):
 # the klib is the compiler's own stdlib, so a kotlinc of another version is
-# refused rather than given this one's.
+# refused rather than given this one's.  What kotlinc says its version is, as
+# JAVAC_VERSION below, is asked where it is read and not each time this file
+# is: either starts a JVM, together four seconds of processor time.
 KOTLIN_VERSION   := 2.5.0
-KOTLINC_VERSION  := $(shell kotlinc -version 2>&1 | sed -n 's/.*kotlinc-jvm \([0-9.]*\).*/\1/p')
+KOTLINC_VERSION   = $(shell kotlinc -version 2>&1 | sed -n 's/.*kotlinc-jvm \([0-9.]*\).*/\1/p')
 KOTLIN_WASI_KLIB := $(BUILD)/tools/kotlin-stdlib-wasm-wasi.klib
 # test/gobench.py looks for this stamp to tell a stale klib from a missing one.
 KOTLIN_STAMP     := $(BUILD)/tools/.kotlin-stdlib-$(KOTLIN_VERSION)
@@ -536,7 +538,7 @@ TEAVM_JARS := \
 TEAVM_SOURCES := core classlib
 TEAVM_SOURCES_STAMP := $(TEAVM_DIR)/sources/.complete
 TEAVM_PATCHED := $(TEAVM_DIR)/patched/.complete
-JAVAC_VERSION := $(shell javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')
+JAVAC_VERSION  = $(shell javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')
 
 $(TEAVM_STAMP):
 	@test -n "$(JAVAC_VERSION)" || { \
@@ -749,7 +751,7 @@ simde: $(SIMDE_STAMP)
 # a JDK to run it, and wasi-sdk only where it publishes a release.
 # hsbench's GHC is not fetched: ghc-wasm-meta installs it, and the corpus
 # skips itself without.
-CHECK_TOOLS := wasm-tools testsuite $(if $(KOTLINC_VERSION),kotlin-stdlib) \
+CHECK_TOOLS  = wasm-tools testsuite $(if $(KOTLINC_VERSION),kotlin-stdlib) \
                $(if $(JAVAC_VERSION),teavm) $(if $(WASI_SDK_HOST),wasi-sdk)
 
 SPEC_LEVELS ?= -O1,-O2,-O2 --profile=deterministic
@@ -790,7 +792,7 @@ check-win-fixture:
 	@$(CC) -o $(BUILD)/win_fixture$(EXE) test/win_fixture.c
 	@echo "win-fixture: OK (the Win32 offsets the runtime hard-codes match windows.h)"
 
-check: all jit $(SAN_TARGETS) $(WIN_CHECKS) check-encoder $(CHECK_TOOLS)
+check: all jit $(SAN_TARGETS) $(WIN_CHECKS) check-encoder check-tools
 	@./test/run_all.sh
 
 # A few rows of `make check` that reach most of warmc in a minute of a small
@@ -800,8 +802,10 @@ smoke: all jit $(WIN_CHECKS) check-encoder wasm-tools
 	@CHECK_SMOKE=1 ./test/run_all.sh
 
 # The pinned tools `make check` fetches, alone: CI fetches them before the
-# tests so that its cache of them is saved whatever the tests find.
-check-tools: $(CHECK_TOOLS)
+# tests so that its cache of them is saved whatever the tests find.  Which
+# they are is found out here, in the recipe, and so by this goal alone.
+check-tools:
+	@$(MAKE) -s $(CHECK_TOOLS)
 
 check-linux: all
 	@rc=0; ./test/run_gowasi_linux.sh || rc=1; ./test/run_gc_linux.sh || rc=1; \
