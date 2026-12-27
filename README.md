@@ -1206,7 +1206,7 @@ to optimise without guard pages. **`-O3` can change program behaviour.**
 | Extra pass at `-O3` | What can change |
 |---|---|
 | `fma` | A fused multiply-add rounds once, which can change the last bits of the result. |
-| `float-reassoc` | Reordering floating-point sums and products for vector reductions can change rounding. |
+| `float-reassoc` | Reordering floating-point sums and products, which vector reductions need, can change rounding. |
 | `dead-frames` | Removing unread stores to C stack frames can change what code sees when it reads uninitialised stack memory. |
 | `acc-tail` | Turning small recursive functions into loops can make unbounded recursion loop forever without a stack overflow trap. |
 | `addr-nowrap` | Assuming that 32-bit address arithmetic won't wrap can change the value loaded or whether an access traps. |
