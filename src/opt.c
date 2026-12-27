@@ -21335,11 +21335,13 @@ static bool lh_kill_redundant(IrFunc *f, uint32_t hb, uint32_t pre,
    first iteration: so the header's parameters stand for what the preheader
    passes in -- Rust's bounds-check panic reports the index -- and nothing
    else from inside the loop may be read there.  The header must be its
-   only way in, or another path would see the substitution too. */
+   only way in, or another path would see the substitution too.  Nor may a
+   way lead on from it: a throw that a handler here catches ends in a trap
+   as well, and what the handler runs on to reads the loop's values. */
 static bool lh_trap_reads_ok(IrFunc *f, uint32_t tb, uint32_t hb,
                              const uint8_t *inloop) {
   Block *t = &f->blocks[tb];
-  if (t->npreds != 1 || t->preds[0] != hb) return false;
+  if (t->npreds != 1 || t->preds[0] != hb || t->nsuccs) return false;
   for (uint32_t i = 0; i < t->ninsts; i++) {
     Ref v = t->insts[i];
     Ref *a = ir_args(f, v);
