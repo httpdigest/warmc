@@ -2372,7 +2372,6 @@ bool ir_has_no_effect(const Inst *in) {
     case I_REF_NULL: case I_REF_IS_NULL: case I_REF_FUNC:
     case I_MEM_ADDR: case I_MEM_PTR: case I_MEM_BASE:
 
-    case I_VLOAD: case I_VLDN:
     case I_VADD: case I_VSUB: case I_VMUL:
     case I_VAND: case I_VOR: case I_VXOR:
     case I_VSMAX: case I_VSMIN: case I_VUMAX: case I_VUMIN:
@@ -2407,6 +2406,10 @@ bool ir_has_no_effect(const Inst *in) {
     case I_EXTERN_OF_ANY:
     case I_NOP:
       return true;
+
+    /* a vector loop's, unless a guard page is all that stops it */
+    case I_VLOAD: case I_VLDN:
+      return !(in->flags & IRF_TRAPS);
 
     /* one that traps on null in place of an access after it does not */
     case I_REF_SLOT:
