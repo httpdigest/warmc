@@ -15512,7 +15512,15 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
   }
     if (apply) break;
 
-    if (!moved || sweep + 1 >= MEMOPT_SWEEPS) apply = true;
+    apply = !moved || sweep + 1 >= MEMOPT_SWEEPS;
+    /* A loop's head holds a location once every way in does, which is so
+       after any sweep.  A global it holds as the ways seen so far do, until
+       a sweep finds a latch that does not, and that takes a sweep for each
+       loop outwards: in a deep nest the last one has not got to the top.
+       What is not settled then is given up, and the sweep that applies has
+       a block's globals from the blocks before it alone. */
+    if (apply && moved)
+      for (uint32_t i = 0; i < f->nblocks; i++) st[i].gok = 0;
   }
   for (uint32_t i = 0; i < f->nblocks; i++) memstate_free(&st[i]);
   xfree(st);
