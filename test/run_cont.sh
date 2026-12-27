@@ -11,7 +11,8 @@
 # heap checked -- what was freed poisoned, every reference a kept
 # continuation holds checked at each mark's end -- and both at once, a mark
 # the program runs through, jitter, the collector on the program's thread,
-# a small heap.  WARMC_FLAGS is the level.
+# a small heap, and cycles that begin on the program's thread as often as
+# there is time, and end there or on the other.  WARMC_FLAGS is the level.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 BUILD=${BUILD:-build}
@@ -44,14 +45,15 @@ if python3 test/testcache.py get row "$ROWKEY"; then exit 0; fi
 pass=0; fail=0
 GCVARS="WARMC_GC_STRESS WARMC_GC_GROWTH WARMC_GC_MIN_KB WARMC_GC_VERIFY WARMC_GC_RELOC
   WARMC_GC_RELOCATE_ALL WARMC_GC_HEAP_KB WARMC_GC_JITTER WARMC_GC_MARK_STALL WARMC_GC_CONC
-  WARMC_CONT_STACK_KB WARMC_GC_STATS"
+  WARMC_GC_COST WARMC_GC_FIRST_KB WARMC_GC_OWN_WORK WARMC_CONT_STACK_KB WARMC_GC_STATS"
 
-# the program on EXPORT [ARGS...], the collector's settings MODE's alone
+# the program on EXPORT [ARGS...], the collector's settings MODE's alone: a
+# cycle after every 64 KB, but where MODE says what share of the time they get
 run_mode() {
   local kv
   # shellcheck disable=SC2086
   unset $GCVARS
-  export WARMC_GC_MIN_KB=64
+  case "$MODE" in *GC_COST*) ;; *) export WARMC_GC_MIN_KB=64 ;; esac
   for kv in $MODE; do export "${kv?}"; done
   wruntimeout $WARMC_RUN "$EXE" "$@" 2>&1
 }
@@ -113,7 +115,9 @@ expect i32:37820              deep_chain 60
 for MODE in "" "WARMC_GC_STRESS=1" "WARMC_GC_RELOCATE_ALL=1 WARMC_GC_VERIFY=1" \
     "WARMC_GC_STRESS=1 WARMC_GC_RELOCATE_ALL=1 WARMC_GC_VERIFY=1" \
     "WARMC_GC_MARK_STALL=200" "WARMC_GC_JITTER=64" \
-    "WARMC_GC_CONC=0 WARMC_GC_RELOCATE_ALL=1" "WARMC_GC_HEAP_KB=4096"; do
+    "WARMC_GC_CONC=0 WARMC_GC_RELOCATE_ALL=1" "WARMC_GC_HEAP_KB=4096" \
+    "WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1000 WARMC_GC_VERIFY=1" \
+    "WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1000 WARMC_GC_VERIFY=1 WARMC_GC_OWN_WORK=0"; do
   # a collection at every allocation: fewer rounds, which collect as often
   case "$MODE" in
     *STRESS*) expect i32:20 gc_frames 20; expect i32:8 gc_many 8 6 ;;
@@ -128,6 +132,7 @@ for MODE in "" "WARMC_GC_STRESS=1" "WARMC_GC_RELOCATE_ALL=1 WARMC_GC_VERIFY=1" \
   expect i32:3000   switch_pp 3000
   expect i32:1      suspend_wide
   expect i32:52     exn_then_more
+  expect i32:50500  kept 10 100 300
 done
 MODE=""
 
@@ -137,6 +142,17 @@ out=$(MODE="WARMC_GC_STATS=1" run_mode dropped 3000)
 freed=$(printf '%s' "$out" | sed -n 's/.*continuations: [0-9]* fibers made, \([0-9]*\) freed unreached.*/\1/p')
 if [ -n "$freed" ] && [ "$freed" -ge 2900 ]; then pass=$((pass+1)); else
   echo "FAIL[cont] dropped fibers were not freed: $out"; fail=$((fail+1)); fi
+
+# A thousand fibers kept, a hundred frames deep each: 6 MB of stacks, more
+# than a cycle looks through on the program's thread, so that the first is
+# left to the collector's.  And they are as much alive as if they were in the
+# heap: where the program may make ten times that before the next cycle, it
+# makes its 100 MB of garbage in 3 cycles, not in 8.
+out=$(MODE="WARMC_GC_STATS=1 WARMC_GC_COST=2 WARMC_GC_GROWTH=1000" run_mode kept 1000 100 200000)
+cycles=$(printf '%s' "$out" | sed -n 's/^gc: \([0-9]*\) cycles.*/\1/p')
+left=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) left to the collector,.*/\1/p')
+if [ "${cycles:-9}" -le 5 ] && [ "${left:-0}" -ge 1 ]; then pass=$((pass+1)); else
+  echo "FAIL[cont] stacks kept count for nothing: $out"; fail=$((fail+1)); fi
 
 echo "cont: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

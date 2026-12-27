@@ -1395,9 +1395,12 @@ inspection results can be cached. Crashes, external links and builds with
 | Runtime setting | Effect |
 |---|---|
 | `WARMC_GC_HEAP_KB` | Reserve space per heap. The default is 1 GiB, subject to Linux cgroup limits. |
-| `WARMC_GC_MIN_KB`, `WARMC_GC_GROWTH` | Set the minimum collection threshold (16,384 KiB or a quarter of the heap, whichever is smaller) and growth as a percentage of live data (200 by default). |
+| `WARMC_GC_COST` | Target share of run time for garbage collection, in percent. Defaults to 2. The collector waits for 2 MiB to 16 MiB of allocation, or a quarter of the heap if that is smaller, depending on what a cycle costs. `0` always waits for the upper limit. |
+| `WARMC_GC_GROWTH` | Raise that upper limit to this percentage of the live data if it is larger. Defaults to 200. Live data includes table slots and the stacks of suspended continuations. |
+| `WARMC_GC_ASSIST` | Let a program allocate this percentage of what the collector waits for, and at least 16 MiB, while a cycle runs before it waits for the marking to end. Defaults to 150. `0` never waits. |
+| `WARMC_GC_MIN_KB` | Always wait for this much allocation (at most a quarter of the heap), or `WARMC_GC_GROWTH` if that is more, whatever a cycle costs. |
 | `WARMC_GC_CONC` | Set to `0` to disable the background collector. |
-| `WARMC_GC_STATS` | Print a GC report at exit. |
+| `WARMC_GC_STATS` | Print a GC report at exit. `2` also logs each cycle. |
 | `WARMC_GC_STOP_WAIT_MS` | Wait up to this many milliseconds for the collector at exit. Defaults to 50. |
 | `WARMC_GC_VERIFY`, `WARMC_GC_STRESS` | Verify the heap after each cycle or collect on every allocation, respectively. |
 | `WARMC_GC_RELEASE` | Return free runs of at least this many bytes to the OS. The default of 0 keeps them. |
@@ -1485,11 +1488,16 @@ Windows uses Win32. The runtime initialises memories from data segments
 and decompresses eligible segments at instantiation. It uses compact
 unwind tables for both exceptions and GC stack walks.
 
-- The collector finds roots using precise stack maps. A background thread
-  marks live objects and moves them off sparsely occupied pages. Coloured
-  pointers and load barriers let compiled code follow relocated objects.
-  Each JIT store owns a heap. When all available collector threads are
-  busy, additional stores collect on the calling thread.
+- The collector finds roots using precise stack maps. It marks live objects
+  and moves them off sparsely occupied pages. Coloured pointers and load
+  barriers let compiled code follow relocated objects. A cycle starts on
+  the program's thread, where a small heap takes a few microseconds. After
+  about 0.1 ms of marking, a background thread takes over while the program
+  runs. Cheap cycles run more often, so programs with little live data keep
+  a heap of a few megabytes. A program that allocates faster than the thread
+  marks waits for it. Each JIT store owns a heap. When all available
+  collector threads are busy, additional stores collect on the calling
+  thread.
 - Each continuation owns a chain of fibres with guarded stacks. Resuming,
   switching or binding consumes the handle. Reusing it traps. A switch
   saves the current registers and stack pointer and jumps directly into

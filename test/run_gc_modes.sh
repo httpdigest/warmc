@@ -14,8 +14,10 @@ if [ "$JOBS" -gt 1 ]; then
 fi
 nrun=0
 
+# GC_MODES_ONLY="LABEL ...": those rows alone
 run() {
   local label="$1"; shift
+  case " ${GC_MODES_ONLY:-$label} " in *" $label "*) ;; *) return ;; esac
   if [ "$JOBS" -gt 1 ]; then
 
     nrun=$((nrun+1))
@@ -94,6 +96,22 @@ run conc-jitter   WARMC_GC_MIN_KB=4 $SMALL WARMC_GC_JITTER=8 \
 run reloc-conc-jitter WARMC_GC_MIN_KB=4 $SMALL WARMC_GC_RELOC=8 \
                   WARMC_GC_JITTER=8 WARMC_GC_JITTER_SEED=$SEED \
                   WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+
+# Cycles as gc_pace makes them, one after every few KB: on the program's
+# thread; and begun there and left to the collector's, each of them, by turns
+# before its marking and before its relocation, or once it has marked a few
+# objects.  (With a least trigger, as above, all are the collector's.)
+PACED="WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1000"
+run paced         $PACED $MEDIUM WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+run left          $PACED $MEDIUM WARMC_GC_OWN_WORK=0 WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+run left-O0       $PACED $SMALL WARMC_GC_OWN_WORK=0 WARMC_GC_VERIFY=1 WARMC_FLAGS=-O0
+run left-reloc    $PACED $MEDIUM WARMC_GC_OWN_WORK=0 WARMC_GC_RELOC=8 \
+                  WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+run left-midway   $PACED $MEDIUM WARMC_GC_OWN_WORK=300 WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+# looks at the heap before the first cycle, most of them given up
+run looks         WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1 WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
+run left-jitter   $PACED $SMALL WARMC_GC_OWN_WORK=0 WARMC_GC_JITTER=64 \
+                  WARMC_GC_JITTER_SEED=$SEED WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2
 
 run reloc-stall   $FREQ $MEDIUM WARMC_GC_RELOC=8 WARMC_GC_RELOC_STALL=3 \
                   WARMC_GC_VERIFY=1 WARMC_FLAGS=-O2

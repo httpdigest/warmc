@@ -20,7 +20,8 @@
        back;
      * WASI's arguments, different in every store;
      * stores made and deleted, round after round, while the other threads
-       run;
+       run, and that what a deleted store had is gone with it, whatever its
+       collector was about to do;
      * one store every thread calls into, whose calls the store's lock takes
        one at a time: a counter in wasm each of them bumps adds up;
      * an import from another store, and a reference to another store's
@@ -90,10 +91,17 @@ static void fault_stack(void) {
 #include <windows.h>
 static void nap_ms(int ms) { Sleep((DWORD)ms); }
 static int env_set(const char *k, const char *v) { return _putenv_s(k, v); }
+static int mapped(void *p) {
+  MEMORY_BASIC_INFORMATION mi;
+  return VirtualQuery(p, &mi, sizeof mi) && mi.State != MEM_FREE;
+}
 #else
+#include <errno.h>
+#include <sys/mman.h>
 #include <unistd.h>
 static void nap_ms(int ms) { usleep((useconds_t)ms * 1000); }
 static int env_set(const char *k, const char *v) { return setenv(k, v, 0); }
+static int mapped(void *p) { return !msync(p, 1, MS_ASYNC) || errno != ENOMEM; }
 #endif
 
 static const char WORK[] =
@@ -137,6 +145,7 @@ static const char WORK[] =
 
 static const char GC[] =
   "(module\n"
+  "  (memory (export \"memory\") 1 1)\n"
   "  (type $node (struct (field $v i64) (field $next (ref null $node))))\n"
   "  (type $buf (array (mut i64)))\n"
   /* rounds lists of n nodes and an array of n each, all but the last list
@@ -513,6 +522,36 @@ out:
   wasm_store_delete(s2);
 }
 
+/* Stores deleted as soon as they are back from allocating: some with a
+   cycle under way, and, where each begins on this thread and is left to the
+   collector's (run.py), some with one that thread has not come to -- the
+   first is left to it before it has started.  With the store its instances
+   go, and their memories. */
+static void give_back(void) {
+  enum { STORES = 64 };
+  int kept = 0;
+  for (int i = 0; i < STORES; i++) {
+    wasm_store_t *s = wasm_store_new(engine);
+    wasm_module_t *m = wasm_module_obtain(s, m_gc);
+    wasm_extern_vec_t none = WASM_EMPTY_VEC, ex;
+    wasm_instance_t *in = wasm_instance_new(s, m, &none, NULL);
+    wasm_instance_exports(in, &ex);
+    wasm_val_t a[2] = { WASM_I32_VAL(1), WASM_I32_VAL(100 + i * 16) }, r;
+    char msg[64];
+    if (call(export_func(&ex, m, "churn"), a, 2, &r, msg, sizeof msg) ||
+        r.of.i64 != churn_sum(1, 100 + i * 16))
+      fail(0, "wrong sum in a store to delete%s: %lld", "", (long long)r.of.i64);
+    void *mem = wasm_memory_data(wasm_extern_as_memory(ex.data[0]));
+    if (!mapped(mem)) fail(0, "no memory%s in store %lld", "", i);
+    wasm_extern_vec_delete(&ex);
+    wasm_instance_delete(in);
+    wasm_module_delete(m);
+    wasm_store_delete(s);
+    kept += mapped(mem);
+  }
+  if (kept) fail(0, "%s%lld of 64 deleted stores kept their memory", "", kept);
+}
+
 static void *thread_main(void *arg) {
   int tid = (int)(intptr_t)arg;
 #ifdef STORES_FAULT_REPORT
@@ -525,8 +564,9 @@ static void *thread_main(void *arg) {
 int main(int argc, char **argv) {
   if (argc > 1) nthreads = atoi(argv[1]);
   if (argc > 2) nrounds = atoi(argv[2]);
-  /* collections early and often: every store's heap collects many times */
-  env_set("WARMC_GC_MIN_KB", "256");
+  /* collections early and often: every store's heap collects many times
+     (run.py's settings, where it has any) */
+  if (!getenv("WARMC_GC_COST")) env_set("WARMC_GC_MIN_KB", "256");
 #ifdef STORES_FAULT_REPORT
   fault_report_install();
 #endif
@@ -581,6 +621,8 @@ int main(int argc, char **argv) {
     wasm_store_delete(a);
     wasm_store_delete(b);
   }
+
+  give_back();
 
   pthread_t *th = calloc((size_t)nthreads, sizeof *th);
   pthread_attr_t at;

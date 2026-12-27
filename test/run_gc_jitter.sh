@@ -5,7 +5,7 @@
 # The full mode matrix already runs once per battery (run_gc_modes.sh in
 # run_all.sh); what a seed sweep adds is schedule-space coverage, and the
 # schedule only matters to the modes that inject jitter.  So the default
-# sweep gives each seed ONE of the three jitter modes, round-robin, running
+# sweep gives each seed ONE of the five jitter modes, round-robin, running
 # JOBS seeds at a time: 64 seeds in seconds, not minutes.  The binaries are
 # shared across every instance (they key on WARMC_FLAGS alone), so past the
 # first seed the sweep is pure run time.
@@ -41,13 +41,17 @@ run_seed() {
           WARMC_GC_JITTER_SEED=$s ./test/run_gc_modes.sh 2>&1); rc=$?
   else
     local mode envs
-    case $((s % 3)) in
+    case $((s % 5)) in
       0) mode=conc-jitter
          envs="WARMC_GC_MIN_KB=4 $SMALL WARMC_GC_VERIFY=1";;
       1) mode=reloc-conc-jitter
          envs="WARMC_GC_MIN_KB=4 $SMALL WARMC_GC_RELOC=8 WARMC_GC_VERIFY=1";;
       2) mode=rounds-jitter
          envs="WARMC_GC_MIN_KB=64 $SMALL WARMC_GC_ROUNDS=1";;
+      3) mode=left-jitter
+         envs="WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1000 WARMC_GC_OWN_WORK=0 $SMALL WARMC_GC_VERIFY=1";;
+      4) mode=left-midway-jitter
+         envs="WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1000 WARMC_GC_OWN_WORK=300 $SMALL WARMC_GC_VERIFY=1";;
     esac
     out=$(env $envs WARMC_GC_JITTER=$RATE WARMC_GC_JITTER_SEED=$s \
           WARMC_FLAGS=-O2 ./test/run_gc.sh 2>&1); rc=$?

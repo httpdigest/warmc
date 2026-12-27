@@ -218,11 +218,25 @@ struct Store {
   u32 gc_ntypes;
   u32 gc_ndesc_types;
   u64 gc_live, gc_marked, gc_trigger;
+  /* What gc_pace sets the trigger by: since when the program has run
+     without a cycle, what it had allocated by the last look at the heap
+     that was given up (gc_look), both of the cycle under way as it began,
+     how long that marked and moved, and what a unit of its work took in the
+     two before it; the loads healed by the time it began, and since the one
+     before did; the least a cycle waits for, by the looks that were given
+     up.  Whether the next cycle is the collector thread's from its start;
+     and the point from which the thread is to go on with one begun on the
+     program's (gc_hand_over). */
+  u64 gc_t_on, gc_looked, gc_t_began, gc_ran, gc_made, gc_worked, gc_unit[2];
+  u64 gc_heals, gc_healed, gc_least, gc_waited;
+  u32 gc_next_conc, gc_handed;
+  u64 gc_nlooks;
+  u64 gc_nhanded, gc_nhanded_marked;
   u64 gc_full_req, gc_full_done, gc_cycle_serves;
   u64 gc_ncycles, gc_npages_opened, gc_npages_freed;
   u64 gc_mark_end_took, gc_ncycles_stw;
   u64 gc_released, gc_nreleases;
-  u64 gc_t_total, gc_pause_count, gc_pause_max, gc_pause_hist[5];
+  u64 gc_t_total, gc_pause_count, gc_pause_max, gc_pause_work, gc_pause_hist[5];
   struct GcPage *gc_pages;
   u64 gc_ngran;
   u8 *gc_gran_map;
@@ -319,7 +333,7 @@ struct Store {
     u64 head, pub;
   } gc_mqp;
   _Alignas(GC_LINE) struct {
-    u64 ngrey, mark_conc_objs, mark_wait_took, mq_tail;
+    u64 ngrey, mark_conc_objs, mark_wait_took, mq_tail, work, roots;
   } gc_col;
   _Alignas(GC_LINE) u32 gc_phase;
   _Alignas(GC_LINE) GcthGate gc_mut_wait;

@@ -38,6 +38,7 @@ assemble test/cases_gc/tailcast.wat tailcast
 assemble test/cases_gc/arraycopy.wat arraycopy
 assemble test/cases_gc/arraynew.wat arraynew
 assemble test/cases_gc/tightheap.wat tightheap
+assemble test/cases_gc/pace.wat pace
 assemble test/cases_gc/activedata.wat activedata
 assemble test/cases_gc/shrinkwrap.wat shrinkwrap
 assemble test/cases_gc/kidx.wat kidx
@@ -65,7 +66,7 @@ BIN=()
 # checks on their first run, each row.  A module built with a flag of its
 # own has a program of its own.
 BUNDLED="gc gccollect constroot exnpayload devirt_vt ictab_sub escape castfacts brcast
-  arraycopy arraynew tightheap activedata shrinkwrap kidx gcgen"
+  arraycopy arraynew tightheap pace activedata shrinkwrap kidx gcgen"
 BUNDLE="$WORK/gcall$FTAG"
 
 # compiled every time: warmc's cache (hostenv.sh) hands back by their
@@ -471,7 +472,7 @@ esac
 # allocation failed, the program waiting out whole cycles each time.
 case "${WARMC_GC_MIN_KB:-}${WARMC_GC_GROWTH:-}${WARMC_GC_STRESS:-}" in
   "")
-    out=$(WARMC_GC_STATS=1 WARMC_GC_HEAP_KB=8192 \
+    out=$(WARMC_GC_STATS=1 WARMC_GC_HEAP_KB=8192 WARMC_GC_COST=0 \
           wruntimeout $WARMC_RUN "${BIN[@]}" keep_across_cycles 150000 2>&1 >/dev/null)
     trig=$(printf '%s' "$out" | sed -n 's/.*[ ,]\([0-9][0-9]*\) byte trigger.*/\1/p')
     cyc=$(printf '%s' "$out" | sed -n 's/^gc: \([0-9]*\) cycles.*/\1/p')
@@ -481,6 +482,197 @@ case "${WARMC_GC_MIN_KB:-}${WARMC_GC_GROWTH:-}${WARMC_GC_STRESS:-}" in
       echo "FAIL[gc] a small heap did not wait a quarter of itself between cycles: $out"
       fail=$((fail+1))
     fi
+    ;;
+esac
+
+# What a cycle waits for and which thread it runs on, where no setting says
+# (rt.c gc_pace; cases_gc/pace.wat).  gc_stats prints the cycles that came to
+# their end, those begun on the program's thread, the looks at the heap given
+# up before the first, the cycles left to the collector's thread midway and
+# how many of these were marked by then, o where that thread was started and s
+# where not, how often the program waited for it, how often in vain, which
+# ends in a whole cycle on its own thread, and the most work it did at a time
+# in the collector (rt.c GC_WORK_OBJ).
+gc_stats() {
+  local out
+  out=$(WARMC_GC_STATS=1 wruntimeout $WARMC_RUN "${BIN[@]}" "$@" 2>&1 >/dev/null) ||
+    { echo "$out" >&2; return 1; }
+  printf '%s\n' "$out" | sed -n \
+    -e 's/^gc: \([0-9]*\) cycles.*/\1/p' \
+    -e 's/.* \([0-9]*\) assists (\([0-9]*\) that gave up waiting), \([0-9]*\) cycles run by the mutator (after \([0-9]*\) looks; \([0-9]*\) left to the collector, \([0-9]*\) of them marked), \([os]\).*/\3 \4 \5 \6 \7 \1 \2/p' \
+    -e 's/^  pauses: .*, \([0-9]*\) units of work at most.*/\1/p' |
+    tr '\n' ' '
+}
+
+# paced [-N] NAME CONDITION ARGS...: CONDITION holds of the program's gc_stats
+# -- of one run in N, where they depend on how fast the machine is just then
+# -- and none of the runs fails
+paced() {
+  local tries=1
+  case "$1" in -[0-9]) tries=${1#-}; shift ;; esac
+  local name="$1" cond="$2" out try; shift 2
+  local cycles own looks left marked thread waits vain work
+  for try in $(seq "$tries"); do
+    out=$(gc_stats "$@") || { echo "FAIL[gc] $name: $* failed"; fail=$((fail+1)); return; }
+    read -r cycles own looks left marked thread waits vain work <<<"$out"
+    if [ -n "$work" ] && eval "$cond"; then pass=$((pass+1)); return; fi
+  done
+  echo "FAIL[gc] $name: not ($cond): $cycles cycles, $own begun on the program's thread," \
+       "$looks looks given up, $left left to the collector, $marked of them marked," \
+       "thread $thread, $waits waits, $vain in vain, $work units of work at most"
+  fail=$((fail+1))
+}
+
+build_one pace
+expect garbage "OK" $N
+expect build   "OK" $M
+expect grow    "OK" $N $M
+expect both    "OK" $M $N
+expect wide    "OK" $N $M
+expect table   "OK" $N $M
+expect table_full "OK" $N $M
+expect hide    "OK" $M $N
+expect read    "OK" $L $N
+expect read_big "OK" $L $N
+expect read_first "OK" $L $N
+expect trees   "OK" 5 $L $N
+expect turns   "OK" $M $M 4
+case "${WARMC_GC_STRESS:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_MIN_KB:-}${WARMC_GC_GROWTH:-}\
+${WARMC_GC_CONC:-}${WARMC_GC_COST:-}${WARMC_GC_FIRST_KB:-}${WARMC_GC_OWN_WORK:-}\
+${WARMC_GC_JITTER:-}${WARMC_GC_RELOC:-}${WARMC_GC_RELOCATE_ALL:-}" in
+  "")
+    # By the clock: cycles are cheap, a few microseconds each, and come more
+    # often than after every 16 MB, which would be 19
+    paced -3 "a small heap by the clock" \
+          '[ $looks = 0 ] && [ $cycles -ge 25 ] && [ $own = $cycles ] && [ $thread = s ]' \
+          garbage 10000000
+    # or take a tenth of a millisecond, as long as the program does for 1 MB,
+    # and come after 16 -- 152 would, were they as cheap
+    paced -3 "a list kept by the clock" '[ $cycles -ge 15 ] && [ $cycles -le 60 ]' both 10000 10000000
+    # A shorter one, whose cycles take all their share after 8 MB, some 115
+    # to 150 of them; at least 226 where the time a cycle took counts as the
+    # program's
+    paced -3 "a short list kept by the clock" '[ $cycles -ge 40 ] && [ $cycles -le 180 ]' both 700 60000000
+    # The program has run long enough for its share to be more than any look
+    # may take
+    paced "a heap that grows late" '[ $looks = 3 ] && [ $own -le 1 ] && [ $work -le 125100 ]' \
+          later 100000000 1000000
+
+    # From here on by a time that is told by what was done (rt.c
+    # gc_opt_clock): the same cycles in every run, and what they come to does
+    # not hang on what else the machine does.  An object of 32 bytes in 3 ns
+    # is about what these programs take.
+    export WARMC_GC_CLOCK=100
+    # Little alive: cycles are cheap and come after every 2 MB, the least
+    # there is, on the program's thread alone.
+    paced "a small heap" '[ $cycles = 152 ] && [ $own = 152 ] && [ $left = 0 ] && [ $thread = s ]' \
+          garbage 10000000
+    # As little, but 1000 loads that heal a reference after each, which takes
+    # many times what the cycle does: a cycle after every 4 to 8 MB, and 152
+    # where the loads count for nothing.  Once they stop the cycles are cheap
+    # again.
+    paced "loads that heal" '[ $cycles = 49 ] && [ $own = 49 ] && [ $thread = s ]' read 1000 10000000
+    paced "loads that heal inline" '[ $cycles = 49 ] && [ $own = 49 ] && [ $thread = s ]' \
+          read_big 1000 10000000
+    paced "loads that healed once" '[ $cycles = 160 ] && [ $thread = s ]' read_first 1000 10000000
+    # Trees of 2 MB: every cycle falls just behind one, and has a few hundred
+    # objects to mark
+    paced "between two trees" '[ $cycles = 88 ] && [ $own = 88 ] && [ $thread = s ]' trees 16 90 1
+    # of 4 MB, which the look after 2 MB finds in the making: so no cycle
+    # waits for less than 4
+    paced "between two larger trees" '[ $looks = 1 ] && [ $cycles = 44 ] && [ $own = 44 ] && [ $thread = s ]' \
+          trees 17 45 1
+    # and one of 16 MB, whose end no look sees, but the first cycle
+    paced "behind a tree" '[ $looks = 3 ] && [ $cycles = 1 ] && [ $own = 1 ] && [ $thread = s ]' \
+          trees 19 1 100000
+    # after which there is next to nothing alive, but a heap that three looks
+    # found growing may grow again: 16 MB for each cycle, not 2
+    paced "garbage behind a tree" '[ $looks = 3 ] && [ $cycles = 20 ] && [ $own = 20 ] && [ $thread = s ]' \
+          trees 19 1 10000000
+    # All alive: a look each after 2, 4 and 8 MB, none of which gets to the
+    # end of the list, and a cycle only at 16
+    paced "a heap that only grows" \
+          '[ $looks = 3 ] && [ $own = 1 ] && [ $left = 1 ] && [ $work -le 125100 ]' build 1000000
+    # Cycles of a tenth of a millisecond, more than their share even at 16 MB
+    # each, and a look of a tenth after the first 2 MB many times its own
+    paced "a list kept" '[ $looks = 3 ] && [ $cycles = 19 ] && [ $own = 19 ] && [ $thread = s ]' \
+          both 10000 10000000
+    # A cycle that meets a list too long for the program's thread, or an
+    # array too wide, is left to the collector's; the next starts there
+    paced "a list after garbage" \
+          '[ $own = 46 ] && [ $left = 1 ] && [ $thread = o ] && [ $work -le 125100 ]' grow 3000000 1000000
+    paced "a long list kept" \
+          '[ $looks = 3 ] && [ $own = 1 ] && [ $left = 1 ] && [ $cycles -ge 3 ] && [ $thread = o ]' \
+          both 100000 10000000
+    paced "a wide array" \
+          '[ $looks = 2 ] && [ $own = 1 ] && [ $left = 1 ] && [ $thread = o ] && [ $work -le 1000 ]' \
+          wide 1000000 3000000
+    paced "a wide table" \
+          '[ $looks = 3 ] && [ $own = 1 ] && [ $left = 1 ] && [ $thread = o ] && [ $work = 0 ]' \
+          table 1000000 3000000
+    # -- full, it takes 2.5 ms to look through
+    paced "a wide table full" \
+          '[ $looks = 3 ] && [ $own = 1 ] && [ $left = 1 ] && [ $thread = o ] && [ $work = 0 ]' \
+          table_full 1000000 3000000
+    # and which is alive as much as if it were in the heap: ten times its 8 MB
+    # between two cycles, not the 16 MB there are for next to nothing
+    export WARMC_GC_GROWTH=1000
+    paced "a share for a wide table" '[ $cycles -le 7 ]' table_full 1000000 10000000
+    unset WARMC_GC_GROWTH
+    # The marking of an array of 20 MB takes as long as it does and 50 ms:
+    # the program makes the 24 MB it may meanwhile and waits -- until that
+    # cycle is over, not for the next
+    export WARMC_GC_MARK_STALL=50000
+    paced -3 "a wait" '[ $waits = 1 ] && [ $vain = 0 ]' wide 5000000 1500000
+    # nor for the next where that cycle goes on to move what is alive
+    export WARMC_GC_RELOC=8
+    paced -3 "a wait and objects to move" '[ $waits = 1 ] && [ $vain = 0 ]' wide 5000000 1500000
+    unset WARMC_GC_MARK_STALL WARMC_GC_RELOC
+    # Where none may be the program's: the marking of every other cycle, and
+    # of the rest what they have to move.  (Not all cycles are begun on the
+    # program's thread: where the collector's ends one late it begins the
+    # next.)
+    export WARMC_GC_OWN_WORK=0
+    paced -3 "all left" '[ $marked -ge 1 ] && [ $left -gt $marked ] && [ $((own - left)) -le 8 ]' \
+          garbage 20000000
+    unset WARMC_GC_OWN_WORK
+    export WARMC_GC_CONC=0
+    paced "no thread to leave it to" '[ $left = 0 ] && [ $own = $cycles ] && [ $thread = s ]' \
+          grow 3000000 1000000
+    paced "nor a wide table" '[ $left = 0 ] && [ $own = $cycles ] && [ $thread = s ]' \
+          table 1000000 3000000
+    # 64 MB, all alive: cycles after 16 MB and, twice those live, 32 more
+    paced "twice what is live" '[ $looks = 3 ] && [ $cycles = 2 ]' build 2000000
+    # Looks after 3, 6 and 12 MB, then a cycle at 16
+    export WARMC_GC_FIRST_KB=3072
+    paced "a first look at 3 MB" '[ $looks = 3 ] && [ $cycles = 1 ]' build 700000
+    # and none for the first look after more bytes than there are
+    export WARMC_GC_FIRST_KB=36028797018963968
+    paced "no first look" '[ $looks = 0 ] && [ $cycles = 1 ]' build 700000
+    unset WARMC_GC_CONC WARMC_GC_FIRST_KB
+    # References swapped behind the first cycle's back, which comes a little
+    # after 1 MB in so small a heap, some hundred objects before the swap,
+    # and after looks that were given up
+    export WARMC_GC_HEAP_KB=4096 WARMC_GC_FIRST_KB=4 WARMC_GC_COST=1 WARMC_GC_OWN_WORK=12000 \
+           WARMC_GC_MARK_STALL=2000
+    paced "hidden from the first cycle" '[ $looks = 5 ] && [ $left -ge 1 ]' hide 8000 13000
+    unset WARMC_GC_HEAP_KB WARMC_GC_FIRST_KB WARMC_GC_COST WARMC_GC_OWN_WORK WARMC_GC_MARK_STALL
+    # All the time there is may go into collecting: the least a cycle waits
+    # for, though each takes many times the share it has by default, and then
+    # waits for 16 MB
+    export WARMC_GC_COST=100
+    paced "the least trigger" '[ $cycles = 152 ] && [ $own = 152 ] && [ $thread = s ]' \
+          both 10000 10000000
+    # 16 MB each time, on the collector's thread, where no share is given,
+    # and where a least trigger is
+    export WARMC_GC_COST=0
+    paced "no share" '[ $cycles -le 20 ] && [ $own = 0 ] && [ $looks = 0 ] && [ $thread = o ]' \
+          garbage 10000000
+    unset WARMC_GC_COST
+    export WARMC_GC_MIN_KB=8192
+    paced "a least trigger" '[ $cycles -le 40 ] && [ $own = 0 ] && [ $looks = 0 ] && [ $thread = o ]' \
+          garbage 10000000
+    unset WARMC_GC_MIN_KB WARMC_GC_CLOCK
     ;;
 esac
 
@@ -497,6 +689,7 @@ esac
 # could not take an allocation let go (gc_bump).
 case "${WARMC_GC_STRESS:-}${WARMC_GC_RELOC:-}${WARMC_GC_RELOCATE_ALL:-}\
 ${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_MIN_KB:-}\
+${WARMC_GC_COST:-}${WARMC_GC_FIRST_KB:-}${WARMC_GC_OWN_WORK:-}\
 ${WARMC_GC_GROWTH:-}${WARMC_GC_LAB:-}${WARMC_GC_ROUNDS:-}${WARMC_GC_CONC:-}\
 ${WARMC_GC_JITTER:-}" in
   "")
@@ -880,7 +1073,9 @@ esac
 # of it on one core and 85 to 98 percent on all of them.  A native Windows
 # program pinned to one CPU ran to its end before its collector's thread
 # had a turn (no cycle at all, CI of 2026-12-09), so it is not pinned
-# there, and a run there in which no mark met the walk is no verdict.
+# there, and a run there in which no mark met the walk is no verdict.  Nor
+# is one elsewhere, where the machine has too much to do for that thread to
+# get a turn in time: up to five runs until one is.
 case "${WARMC_GC_STRESS:-}${WARMC_GC_VERIFY:-}${WARMC_GC_RELOC:-}\
 ${WARMC_GC_CONC:-}${WARMC_GC_ROUNDS:-}${WARMC_GC_JITTER:-}${WARMC_GC_MIN_KB:-}\
 ${WARMC_GC_GROWTH:-}${WARMC_GC_HEAP_KB:-}${WARMC_GC_LAB:-}\
@@ -889,13 +1084,16 @@ ${WARMC_GC_RELEASE:-}${WARMC_GC_RELOC_STALL:-}${WARMC_GC_MARK_STALL:-}${WARMC_GC
     pins=("")
     [ "$A64" = 1 ] && taskset -c 0 true 2>/dev/null && pins+=("taskset -c 0")
     for pin in "${pins[@]}"; do
-      out=$(WARMC_GC_STATS=1 WARMC_GC_MIN_KB=64 WARMC_GC_MARK_STALL=1000 WARMC_GC_ASSIST=0 \
-            wruntimeout $WARMC_RUN $pin "${BIN[@]}" walk_no_alloc 60 20000 2>&1 >/dev/null)
-      healed=$(printf '%s' "$out" | sed -n 's/.*barrier: \([0-9]*\) loads healed.*/\1/p')
-      hfast=$(printf '%s' "$out" | sed -n 's/.*loads healed (\([0-9]*\) by the fast path).*/\1/p')
-      shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
-      sfast=$(printf '%s' "$out" | sed -n 's/.*objects shaded (\([0-9]*\) by the fast path).*/\1/p')
-      atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
+      for try in 1 2 3 4 5; do
+        out=$(WARMC_GC_STATS=1 WARMC_GC_MIN_KB=64 WARMC_GC_MARK_STALL=1000 WARMC_GC_ASSIST=0 \
+              wruntimeout $WARMC_RUN $pin "${BIN[@]}" walk_no_alloc 60 20000 2>&1 >/dev/null)
+        healed=$(printf '%s' "$out" | sed -n 's/.*barrier: \([0-9]*\) loads healed.*/\1/p')
+        hfast=$(printf '%s' "$out" | sed -n 's/.*loads healed (\([0-9]*\) by the fast path).*/\1/p')
+        shaded=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) objects shaded.*/\1/p')
+        sfast=$(printf '%s' "$out" | sed -n 's/.*objects shaded (\([0-9]*\) by the fast path).*/\1/p')
+        atend=$(printf '%s' "$out" | sed -n 's/.*, \([0-9]*\) taken at mark end.*/\1/p')
+        [ "${shaded:-0}" -gt 1000 ] && [ "${healed:-0}" -gt 1000 ] && break
+      done
       if [ "$A64" = 0 ] && [ "${shaded:-0}" -le 1000 ]; then
         :
       elif [ -n "$shaded" ] && [ -n "$atend" ] && [ "$shaded" -gt 1000 ] &&

@@ -244,6 +244,11 @@ static void cont_scan_bound(Fiber *f, GcRootFn fn) {
     if (f->bound_kinds[i] == CK_REF) fn(&f->bound[2 * i]);
 }
 
+/* The words of stack a suspended fiber has in use */
+static u64 cont_stack_words(const Fiber *f) {
+  return f->state == F_SUSPENDED ? ((u64)(uptr)f->map + f->map_len - f->ctx.sp) / 8 : 0;
+}
+
 static void cont_scan_fiber(Fiber *f, GcRootFn fn) {
   if (f->state == F_SUSPENDED) cont_scan_frames(f, fn);
   cont_scan_bound(f, fn);
@@ -310,6 +315,7 @@ static void gc_scan_cont(u8 *p) {
   u32 epoch = __atomic_load_n(&ST->cont.epoch, __ATOMIC_ACQUIRE);
   for (;;) {
     if (f->seen != epoch) {
+      gc_add_roots(cont_stack_words(f));
       cont_scan_fiber(f, gc_mark_slot_fn);
       f->seen = epoch;
     }

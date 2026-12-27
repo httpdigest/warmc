@@ -2187,12 +2187,35 @@ static u64 gc_object_bytes(const GcHeader *h) {
 static u32 gc_opt_stress;
 static u32 gc_opt_stats;
 static u32 gc_opt_growth = 200;
-/* The least a cycle waits for: 16 MB of allocation, four times Go's 4 MB --
-   javabench and ktbench ran 0.905x the time for some 9 MB more at their
-   peak -- or a quarter of a heap smaller than four times that
+/* What a cycle waits for at most, while the live data asks for no more: 16
+   MB of allocation, or a quarter of a heap smaller than four times that
    (gc_min_trigger): one no larger than the trigger would collect only when
-   an allocation failed, the program waiting out whole cycles each time. */
+   an allocation failed, the program waiting out whole cycles each time.
+   With WARMC_GC_MIN_KB it is that, and what every cycle waits for at least.
+   Else it is less wherever cycles are cheap (gc_pace), from the first look
+   at the heap on, after gc_first_trigger bytes (gc_look): collecting may
+   take gc_opt_cost percent of the time the program runs. */
 static u64 gc_opt_min_kb = 16384;
+static u32 gc_opt_pace = 1;
+static u64 gc_opt_cost = 2;
+static u64 gc_first_trigger = 2ull << 20;
+/* How much marking a cycle may do on the program's own thread before the
+   rest of it is left to the collector's (gc_collect_here): a unit for each
+   reference and GC_WORK_OBJ for each object, about a nanosecond's each, so
+   an eighth of a millisecond.  A small heap's cycle takes 2 to 30 us, less
+   than having another thread do it takes from this one.  Work and not time:
+   a program that the system had just taken the processor from would leave a
+   cycle of 3 us to a thread that is not running either. */
+static u64 gc_opt_own_work = 125000;
+#define GC_WORK_OBJ 8u
+/* WARMC_GC_CLOCK=PS, for the tests: what gc_look and gc_pace take for time is
+   not the clock's but told by what was done, PS picoseconds of the program's
+   for each byte it made and a nanosecond of a cycle's for each unit of its
+   work, so that a program's cycles are the same in every run, however busy
+   the machine is with others */
+static u64 gc_opt_clock;
+/* What the barrier of a load that finds a stale reference takes, in ns */
+#define GC_HEAL_NS 16u
 static u32 gc_opt_reloc = 4;
 static u64 gc_opt_release;
 
@@ -2490,6 +2513,13 @@ static u64 gc_min_trigger(void) {
   return t > ST->gc_heap_bytes / 4 ? ST->gc_heap_bytes / 4 : t;
 }
 
+/* A little more than t bytes of allocation, for the first cycle, from which
+   the others keep their distance.  What a program makes in one go is often a
+   power of two of objects, all of them alive until the last is made and
+   garbage right after: a tree of 4 MB is whole at 16 MB exactly, and gone a
+   few KB later. */
+static u64 gc_after(u64 t) { return t + t / 256; }
+
 static void gc_init(void) {
   if (ST->gc_base) return;
 
@@ -2554,6 +2584,11 @@ static void gc_init(void) {
   ST->gc_typetab[1] = &gc_type_cont;
   ST->gc_ntypes = 2;
   ST->gc_trigger = gc_min_trigger();
+  if (gc_opt_pace && ST->gc_trigger > gc_first_trigger) ST->gc_trigger = gc_first_trigger;
+  if (gc_opt_pace) ST->gc_trigger = gc_after(ST->gc_trigger);
+  ST->gc_unit[0] = ST->gc_unit[1] = ~0ull;
+  ST->gc_least = gc_first_trigger;
+  ST->gc_t_on = sys_nanos();
 }
 
 /* The modules whose heap types some store registered, and in how many:
@@ -2779,10 +2814,13 @@ static u8 *gc_alloc_raw(u64 total) {
   return p;
 }
 
+static u32 gc_cycle_on(void);
 static void gc_lab_refill(void) {
   if (!gc_opt_lab || gc_opt_stress) return;
-  u64 q = ST->gc_trigger > ST->gc_mut.alloc_since ? ST->gc_trigger - ST->gc_mut.alloc_since : 0;
-  if (q > GC_LAB_CAP) q = GC_LAB_CAP;
+  /* up to where a cycle is due -- which none is while one runs */
+  u64 trig = __atomic_load_n(&ST->gc_trigger, __ATOMIC_RELAXED);
+  u64 q = trig > ST->gc_mut.alloc_since ? trig - ST->gc_mut.alloc_since : 0;
+  if (q > GC_LAB_CAP || gc_cycle_on()) q = GC_LAB_CAP;
   q &= ~(u64)(GC_UNIT - 1);
   if (q < 2 * GC_LAB_MIN_TAIL) return;
   u32 held = gc_lock();
@@ -2872,20 +2910,31 @@ static void gc_reloc_slot(u64 *slot) {
 
 static void gc_scan_cont(u8 *p);
 
+/* Looked through outside the heap, the slots of tables and the words of
+   suspended fibers' stacks: work, and what a cycle found alive as much as
+   the heap's objects are (gc_most) */
+static void gc_add_roots(u64 n) {
+  ST->gc_col.work += n;
+  ST->gc_col.roots += n;
+}
+
 static void gc_scan_object(u8 *p) {
   const GcHeader *h = (const GcHeader *)p;
   const GcTypeInfo *ti = gc_typeinfo(h->w);
   gc_add_live(gc_head_of((GC_ADDR(p) - (u64)(uptr)ST->gc_base) >> GC_GRAN_SHIFT),
               gc_object_bytes_ti(h, ti));
+  ST->gc_col.work += GC_WORK_OBJ;
   if (ti->kind == GCK_CONT) { gc_scan_cont(p); return; }
   if (ti->kind == GCK_ARRAY) {
     if (!ti->elem_is_ref) return;
     u64 n = h->len;
+    ST->gc_col.work += n;
     u8 *e = p + ti->hdr_size;
     for (u64 i = 0; i < n; i++) gc_mark_slot((u64 *)(e + i * ti->body_size));
     return;
   }
   const u32 *refoffs = gcti_refoffs(ti);
+  ST->gc_col.work += ti->nrefs;
   for (u32 i = 0; i < ti->nrefs; i++) gc_mark_slot((u64 *)(p + refoffs[i]));
 }
 
@@ -2967,21 +3016,52 @@ static void gc_map_settle(void) {
 }
 
 
-static void gc_fwd_retire(void) {
+static void gc_fwd_unmap(void) {
+  if (ST->gc_fwd_dead) sys_munmap(ST->gc_fwd_dead, (usz)(ST->gc_fwd_dead_slots * 16));
+  ST->gc_fwd_dead = 0;
+  ST->gc_fwd_dead_slots = 0;
+}
+
+/* The table that no reference needs any more, its memory kept for the next
+   (gc_fwd_map) */
+static void gc_fwd_drop(void) {
+  if (!ST->gc_fwd) return;
+  gc_fwd_unmap();
   ST->gc_fwd_dead = ST->gc_fwd;
   ST->gc_fwd_dead_slots = ST->gc_fwd_slots;
   ST->gc_fwd = 0;
   ST->gc_fwd_slots = 0;
+}
+
+static void gc_fwd_retire(void) {
+  gc_fwd_drop();
   gc_map_settle();
 
   for (u32 h = 0; h < ST->gc_gran_hwm; h++)
     if (ST->gc_pages[h].kind == GCP_FWD) gc_page_free(h);
 }
 
-static void gc_fwd_unmap(void) {
-  if (ST->gc_fwd_dead) sys_munmap(ST->gc_fwd_dead, (usz)(ST->gc_fwd_dead_slots * 16));
-  ST->gc_fwd_dead = 0;
-  ST->gc_fwd_dead_slots = 0;
+/* A table for nobj objects, all zero, and its size: the last one's memory
+   where that has room and is no more than four times too large.  (To map a
+   new one each time and unmap it was a third of a small heap's cycle.) */
+#define GC_FWD_KEEP 4096u
+static u64 *gc_fwd_map(u64 nobj, u64 *nslots) {
+  u64 slots = 1024;
+  while (slots < nobj * 2) slots <<= 1;
+  u64 *t = ST->gc_fwd_dead;
+  if (t && ST->gc_fwd_dead_slots >= slots && ST->gc_fwd_dead_slots <= slots * 4) {
+    slots = ST->gc_fwd_dead_slots;
+    ST->gc_fwd_dead = 0;
+    ST->gc_fwd_dead_slots = 0;
+    gc_zero((u8 *)t, slots * 16);
+  } else {
+    gc_fwd_unmap();
+    t = (u64 *)sys_mmap(0, (usz)(slots * 16), PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS);
+    if (!t || t == (u64 *)-1) return 0;
+  }
+  *nslots = slots;
+  return t;
 }
 
 static u64 gc_reloc_object(u64 from);
@@ -3071,12 +3151,9 @@ static void gc_select_reloc(void) {
   }
   if (!ST->gc_reloc_pages) return;
 
-  u64 slots = 16;
-  while (slots < nobj * 2) slots <<= 1;
-  u64 *t = (u64 *)sys_mmap(0, (usz)(slots * 16), PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS);
-  if (!t || t == (u64 *)-1) {
-
+  u64 slots;
+  u64 *t = gc_fwd_map(nobj, &slots);
+  if (!t) {
     for (u32 h = 0; h < ST->gc_gran_hwm; h++) ST->gc_pages[h].reloc = 0;
     gc_map_settle();
     ST->gc_reloc_pages = ST->gc_reloc_bytes = 0;
@@ -3193,7 +3270,9 @@ static void gc_visit_globals(GcRootFn fn) {
   }
 }
 
-static void gc_visit_tables(GcRootFn fn) {
+/* Every table's slots given to fn, or only counted where that is null */
+static u64 gc_visit_tables(GcRootFn fn) {
+  u64 slots = 0;
   u32 n = __atomic_load_n(&ST->ninstances, __ATOMIC_ACQUIRE);
   for (u32 i = 0; i < n; i++) {
     Instance *in = ST->instances[i];
@@ -3203,9 +3282,11 @@ static void gc_visit_tables(GcRootFn fn) {
       WarmTable *T = __atomic_load_n(&in->tabs[t], __ATOMIC_ACQUIRE);
       if (!T || !T->entries) continue;
       u64 len = __atomic_load_n(&T->len, __ATOMIC_ACQUIRE);
-      for (u64 k = 0; k < len; k++) fn((u64 *)&T->entries[k]);
+      slots += len;
+      for (u64 k = 0; fn && k < len; k++) fn((u64 *)&T->entries[k]);
     }
   }
+  return slots;
 }
 
 static void cont_visit_roots(GcRootFn fn);
@@ -3265,7 +3346,8 @@ static void gc_jitter(u32 point) {
 #define GCR_VERIFY     4u
 #define GCR_RELOC_START 5u
 
-static void gc_mark_start(void);
+static void gc_mark_start(u32 look);
+static void gc_pace(void);
 static void gc_mark_finish(void);
 static void gc_reloc_start(void);
 static void gc_verify(void);
@@ -3347,7 +3429,15 @@ static void gc_service_round(void) {
     u64 t0 = gc_opt_stats ? sys_nanos() : 0;
     switch (kind) {
       case GCR_NOP: break;
-      case GCR_MARK_START: gc_mark_start(); break;
+      /* The program runs on from here, beside the cycle.  One that it began
+         itself since the collector asked is that cycle (gc_cycle_body): to
+         start a mark anew flips the colour back to what references not
+         reached yet may still wear from the last. */
+      case GCR_MARK_START:
+        if (__atomic_load_n(&ST->gc_handed, __ATOMIC_RELAXED)) break;
+        gc_mark_start(0);
+        ST->gc_t_on = ST->gc_t_began;
+        break;
       case GCR_MARK_END: gc_mark_finish(); break;
       case GCR_RELOC_START: gc_reloc_start(); break;
       case GCR_VERIFY: gc_verify(); break;
@@ -3492,11 +3582,13 @@ static u32 gc_round_mark_end(void) {
       }
       ST->gc_nrounds_held++;
 
+      u64 t0 = sys_nanos();
       ST->gc_col.mark_wait_took += gc_take_queue();
       while (ST->gc_col.ngrey) {
         gc_scan_object(ST->gc_grey[--ST->gc_col.ngrey]);
         ST->gc_col.mark_conc_objs++;
       }
+      ST->gc_worked += sys_nanos() - t0;
       gc_jitter(GCJ_MARK);
       gc_round_repost(GCR_MARK_END, n);
       continue;
@@ -3666,16 +3758,29 @@ static void gc_relocate(void) {
 
   }
 
+}
+
+/* The last of a cycle, on the thread that ends it */
+static void gc_cycle_end(void) {
+  gc_pace();
   __atomic_store_n(&ST->gc_phase, GCPH_IDLE, __ATOMIC_RELEASE);
   __atomic_store_n(&ST->gc_full_done, ST->gc_cycle_serves, __ATOMIC_RELEASE);
   gc_mut_nudge();
 }
 
-static void gc_mark_start(void) {
-
+/* The start of a mark; look: one in the colour every reference wears
+   already (gc_look) */
+static void gc_mark_start(u32 look) {
   gc_lab_close();
+  ST->gc_t_began = sys_nanos();
+  ST->gc_ran = ST->gc_t_began - ST->gc_t_on;
+  ST->gc_made = ST->gc_mut.alloc_since + ST->gc_looked;
+  u64 heals = ST->gc_mut.barrier_slow + ST->gc_fast.healed;
+  ST->gc_healed = heals - ST->gc_heals;
+  ST->gc_heals = heals;
   ST->gc_cycle_no++;
   ST->gc_col.ngrey = 0;
+  ST->gc_col.work = ST->gc_col.roots = 0;
   ST->gc_mqp.head = ST->gc_col.mq_tail = 0;
   __atomic_store_n(&ST->gc_mqp.pub, (u64)0, __ATOMIC_RELAXED);
 
@@ -3684,9 +3789,11 @@ static void gc_mark_start(void) {
     ST->gc_pages[h].live = 0;
     ST->gc_pages[h].reloc = 0;
   }
-  ST->gc_mark_epoch ^= 1u;
-  ST->gc_good = ST->gc_mark_epoch ? GC_C_M1 : GC_C_M0;
-  gc_publish_colour();
+  if (!look) {
+    ST->gc_mark_epoch ^= 1u;
+    ST->gc_good = ST->gc_mark_epoch ? GC_C_M1 : GC_C_M0;
+    gc_publish_colour();
+  }
 
   ST->gc_cycle_serves = __atomic_load_n(&ST->gc_full_req, __ATOMIC_ACQUIRE);
   ST->gc_mut.alloc_since = 0;
@@ -3699,10 +3806,22 @@ static void gc_mark_start(void) {
 
 static void cont_sweep(void);
 
+/* The most allocation a cycle waits for: what the live data asks for by its
+   growth, or gc_min_trigger's */
+static u64 gc_most(void) {
+  u64 most = (ST->gc_live + ST->gc_col.roots * 8) * gc_opt_growth / 100, t = gc_min_trigger();
+  return most < t ? t : most;
+}
+
 static void gc_mark_finish(void) {
   __atomic_store_n(&ST->gc_mqp.pub, ST->gc_mqp.head, __ATOMIC_RELEASE);
   ST->gc_mark_end_took += gc_take_queue();
-  gc_drain();
+  if (ST->gc_col.ngrey) {
+    u64 t0 = sys_nanos();
+    gc_drain();
+    ST->gc_worked += sys_nanos() - t0;
+  }
+  ST->gc_looked = 0;
   ST->gc_fast.marking = 0;
   __atomic_store_n(&ST->gc_phase, GCPH_IDLE, __ATOMIC_RELEASE);
 
@@ -3727,16 +3846,70 @@ static void gc_mark_finish(void) {
   }
 
   ST->gc_live = ST->gc_marked;
-  ST->gc_trigger = ST->gc_live * gc_opt_growth / 100;
-  if (ST->gc_trigger < gc_min_trigger()) ST->gc_trigger = gc_min_trigger();
   ST->gc_ncycles++;
+  /* What the next is to wait for is known once this one has moved what it
+     does (gc_pace), and until then the program is not late for it. */
+  ST->gc_waited = ST->gc_trigger;
+  __atomic_store_n(&ST->gc_trigger, gc_most(), __ATOMIC_RELAXED);
+}
+
+/* A cycle ended: what the next waits for.  At most gc_most's.  Less, where
+   cycles are cheap: as much as makes collecting gc_opt_cost percent of the
+   time the program runs, by how fast it allocated before this one, by what
+   this one took to mark and to move, and by the loads that had to heal a
+   reference after the last -- what a cycle does for each page of the heap
+   costs the same for each byte allocated, whatever the trigger.  Its work
+   counts at the least a unit of it took in the last three cycles: one that
+   was interrupted, a few microseconds that became a millisecond, had left
+   the heap at its largest for good.  And no less than half of what it was,
+   nor than the program had made by the first look that got to its end
+   (gc_least), and always twice, four times or eight times that: one that
+   makes trees of 4 MB, say, whose cycles once fall between two of them
+   (gc_after) keeps them there, where a cycle in the middle of a tree marks
+   and moves all there is of it.  A program whose live data is small so keeps
+   a heap of a few megabytes, where all had grown to 16 of them. */
+static void gc_pace(void) {
+  u64 most = gc_most();
+  if (gc_opt_pace) {
+    u64 ran = ST->gc_ran, worked = ST->gc_worked;
+    if (gc_opt_clock) {
+      ran = ST->gc_made * gc_opt_clock / 1000;
+      worked = ST->gc_col.work;
+    }
+    u64 unit = worked * 1024 / (ST->gc_col.work + 1) + 1, least = unit;
+    if (least > ST->gc_unit[0]) least = ST->gc_unit[0];
+    if (least > ST->gc_unit[1]) least = ST->gc_unit[1];
+    ST->gc_unit[1] = ST->gc_unit[0];
+    ST->gc_unit[0] = unit;
+    /* the program's time that collecting takes, in 1024ths */
+    u64 share = (ST->gc_col.work * least + ST->gc_healed * GC_HEAL_NS * 1024) / (ran + 1);
+    if (share > 1u << 20) share = 1u << 20;
+    u64 t = (ST->gc_made / 1024 + 1) * share * 100 / gc_opt_cost;
+    u64 half = ST->gc_waited / 2;
+    if (t < half) t = half;
+    u64 step = ST->gc_least;
+    while (step < t && step < most) step *= 2;
+    if (step < most) most = step;
+    __atomic_store_n(&ST->gc_next_conc, gc_opt_own_work && ST->gc_col.work > gc_opt_own_work,
+                     __ATOMIC_RELAXED);
+  }
+  if (gc_opt_stats > 1) {
+    eputs("gc: cycle "); put_u64_e(ST->gc_ncycles);
+    eputs(": "); put_u64_e(ST->gc_made); eputs(" bytes made in ");
+    put_u64_e(ST->gc_ran); eputs(" ns, "); put_u64_e(ST->gc_live);
+    eputs(" live, marked and moved in "); put_u64_e(ST->gc_worked);
+    eputs(" ns, work "); put_u64_e(ST->gc_col.work);
+    eputs(", healed before it "); put_u64_e(ST->gc_healed);
+    eputs(", next at "); put_u64_e(most);
+    eputs(ST->gc_next_conc ? " on the collector's thread\n" : "\n");
+  }
+  __atomic_store_n(&ST->gc_trigger, most, __ATOMIC_RELAXED);
 }
 
 static void gc_prepare(void) {
-  gc_fwd_unmap();
-
   ST->gc_evac_small = ST->gc_evac_medium = (u32)-1;
   gc_select_reloc();
+  if (ST->gc_fwd_dead_slots > GC_FWD_KEEP) gc_fwd_unmap();
 }
 
 /* With nothing to move no reference is stale, and the colour stays the
@@ -3760,28 +3933,103 @@ static void gc_reloc_start(void) {
 static void gc_reloc_abandon(void) {
   for (u32 h = 0; h < ST->gc_gran_hwm; h++) ST->gc_pages[h].reloc = 0;
   gc_map_settle();
-  ST->gc_fwd_dead = ST->gc_fwd;
-  ST->gc_fwd_dead_slots = ST->gc_fwd_slots;
-  ST->gc_fwd = 0;
-  ST->gc_fwd_slots = 0;
+  gc_fwd_drop();
   gc_fwd_unmap();
   ST->gc_reloc_pages = ST->gc_reloc_bytes = 0;
 }
 
-static void gc_collect(void) {
+/* The grey objects scanned until none is left, or until the cycle's work
+   comes to limit: 0 then.  An array of more references than are left of it
+   is not begun. */
+static u32 gc_drain_to(u64 limit) {
+  while (ST->gc_col.ngrey) {
+    u8 *p = ST->gc_grey[ST->gc_col.ngrey - 1];
+    const GcHeader *h = (const GcHeader *)p;
+    if (ST->gc_col.work >= limit) return 0;
+    if (h->len > limit - ST->gc_col.work && gc_typeinfo(h->w)->elem_is_ref) return 0;
+    ST->gc_col.ngrey--;
+    gc_scan_object(p);
+  }
+  return 1;
+}
+
+/* The rest of a cycle that the program's thread began, from the point on
+   that is named, left to the collector's thread, which is started where
+   there is none.  All it needs is where a cycle of its own keeps it, and
+   the program is at a safepoint, as where it answers a round.  0 where no
+   thread is to be had: this one goes on. */
+enum { GCH_NONE = 0, GCH_MARK, GCH_RELOC };
+static void gc_conc_start(void);
+
+/* Whether a cycle is under way on the collector's thread, or left to it: the
+   program begins none.  (The thread says it is running before it takes what
+   was left to it.) */
+static u32 gc_cycle_on(void) {
+  return __atomic_load_n(&ST->gc_handed, __ATOMIC_ACQUIRE) ||
+         __atomic_load_n(&ST->gc_cycle_running, __ATOMIC_ACQUIRE);
+}
+
+static u32 gc_hand_over(u32 from) {
+  if (!gc_opt_conc) return 0;
+  if (!ST->gc_conc_tried) gc_conc_start();
+  if (!__atomic_load_n(&ST->gcth_started, __ATOMIC_ACQUIRE)) return 0;
+  /* (one that has only just been started does not say so yet) */
+  __atomic_store_n(&ST->gc_conc_on, 1u, __ATOMIC_RELEASE);
+  ST->gc_nhanded++;
+  if (from == GCH_RELOC) ST->gc_nhanded_marked++;
+  __atomic_store_n(&ST->gc_handed, from, __ATOMIC_RELEASE);
+  gcth_nudge();
+  return 1;
+}
+
+/* A cycle on the program's thread, the program waiting for it: all of it, or
+   up to a limit of work.  What is left to mark then is the collector
+   thread's, and so is moving what comes to more bytes than twice that.  With
+   a limit of 0 every cycle's is, by turns from the one point and the other
+   (WARMC_GC_OWN_WORK=0, for the tests).
+
+   look: a cycle that is given up at the limit, the heap as it was.  Only the
+   first may be, before anything was collected: every reference wears the
+   one colour, and the mark is made in it.  Were it to flip to another, some
+   would wear the new one when it ends, and the next mark would take them
+   for references it has seen. */
+#define GC_NO_LIMIT (~0ull >> 1)
+static void gc_collect_here(u64 limit, u32 look) {
   if (!gc_may_collect()) return;
-  ST->gc_ncycles_stw++;
-  u64 t0 = gc_opt_stats ? sys_nanos() : 0;
-  gc_mark_start();
-  gc_visit_tables(gc_mark_slot_shared);
-  gc_drain();
-  gc_mark_finish();
-  gc_prepare();
-  gc_reloc_start();
-  gc_relocate();
-  if (gc_opt_verify) gc_verify();
+  gc_mark_start(look);
+  u64 t0 = ST->gc_t_began;
+  do {
+    /* tables of more slots than the limit are not begun, as an array is not
+       (gc_drain_to): the collector's thread looks through them itself */
+    u32 tabs = !limit || gc_visit_tables(0) <= limit;
+    if (tabs) gc_add_roots(gc_visit_tables(gc_mark_slot_shared));
+    u32 done = !tabs ? 0 : limit ? gc_drain_to(limit) : !(ST->gc_cycle_no & 1);
+    u64 t1 = sys_nanos();
+    ST->gc_worked = t1 - t0;
+    if (ST->gc_col.work > ST->gc_pause_work) ST->gc_pause_work = ST->gc_col.work;
+    if (!done && look) {
+      ST->gc_fast.marking = 0;
+      __atomic_store_n(&ST->gc_phase, GCPH_IDLE, __ATOMIC_RELEASE);
+      ST->gc_nlooks++;
+      break;
+    }
+    ST->gc_ncycles_stw++;
+    if (!done && gc_hand_over(GCH_MARK)) break;
+    if (!tabs) gc_add_roots(gc_visit_tables(gc_mark_slot_shared));
+    gc_mark_finish();
+    gc_prepare();
+    gc_reloc_start();
+    if (ST->gc_reloc_bytes > (look ? gc_opt_own_work : limit) * 2 && gc_hand_over(GCH_RELOC)) break;
+    t1 = sys_nanos();
+    gc_relocate();
+    ST->gc_worked += sys_nanos() - t1;
+    gc_cycle_end();
+    if (gc_opt_verify) gc_verify();
+  } while (0);
+  u64 t = sys_nanos();
+  if (!look || ST->gc_ncycles) ST->gc_t_on = t;
   if (gc_opt_stats) {
-    u64 dt = sys_nanos() - t0;
+    u64 dt = t - t0;
     ST->gc_t_total += dt;
     ST->gc_pause_count++;
     if (dt > ST->gc_pause_max) ST->gc_pause_max = dt;
@@ -3789,6 +4037,36 @@ static void gc_collect(void) {
                               : dt < 10000000 ? 3 : 4]++;
   }
 }
+
+/* Before the first cycle: a look at the heap after gc_first_trigger bytes, at
+   twice that, four times and so on, up to where a cycle is due in any case.
+   One that finds little alive, so that all of it took no more than
+   gc_opt_cost percent of the time until then, is the first cycle; one that
+   does not get to the end within that is given up.  A program that builds
+   something large at its start, or allocates no more than a few megabytes
+   in all, so pays no more for one whose heap can stay small.  No cycle waits
+   for less from then on than the first that got to its end had: the program
+   may well make another thing as large.  1 where the look was all there is
+   to do now. */
+static u32 gc_look(void) {
+  u64 most = gc_min_trigger(), all = ST->gc_looked + ST->gc_mut.alloc_since;
+  if (ST->gc_ncycles || !gc_opt_own_work || gc_opt_stress || all >= most) return 0;
+  u64 ran = gc_opt_clock ? all * gc_opt_clock / 1000 : sys_nanos() - ST->gc_t_on;
+  u64 limit = ran / 100 * gc_opt_cost;
+  if (limit > gc_opt_own_work) limit = gc_opt_own_work;
+  gc_collect_here(limit + 1, 1);
+  if (ST->gc_ncycles) return 1;
+  /* (its mark's start took what was allocated until then as seen) */
+  all = ST->gc_made;
+  ST->gc_looked = all;
+  ST->gc_least *= 2;
+  most = gc_after(most);
+  __atomic_store_n(&ST->gc_trigger, all < most - all ? all : most - all, __ATOMIC_RELAXED);
+  if (limit == gc_opt_own_work) __atomic_store_n(&ST->gc_next_conc, 1u, __ATOMIC_RELAXED);
+  return 1;
+}
+
+static void gc_collect(void) { gc_collect_here(GC_NO_LIMIT, 0); }
 
 static void gc_mark_conc(void) {
   for (;;) {
@@ -3802,9 +4080,10 @@ static void gc_mark_conc(void) {
 }
 
 static void gc_cycle_body(void);
+static u32 gc_cycle_mark(void);
 
 static void gc_cycle_conc(void) {
-
+  gc_jitter(GCJ_IDLE);
   __atomic_store_n(&ST->gc_cycle_running, 1u, __ATOMIC_RELEASE);
   gc_cycle_body();
   __atomic_store_n(&ST->gc_cycle_running, 0u, __ATOMIC_RELEASE);
@@ -3816,8 +4095,32 @@ static void gc_cycle_conc(void) {
    what the program does during one (the barrier's shading) goes untested */
 static u64 gc_opt_mark_stall;
 
+/* The point from which this thread goes on with a cycle begun on the
+   program's (gc_hand_over) */
+static u32 gc_take_handed(void) {
+  return __atomic_exchange_n(&ST->gc_handed, (u32)GCH_NONE, __ATOMIC_ACQ_REL);
+}
+
 static void gc_cycle_body(void) {
-  if (!gc_round(GCR_MARK_START)) return;
+  u32 from = gc_take_handed();
+  if (from == GCH_NONE) {
+    if (!gc_round(GCR_MARK_START)) return;
+    /* the program may have begun one before it answered */
+    from = gc_take_handed();
+    if (from == GCH_NONE) ST->gc_worked = 0;
+  }
+  if (from != GCH_RELOC && !gc_cycle_mark()) return;
+  u64 t0 = sys_nanos();
+  gc_relocate();
+  ST->gc_worked += sys_nanos() - t0;
+  gc_cycle_end();
+
+  if (gc_opt_verify) gc_round(GCR_VERIFY);
+}
+
+/* The marking of a cycle, and up to where its objects may move.  0 where the
+   program ends first. */
+static u32 gc_cycle_mark(void) {
   if (gc_opt_mark_stall) {
     u64 end = sys_nanos() + gc_opt_mark_stall * 1000ull;
     for (u64 now; (now = sys_nanos()) < end;) {
@@ -3826,10 +4129,12 @@ static void gc_cycle_body(void) {
     }
   }
   for (;;) {
-    gc_visit_tables(gc_mark_slot_shared);
+    u64 t0 = sys_nanos();
+    gc_add_roots(gc_visit_tables(gc_mark_slot_shared));
     gc_mark_conc();
+    ST->gc_worked += sys_nanos() - t0;
     if (gc_round_mark_end()) break;
-    if (__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) return 0;
     gcth_pause(GC_ROUND_BACKOFF_NS);
   }
   gc_prepare();
@@ -3838,13 +4143,11 @@ static void gc_cycle_body(void) {
 
     if (__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) {
       gc_reloc_abandon();
-      return;
+      return 0;
     }
     gcth_pause(GC_ROUND_BACKOFF_NS);
   }
-  gc_relocate();
-
-  if (gc_opt_verify) gc_round(GCR_VERIFY);
+  return 1;
 }
 
 static u32 gc_cycle_wanted(void) {
@@ -3855,6 +4158,12 @@ static u32 gc_cycle_wanted(void) {
   return trig && __atomic_load_n(&ST->gc_mut.alloc_since, __ATOMIC_RELAXED) >= trig;
 }
 
+/* Under jitter, now and then a cycle nobody asked for: this thread may come
+   to begin one whenever the program does (gc_take_handed) */
+static u32 gc_cycle_uncalled(void) {
+  return gc_opt_jitter && !(gc_jitter_next(&ST->gc_jitter_state[1]) & 7u);
+}
+
 #define GC_PACE_POLL_NS 10000000ull
 
 static void gcth_collector(void) {
@@ -3863,9 +4172,13 @@ static void gcth_collector(void) {
   while (!__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) {
 
     u32 seen = gcth_idle_seen();
-    if (gc_cycle_wanted()) { gc_cycle_conc(); continue; }
+    if (__atomic_load_n(&ST->gc_handed, __ATOMIC_ACQUIRE) || gc_cycle_wanted() ||
+        gc_cycle_uncalled()) {
+      gc_cycle_conc();
+      continue;
+    }
     gc_jitter(GCJ_IDLE);
-    gcth_pause_since(seen, GC_PACE_POLL_NS);
+    gcth_pause_since(seen, gc_opt_jitter ? GC_PACE_POLL_NS / 100 : GC_PACE_POLL_NS);
   }
   gcth_unpark(&ST->gcth_stopped, 1);
 }
@@ -3898,11 +4211,27 @@ static void gc_request_cycle(void) {
   }
 }
 
-static u64 gc_opt_assist = 4;
+/* How much the program may make from a cycle's start on before it waits for
+   that one, or the next, to have marked, in percent of what a cycle waits
+   for (0: any amount).  What it makes during a cycle stays until the next has
+   marked, so one that makes garbage faster than what it keeps is marked has
+   up to twice as much of it: a list of 32 MB beside garbage (pace.wat both)
+   comes to 210 MB, at 200 to 270 for 0.90 of the cycles, and at 400 to 400
+   for 0.75 of them. */
+static u64 gc_opt_assist = 150;
 
 #define GC_ASSIST_TRIES  4u
 #define GC_ASSIST_WAIT_NS 100000ull
 
+/* The program made that much */
+static u32 gc_late(void) {
+  u64 t = __atomic_load_n(&ST->gc_trigger, __ATOMIC_RELAXED) / 100 * gc_opt_assist;
+  if (t < gc_min_trigger()) t = gc_min_trigger();
+  return gc_opt_assist && ST->gc_mut.alloc_since >= t;
+}
+
+/* It waits for the cycle under way to have marked, or for one to come about
+   that does */
 static void gc_assist(void) {
   ST->gc_nassists++;
   u64 start = ST->gc_ncycles;
@@ -3914,8 +4243,7 @@ static void gc_assist(void) {
     if (__atomic_load_n(&ST->gcth_stopping, __ATOMIC_ACQUIRE)) return;
 
     if (__atomic_load_n(&ST->gc_phase, __ATOMIC_ACQUIRE) == GCPH_IDLE &&
-        !__atomic_load_n(&ST->gc_cycle_running, __ATOMIC_ACQUIRE) &&
-        ++idle > GC_ASSIST_TRIES) {
+        !gc_cycle_on() && ++idle > GC_ASSIST_TRIES) {
       ST->gc_nassists_stw++;
       gc_collect();
       return;
@@ -3951,23 +4279,32 @@ static void gc_mark_copied(u64 *dst, u64 n) {
   }
 }
 
+static void gc_assist_if_late(void) {
+  if (gc_late()) gc_assist();
+}
+
 static void gc_collect_if_due(void) {
-  if (!gc_may_collect() || !(gc_opt_stress || ST->gc_mut.alloc_since >= ST->gc_trigger))
+  if (!gc_may_collect() ||
+      !(gc_opt_stress || ST->gc_mut.alloc_since >= __atomic_load_n(&ST->gc_trigger, __ATOMIC_RELAXED)))
     return;
+  if (gc_opt_pace && !ST->gc_ncycles && !gc_cycle_on() && gc_look()) return;
+  if (gc_opt_pace && !__atomic_load_n(&ST->gc_next_conc, __ATOMIC_RELAXED)) {
+    /* this thread's, unless one is under way */
+    if (!gc_cycle_on()) gc_collect_here(gc_opt_own_work, 0);
+    else gc_assist_if_late();
+    return;
+  }
   if (gc_opt_conc && !ST->gc_conc_tried) gc_conc_start();
 
   if (__atomic_load_n(&ST->gc_conc_on, __ATOMIC_ACQUIRE)) {
 
     if (__atomic_load_n(&ST->gc_phase, __ATOMIC_ACQUIRE) == GCPH_IDLE) gcth_nudge();
-    if (gc_opt_assist && ST->gc_mut.alloc_since >= gc_opt_assist * ST->gc_trigger)
-      gc_assist();
+    gc_assist_if_late();
   } else if (!__atomic_load_n(&ST->gcth_started, __ATOMIC_ACQUIRE)) {
 
     gc_collect();
   } else {
-
-    if (gc_opt_assist && ST->gc_mut.alloc_since >= gc_opt_assist * ST->gc_trigger)
-      gc_assist();
+    gc_assist_if_late();
   }
 }
 
@@ -4046,7 +4383,8 @@ static void *exn_alloc(Instance *in, u32 tag) {
 static void *exn_safepoint(void *e, WarmRegs *regs, u64 sp, u64 pc) {
   u32 saved = ST->gc_from_wasm;
   ST->gc_from_wasm = 1;
-  if (!gc_may_collect() || !(gc_opt_stress || ST->gc_mut.alloc_since >= ST->gc_trigger ||
+  if (!gc_may_collect() || !(gc_opt_stress ||
+                             ST->gc_mut.alloc_since >= __atomic_load_n(&ST->gc_trigger, __ATOMIC_RELAXED) ||
                              __atomic_load_n(&ST->gc_poll, __ATOMIC_RELAXED))) {
     ST->gc_from_wasm = saved;
     return e;
@@ -5183,7 +5521,14 @@ static void gc_read_options(void) {
   gc_opt_stats    = (u32)rt_getenv_u64("WARMC_GC_STATS", 0);
   gcth_stop_wait_ns = rt_getenv_u64("WARMC_GC_STOP_WAIT_MS", 50) * 1000000ull;
   gc_opt_growth   = (u32)rt_getenv_u64("WARMC_GC_GROWTH", gc_opt_growth);
+  if (rt_getenv("WARMC_GC_MIN_KB")) gc_opt_pace = 0;
   gc_opt_min_kb   = rt_getenv_u64("WARMC_GC_MIN_KB", gc_opt_min_kb);
+  gc_opt_cost     = rt_getenv_u64("WARMC_GC_COST", gc_opt_cost);
+  if (!gc_opt_cost) gc_opt_pace = 0;
+  u64 first_kb = rt_getenv_u64("WARMC_GC_FIRST_KB", 0);
+  if (first_kb) gc_first_trigger = (first_kb < 1u << 30 ? first_kb : 1u << 30) * 1024ull;
+  gc_opt_own_work = rt_getenv_u64("WARMC_GC_OWN_WORK", gc_opt_own_work);
+  gc_opt_clock    = rt_getenv_u64("WARMC_GC_CLOCK", 0);
   gc_opt_lab      = (u32)rt_getenv_u64("WARMC_GC_LAB", 1);
   gc_opt_release  = rt_getenv_u64("WARMC_GC_RELEASE", 0);
 
@@ -5209,6 +5554,8 @@ static void gc_read_options(void) {
   gc_opt_assist   = rt_getenv_u64("WARMC_GC_ASSIST", gc_opt_assist);
   if (gc_opt_stress) gc_opt_conc = 0;
   if (rt_getenv("WARMC_GC_ROUNDS")) gc_opt_conc = 0;
+  /* a delay is for another thread to come first, and here there is none */
+  else if (!gc_opt_conc) gc_opt_jitter = 0;
   gc_opt_jitter_seed = rt_getenv_u64("WARMC_GC_JITTER_SEED", 1);
   if (gc_opt_stress) gc_opt_lab = 0;
 }
@@ -5217,9 +5564,11 @@ static void gc_read_options(void) {
 static void store_defaults(Store *w) {
   w->gc_heap_bytes = gc_opt_heap_bytes;
   w->gc_cycle_no = 1;
-  w->gc_good = GC_C_R;
-  w->gc_fast.good = GC_C_R;
-  w->gc_badmask = GC_C_M0 | GC_C_M1;
+  /* the colour of a mark, which the first is made in without a flip
+     (gc_look), and not relocation's, which comes after it */
+  w->gc_good = GC_C_M0;
+  w->gc_fast.good = GC_C_M0;
+  w->gc_badmask = GC_C_M1 | GC_C_R;
   w->gc_small_page = w->gc_medium_page = w->gc_lab_page = (u32)-1;
   w->gc_evac_small = w->gc_evac_medium = (u32)-1;
   w->g_restab.len = 1;
@@ -5312,7 +5661,13 @@ static void gc_report(void) {
   put_u64_e(ST->gc_nassists_stw);
   eputs(" that gave up waiting), ");
   put_u64_e(ST->gc_ncycles_stw);
-  eputs(" cycles run by the mutator, ");
+  eputs(" cycles run by the mutator (after ");
+  put_u64_e(ST->gc_nlooks);
+  eputs(" looks; ");
+  put_u64_e(ST->gc_nhanded);
+  eputs(" left to the collector, ");
+  put_u64_e(ST->gc_nhanded_marked);
+  eputs(" of them marked), ");
   eputs(ST->gc_conc_on ? "on a thread\n" : "stop-the-world\n");
   eputs("  rounds: ");
   put_u64_e(ST->gc_nrounds_asked);
@@ -5350,7 +5705,9 @@ static void gc_report(void) {
   put_u64_e(ST->gc_pause_max);
   eputs(" ns longest, ");
   put_u64_e(ST->gc_t_total);
-  eputs(" ns in the collector\n");
+  eputs(" ns in the collector, ");
+  put_u64_e(ST->gc_pause_work);
+  eputs(" units of work at most\n");
   if (gc_opt_jitter) {
 
     eputs("  jitter:");
@@ -5843,7 +6200,7 @@ static void inst_release(Instance *in) {
 }
 
 static void inst_sweep(void) {
-  if (!ST->inst_graveyard || __atomic_load_n(&ST->gc_cycle_running, __ATOMIC_ACQUIRE)) return;
+  if (!ST->inst_graveyard || gc_cycle_on()) return;
   while (ST->inst_graveyard) {
     Instance *in = ST->inst_graveyard;
     ST->inst_graveyard = in->dead_next;
@@ -5941,6 +6298,9 @@ void warmc_rt_store_delete(Store *w) {
     gc_answer_outstanding(0);
     gcth_nudge();
     gcth_join();
+    /* (a cycle left to it that it had not begun: inst_sweep would wait for
+       its end) */
+    __atomic_store_n(&ST->gc_handed, (u32)GCH_NONE, __ATOMIC_RELEASE);
   }
   cont_free_all();
   for (u32 i = 0; i < ST->ninstances; i++)

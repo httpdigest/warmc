@@ -57,7 +57,7 @@
 
   (elem declare func $gen $asker $gcworker $sumk $giver $inner $outer $thrower
                      $catcher $plain $outer_t $boom $rec $nop $lost $pp $wide
-                     $many_res $susp_wide $level $sw_dead)
+                     $many_res $susp_wide $level $sw_dead $deepen)
 
   ;; ---- helpers ----
   (func $mklist (param $n i32) (result (ref null $node))
@@ -205,6 +205,36 @@
           (br_if $each (i32.lt_u (local.get $i) (local.get $n))))
         (br $round)))
     (local.get $done))
+
+  ;; ---- n fibers kept suspended, each d frames deep and an object in every
+  ;; frame, while g arrays of garbage are made; then each run to its end:
+  ;; n times 1 + 2 + ... + d ----
+  (global $total (mut i32) (i32.const 0))
+  (func $deepen (param $d i32)
+    (local $mine (ref null $node))
+    (local.set $mine (struct.new $node (local.get $d) (ref.null $node)))
+    (if (local.get $d)
+      (then (call $deepen (i32.sub (local.get $d) (i32.const 1))))
+      (else (suspend $yield (i32.const 0))))
+    (global.set $total
+      (i32.add (global.get $total) (struct.get $node $v (local.get $mine)))))
+  (func (export "kept") (param $n i32) (param $d i32) (param $g i32) (result i32)
+    (local $ks (ref null $karr)) (local $i i32) (local $t (ref null $c_v))
+    (local.set $ks (array.new_default $karr (local.get $n)))
+    (loop $s
+      (block $y (result i32 (ref $c_v))
+        (resume $c_i (on $yield $y) (local.get $d) (cont.new $c_i (ref.func $deepen)))
+        (unreachable))
+      (local.set $t) (drop)
+      (array.set $karr (local.get $ks) (local.get $i) (local.get $t))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $s (i32.lt_u (local.get $i) (local.get $n))))
+    (call $garbage (local.get $g))
+    (loop $e
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (resume $c_v (array.get $karr (local.get $ks) (local.get $i)))
+      (br_if $e (local.get $i)))
+    (global.get $total))
 
   ;; ---- fibers dropped unfinished, which the collector frees ----
   (func (export "dropped") (param $n i32) (result i32)

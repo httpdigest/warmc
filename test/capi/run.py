@@ -150,44 +150,36 @@ def main():
         except subprocess.TimeoutExpired:
             fails.append("api.c: timed out after %gs" % TIMEOUT)
 
-    exe = hostbuild.exe(os.path.join(WORK, "stores"))
-    r = build_c(os.path.join(ROOT, "test", "capi", "stores.c"), exe)
-    if r.returncode:
-        fails.append("stores.c: cannot build: %s" % r.stderr.strip()[:300])
-    else:
-        try:
-            # collections early, as the test sets for itself where it can
-            r = subprocess.run([exe], cwd=WORK, capture_output=True, text=True, timeout=TIMEOUT,
-                               env=dict(os.environ, WARMC_GC_MIN_KB="256"))
+    # Collections early and often: after every 256 KB, begun on the
+    # collector's thread, as stores.c sets for itself where it can; and as
+    # little apart as 4 KB, begun on the program's and left to the other
+    often = ({"WARMC_GC_MIN_KB": "256"},
+             {"WARMC_GC_FIRST_KB": "4", "WARMC_GC_COST": "1000", "WARMC_GC_OWN_WORK": "0"})
+    for name in ("stores", "cont"):
+        exe = hostbuild.exe(os.path.join(WORK, name))
+        r = build_c(os.path.join(ROOT, "test", "capi", name + ".c"), exe)
+        if r.returncode:
+            fails.append("%s.c: cannot build: %s" % (name, r.stderr.strip()[:300]))
+            continue
+        for env in often:
+            what = "%s.c (%s)" % (name, " ".join("%s=%s" % kv for kv in env.items()))
+            try:
+                r = subprocess.run([exe], cwd=WORK, capture_output=True, text=True,
+                                   timeout=TIMEOUT, env=dict(os.environ, **env))
+            except subprocess.TimeoutExpired:
+                fails.append("%s: timed out after %gs" % (what, TIMEOUT))
+                continue
             ran += 1
             if r.returncode:
-                fails.append("stores.c: exit %d:\n%s" % (r.returncode, (r.stdout + r.stderr)[-1500:]))
+                fails.append("%s: exit %d:\n%s" % (what, r.returncode, (r.stdout + r.stderr)[-1500:]))
             elif verbose:
                 print(r.stdout.strip())
-        except subprocess.TimeoutExpired:
-            fails.append("stores.c: timed out after %gs" % TIMEOUT)
-
-    exe = hostbuild.exe(os.path.join(WORK, "cont"))
-    r = build_c(os.path.join(ROOT, "test", "capi", "cont.c"), exe)
-    if r.returncode:
-        fails.append("cont.c: cannot build: %s" % r.stderr.strip()[:300])
-    else:
-        try:
-            r = subprocess.run([exe], cwd=WORK, capture_output=True, text=True, timeout=TIMEOUT,
-                               env=dict(os.environ, WARMC_GC_MIN_KB="256"))
-            ran += 1
-            if r.returncode:
-                fails.append("cont.c: exit %d:\n%s" % (r.returncode, (r.stdout + r.stderr)[-1500:]))
-            elif verbose:
-                print(r.stdout.strip())
-        except subprocess.TimeoutExpired:
-            fails.append("cont.c: timed out after %gs" % TIMEOUT)
 
     for f in fails:
         print("FAIL " + f)
-    print("capi: %d of %d passed (%d upstream examples, wasm.h, api.c, stores.c, cont.c)"
+    print("capi: %d of %d passed (%d upstream examples, wasm.h, api.c, stores.c and cont.c twice)"
           % (ran - len([f for f in fails if "exit" in f or "differs" in f or "is not" in f]),
-             len(EXAMPLES) + 4, len(EXAMPLES)))
+             len(EXAMPLES) + 6, len(EXAMPLES)))
     return 1 if fails else 0
 
 if __name__ == "__main__":
