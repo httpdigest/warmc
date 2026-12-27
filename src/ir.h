@@ -571,6 +571,9 @@ int ir_succ_score(const IrFunc *f, const Block *b, uint32_t si);
 bool ir_reads_low32(const IrFunc *f, Ref u, uint32_t j);
 const char *ir_op_name(uint16_t op);
 void ir_verify(IrFunc *f, const char *stage);
+/* WARMC_CHECK_TYPES: tests of what the passes took for granted, put into
+   the function they are done with */
+void ir_check_assumed(IrFunc *f);
 void ir_print(IrFunc *f, const char *stage);
 void ir_mark_cold(IrFunc *f);
 

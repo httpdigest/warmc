@@ -687,6 +687,7 @@ static const char *trap_name(u32 code) {
     case TRAP_INDIRECT_NULL: return "uninitialized element";
     case TRAP_INDIRECT_TYPE: return "indirect call type mismatch";
     case TRAP_BAD_CONVERSION: return "invalid conversion to integer";
+    case TRAP_ASSUMED: return "wrong assumption of the optimiser";
     case TRAP_TABLE_OOB: return "out of bounds table access";
     case TRAP_STACK_OVERFLOW: return "call stack exhausted";
     case TRAP_NULL_REF: return "null reference";

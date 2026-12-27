@@ -58,9 +58,13 @@ give would expose:
 
 The answer is worked out by hand from the module, so it holds whichever
 level is wrong, -O0 included; the module is compiled at -O0, -O1, -O2 and
--O3 and each call's output must be it.  A pass the module was written for
-is named in its header.  wasm-tools assembles the modules, since several
-use garbage collection, which wabt does not read.
+-O3 and each call's output must be it.  A fifth program is -O2's with
+WARMC_CHECK_TYPES=1, which tests what the optimiser took for granted -- that
+a reference is of its value's type, that an access left without its null or
+bounds check needs none -- and traps where it does not hold, though the
+answer be right.  A pass the module was written for is named in its header.
+wasm-tools assembles the modules, since several use garbage collection, which
+wabt does not read.
 
   python3 test/run_optcases.py [MODULE ...]
 
@@ -80,14 +84,18 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 # every compile checks the IR is in SSA form where it verifies it (ir.c
 # ir_verify): a pass that leaves a value read where its definition does not
-# reach can still give every answer right, by the register it happens to get
-VERIFY = dict(os.environ, WARMC_VERIFY_SSA="1")
+# reach can still give every answer right, by the register it happens to get;
+# and that no two values hold one register at once (regalloc.inc)
+VERIFY = dict(os.environ, WARMC_VERIFY_SSA="1", WARMC_VERIFY_RA="1")
+VERIFY.pop("WARMC_CHECK_TYPES", None)
 sys.path.insert(0, HERE)
 import gen_gosp
 import hostbuild
 import testcache
 
 LEVELS = ["-O0", "-O1", "-O2", "-O3"]
+# the program that checks what was taken for granted (ir.c ir_check_assumed)
+CHECKED = "-O2 checked"
 RUN_TIMEOUT = float(os.environ.get("WARMC_RUN_TIMEOUT", "30"))
 RUN_LINE = re.compile(r"^;; run(?: (-O[0-3]))?: (\S+)((?: \S+)*) => (.*)$")
 STATS_LINE = re.compile(r"^;; stats(?: (-O[0-3]))?((?: -f[a-z0-9-]+)*)( a64)?: (.*)$")
@@ -298,16 +306,18 @@ def check_all(cases, build, warmc, target, run, tmp):
         wasms.append(wasm)
 
     def program(level):
-        exe = hostbuild.exe(os.path.join(tmp, "all" + level))
-        r = subprocess.run([warmc, level] + target + ["-o", exe] + wasms,
-                           capture_output=True, text=True, timeout=600, env=VERIFY)
+        exe = hostbuild.exe(os.path.join(tmp, "all" + level.replace(" ", "-")))
+        env = dict(VERIFY, WARMC_CHECK_TYPES="1") if level == CHECKED else VERIFY
+        opt = level.split()[0]
+        r = subprocess.run([warmc, opt] + target + ["-o", exe] + wasms,
+                           capture_output=True, text=True, timeout=600, env=env)
         if r.returncode == 0:
             return exe, []
         # which case: each alone
         out = []
         for (name, _), wasm in zip(names, wasms):
-            r = subprocess.run([warmc, level] + target + ["-c", "-o", exe + ".o", wasm],
-                               capture_output=True, text=True, timeout=120, env=VERIFY)
+            r = subprocess.run([warmc, opt] + target + ["-c", "-o", exe + ".o", wasm],
+                               capture_output=True, text=True, timeout=120, env=env)
             if r.returncode:
                 out.append("%s %s: warmc: %s" % (name, level, r.stderr.strip()[:300]))
         return None, out or ["%s: warmc: %s" % (level, r.stderr.strip()[:300])]
@@ -357,19 +367,20 @@ def check_all(cases, build, warmc, target, run, tmp):
 
     width = os.cpu_count() or 4
     with concurrent.futures.ThreadPoolExecutor(width) as ex:
-        progs = dict(zip(LEVELS, ex.map(program, LEVELS)))
+        progs = dict(zip(LEVELS + [CHECKED], ex.map(program, LEVELS + [CHECKED])))
         jobs = [(nc, w, lv, want) for nc, w in zip(names, wasms)
                 for lv, want in stats(nc[1]).items()]
         for f in ex.map(counted, jobs):
             fails += f
         runs = []
-        for level in LEVELS:
+        for level in LEVELS + [CHECKED]:
             exe, f = progs[level]
             fails += f
             if exe is None:
                 continue
             for name, c in names:
-                runs += [(exe, level, name, e, a, x, len(names) == 1) for e, a, x in calls(c, level)]
+                runs += [(exe, level, name, e, a, x, len(names) == 1)
+                         for e, a, x in calls(c, level.split()[0])]
         # a module's own flag sets, each a program of the module alone
         for (name, c), wasm in zip(names, wasms):
             for n, flags in enumerate(flag_sets(c)):
@@ -418,8 +429,8 @@ def main():
     for f in fails:
         print("FAIL[optcases]: %s" % f)
     if not fails:
-        print("optcases: %d modules the optimiser once compiled wrong give their answers at %s"
-              % (len(cases), ", ".join(LEVELS)))
+        print("optcases: %d modules the optimiser once compiled wrong give their answers at %s and %s"
+              % (len(cases), ", ".join(LEVELS), CHECKED))
     return 1 if fails else 0
 
 

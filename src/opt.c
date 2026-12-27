@@ -31701,5 +31701,6 @@ void ir_optimize(IrFunc *f, const OptOpts *o) {
   }
   if (o->print_ir) ir_print(f, "optimised");
   if (warmc_getenv("WARMC_BCE_REPORT")) bce_report(f);
+  ir_check_assumed(f);
   ir_verify(f, "post-opt");
 }

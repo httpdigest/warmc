@@ -2728,9 +2728,103 @@ static void ir_verify_ssa(IrFunc *f, const char *stage) {
   xfree(pos);
 }
 
-static bool g_verify_ssa;
+/* WARMC_CHECK_TYPES=1: what the passes take for granted of references,
+   tested where the program runs.  A conversion's, a param's and a select's
+   type holds where the value is made, an access that checks for no null
+   reads an object, and one that checks no bounds reads an element its array
+   has; here each gets a test and a trap of its own (TRAP_ASSUMED).  A pass
+   that is wrong about one shows by itself only where the object happens to
+   be null, or of another type, on a way the program takes; a conversion
+   moved above its cast is wrong on every way that does not pass the cast.
+   test/fuzz_gc.py runs its programs so. */
+typedef struct {
+  IrFunc *f;
+  uint32_t bi;
+} TyChk;
+
+/* x, a condition or a reference, is not 0 (as I_TRAP_IF traps where it is) */
+static void ct_holds(TyChk *c, Ref x) {
+  ir_emit(c->f, c->bi, I_TRAP_IF, 0, &x, 1, TRAP_ASSUMED, 0);
+}
+
+/* x is of heap type ht, or null */
+static void ct_heap(TyChk *c, Ref x, HeapType ht) {
+  const Module *m = c->f->m;
+  uint32_t kind, depth = 0;
+  uint64_t id = 0;
+  if (ht >= 0) {
+    kind = m->types[ht].kind == CT_FUNC ? RTK_CONCRETE_FUNC : RTK_CONCRETE_ANY;
+    if (m->types[ht].kind == CT_CONT) return;
+    depth = m->types[ht].depth;
+    id = m->types[ht].id;
+  } else {
+    switch (ht) {
+      case HT_EQ: kind = RTK_EQ; break;
+      case HT_I31: kind = RTK_I31; break;
+      case HT_STRUCT: kind = RTK_STRUCT; break;
+      case HT_ARRAY: kind = RTK_ARRAY; break;
+      default: return;
+    }
+  }
+  Ref t = ir_emit(c->f, c->bi, I_REF_TEST, VT_I32, &x, 1,
+                  RTEST_MK(kind | RTK_NULLABLE, depth, ht), id);
+  ct_holds(c, t);
+}
+
+static void ct_value(TyChk *c, Ref v) {
+  ValType t = (ValType)c->f->insts[v].type;
+  if (!vt_is_ref(t)) return;
+  if (!vt_nullable(t)) ct_holds(c, v);
+  ct_heap(c, v, vt_heap(t));
+}
+
+static void ir_check_types(IrFunc *f) {
+  for (uint32_t bi = 0; bi < f->nblocks; bi++) {
+    if (!f->blocks[bi].reachable) continue;
+    TyChk c = { f, bi };
+    uint32_t n = f->blocks[bi].ninsts;
+    uint32_t *old = xmalloc((n ? n : 1) * sizeof *old);
+    if (n) memcpy(old, f->blocks[bi].insts, n * sizeof *old);
+    f->blocks[bi].ninsts = 0;
+    if (bi != f->entry && !f->blocks[bi].is_pad)
+      for (uint32_t p = 0; p < f->blocks[bi].nparams; p++) ct_value(&c, f->blocks[bi].params[p]);
+    for (uint32_t i = 0; i < n; i++) {
+      Ref v = old[i];
+      const Inst in = f->insts[v];
+      Ref a0 = in.nargs ? ir_args(f, v)[0] : REF_NONE;
+      switch (in.op) {
+        case I_FIELD_GET: case I_FIELD_SET: case I_ARRAY_GET: case I_ARRAY_SET:
+        case I_ARRAY_LEN: case I_I31_GET:
+          if (in.imm2 & GCF_NULLCHK) break;
+          ct_holds(&c, a0);
+          if ((in.op == I_ARRAY_GET || in.op == I_ARRAY_SET) && (in.imm2 & GCF_NOBOUND) &&
+              !(in.imm2 & GCF_INIT)) {
+            Ref a[2] = { ir_args(f, v)[1], ir_emit(f, bi, I_ARRAY_LEN, VT_I32, &a0, 1, 0, 0) };
+            ct_holds(&c, ir_emit(f, bi, I_LTU, VT_I32, a, 2, 0, 0));
+          }
+          break;
+        default: break;
+      }
+      Block *b = &f->blocks[bi];
+      GROW(f, b->insts, b->ninsts, b->cap_insts, uint32_t);
+      b->insts[b->ninsts++] = v;
+      if (ir_op_retypes(in.op)) ct_value(&c, v);
+    }
+    xfree(old);
+  }
+}
+
+static bool g_verify_ssa, g_check_types;
 static pthread_once_t g_verify_ssa_once = PTHREAD_ONCE_INIT;
-static void verify_ssa_init(void) { g_verify_ssa = warmc_getenv("WARMC_VERIFY_SSA") != NULL; }
+static void verify_ssa_init(void) {
+  g_verify_ssa = warmc_getenv("WARMC_VERIFY_SSA") != NULL;
+  g_check_types = warmc_getenv("WARMC_CHECK_TYPES") != NULL;
+}
+
+void ir_check_assumed(IrFunc *f) {
+  pthread_once(&g_verify_ssa_once, verify_ssa_init);
+  if (g_check_types) ir_check_types(f);
+}
 
 void ir_verify(IrFunc *f, const char *stage) {
   pthread_once(&g_verify_ssa_once, verify_ssa_init);

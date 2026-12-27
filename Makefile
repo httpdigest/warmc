@@ -876,6 +876,15 @@ FUZZ_COUNT ?= 300
 fuzz: $(BUILD)/warmc$(EXE) $(BUILD)/warmrt.a $(BUILD)/warmrt-macos.a
 	@python3 test/fuzz.py --seed $(FUZZ_SEED) --count $(FUZZ_COUNT)
 
+# random programs over GC objects and exceptions, -O0 against the levels
+# (test/fuzz_gc.py)
+fuzz-gc: all wasm-tools
+	@python3 test/fuzz_gc.py --seed $(FUZZ_SEED) --count $(FUZZ_COUNT) --build $(BUILD)
+
+# random loops over memory and arrays, likewise (test/fuzz_loops.py)
+fuzz-loops: all
+	@python3 test/fuzz_loops.py --seed $(FUZZ_SEED) --count $(FUZZ_COUNT) --build $(BUILD)
+
 JITTER_SEEDS ?= 64
 JITTER_RATE  ?= 8
 
@@ -893,6 +902,6 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all jit libwarmc asan tsan check smoke check-tools check-linux check-encoder check-spec conformance testsuite wasm-tools \
-        kotlin-stdlib teavm temurin glfw lwjgl wasi-sdk fuzz check-combos clean engines bench-compare bench-record bench-record-o3 bench-record-warmc bench-record-engines bench-ab bench-llvm simde check-mutants gc-jitter gc-jitter-full
+        kotlin-stdlib teavm temurin glfw lwjgl wasi-sdk fuzz fuzz-gc fuzz-loops check-combos clean engines bench-compare bench-record bench-record-o3 bench-record-warmc bench-record-engines bench-ab bench-llvm simde check-mutants gc-jitter gc-jitter-full
 
 -include $(WARMC_DEPS) $(wildcard $(BUILD)/obj-pic/*.d)

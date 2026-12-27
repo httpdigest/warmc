@@ -1383,6 +1383,7 @@ and 65% for Haskell.
 | `WARMC_LISTING` | Print final AArch64 IR, instruction offsets and register or stack assignments for comma-separated names, symbols or indices. |
 | `WARMC_BBC` | Count basic block executions for up to eight AArch64 functions. Read the counters at `warmc_bbc` in a debugger. |
 | `WARMC_TAILS_DEBUG` | Report which blocks `tails` copied or skipped. |
+| `WARMC_CHECK_TYPES` | Compile in tests of the reference types and removed checks that the optimiser relied on. A wrong one traps. |
 | `WARMC_RA2`, `WARMC_RA2_ASSIGN` | Enable experimental AArch64 SSA spilling. Set both to also use the alternative register allocator. |
 
 The compiler cache keys on the compiler, arguments, input files, nearby
@@ -1682,6 +1683,8 @@ make check-encoder  # Compare encoder output with external assemblers
 make check-spec     # Run the pinned WebAssembly specification tests
 make conformance    # Write CONFORMANCE.md with results by proposal
 make fuzz           # Compare random modules with wasm-interp
+make fuzz-gc        # Compare optimisation levels on random GC modules
+make fuzz-loops     # Compare them on random loops over memory and arrays
 make check-combos   # Test combinations of optimisation passes
 make gc-jitter      # Vary collector scheduling
 make check-linux    # Run Linux binaries in an arm64 Debian container

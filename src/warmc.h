@@ -699,7 +699,9 @@ enum {
   TRAP_INDIRECT_NULL = 6,
   TRAP_INDIRECT_TYPE = 7,
   TRAP_BAD_CONVERSION = 8,
-  /* 9 is no trap: a null in a table is TRAP_INDIRECT_NULL's */
+  /* no trap of wasm's: something the optimiser took for granted did not
+     hold, which only a program compiled with WARMC_CHECK_TYPES tests */
+  TRAP_ASSUMED = 9,
   TRAP_TABLE_OOB = 10,
   TRAP_STACK_OVERFLOW = 11,
   TRAP_NULL_REF = 12,

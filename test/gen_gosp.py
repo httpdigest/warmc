@@ -317,10 +317,7 @@ def target_flags(build):
         if not os.environ.get("WARMC_MACOS_LIBDIR"):
             sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()
             os.environ["WARMC_MACOS_LIBDIR"] = os.path.join(sdk, "usr", "lib")
-        return ["--target=macos", "--rt", os.path.join(build, "warmrt-macos.a")]
-    if hostbuild.WINDOWS:
-        return ["--target=windows", "--rt", os.path.join(build, "warmrt-windows.a")]
-    return ["--rt", os.path.join(build, "warmrt.a")]
+    return hostbuild.host_flags(build)
 
 def fuzz(seed, count, levels, flags, out):
     """Each seed's module against wasm-interp at each level; the number bad.

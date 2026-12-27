@@ -125,6 +125,15 @@ def link(objs, out, build):
               [os.path.join(build, "warmrt.a")]
     return sh(cmd)
 
+def host_flags(build):
+    """warmc's flags for a program that runs on this host, linked against
+    build's runtime"""
+    if DARWIN:
+        return ["--target=macos", "--rt", os.path.join(build, "warmrt-macos.a")]
+    if WINDOWS:
+        return ["--target=windows", "--rt", os.path.join(build, "warmrt-windows.a")]
+    return ["--rt", os.path.join(build, "warmrt.a")]
+
 def winpath(p):
     """p as a native Windows program reads it, D:/a/x for MSYS2's /d/a/x:
     MSYS2 converts such paths on a command line, but not inside a file, nor
