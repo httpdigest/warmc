@@ -1,4 +1,5 @@
-"""The limits the rows give what they start (test/hostbuild.py), tested.
+"""The limits the rows give what they start (test/hostbuild.py, and
+wruntimeout of test/hostenv.sh, which wtimeout is too), tested.
 
 communicate_limited gives one process a limit of CPU time, run_limited a
 command and everything it starts: a row's compile or build that waits its
@@ -11,10 +12,16 @@ them slower and none of them different.
     python3 test/run_hostlimits.py
 """
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+try:
+    import resource
+except ImportError:   # Windows, where the clock alone is a limit
+    resource = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -127,6 +134,51 @@ def one_process():
     end(p)
 
 
+def program():
+    """run_program"""
+    suite_limit(60)
+    r = hostbuild.run_program(["sh", "-c", "echo out; echo err >&2; exit 7"], 30)
+    if (r.returncode, r.stdout, r.stderr) != (7, "out\n", "err\n"):
+        fail("a program's status and output: %r %r %r" % (r.returncode, r.stdout, r.stderr))
+    t = time.monotonic()
+    try:
+        hostbuild.run_program(burn(1000), 1)
+        fail("a program spending CPU without end was not stopped at 1 s of it")
+    except subprocess.TimeoutExpired as e:
+        if e.cpu is None or e.cpu < 1 or time.monotonic() - t >= hostbuild.wall_limit(1):
+            fail("a program spending CPU was stopped with %s s of it, not 1" % e.cpu)
+
+
+def shell(cmd):
+    """CMD under the shell suites' wruntimeout, with a limit of 1 s"""
+    return subprocess.Popen(["bash", "-c", '. test/hostenv.sh; wruntimeout "$@"', "_"] + cmd,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            cwd=hostbuild.ROOT, env=dict(os.environ, WARMC_RUN_TIMEOUT="1"))
+
+
+def in_shell(blocked):
+    """wruntimeout, a process that BLOCKED under it since before"""
+    p = shell(["sh", "-c", "sleep 2; echo slept; exit 7"])
+    out, err = p.communicate()
+    if p.returncode != 7 or out != "slept\n":
+        fail("a program that slept past its limit in a shell suite gave %r %r %r"
+             % (p.returncode, out, err))
+    # (on a busy machine it may meet the clock before it has had its second)
+    had = resource.getrusage(resource.RUSAGE_CHILDREN)
+    p = shell(burn(1000))
+    p.communicate()
+    has = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = has.ru_utime + has.ru_stime - had.ru_utime - had.ru_stime
+    if p.returncode not in (128 + signal.SIGXCPU, 128 + signal.SIGKILL) and (
+            p.returncode != 128 + signal.SIGALRM or cpu > 3):
+        fail("a program spending CPU in a shell suite ended with %d after %.2f s of it, not 1"
+             % (p.returncode, cpu))
+    blocked.communicate()
+    if blocked.returncode != 128 + signal.SIGALRM:
+        fail("a program that blocks in a shell suite ended with %d, not by the clock"
+             % blocked.returncode)
+
+
 def tree(tmp):
     """run_limited"""
     suite_limit(60)
@@ -216,8 +268,11 @@ def main():
         if hostbuild.WINDOWS:
             clock_alone(tmp)
         else:
+            blocked = shell(["sleep", "600"])
             one_process()
+            program()
             tree(tmp)
+            in_shell(blocked)
     for f in fails:
         print(f)
     print("hostlimits: %s" % ("%d failure(s)" % len(fails) if fails else

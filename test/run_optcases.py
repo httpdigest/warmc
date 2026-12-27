@@ -45,8 +45,8 @@ after even the copies of its ends, the blocks two rare ways lead to:
 
     ;; last: FUNCTION REGEX=N
 
-or, with loop, of the instructions in its loops -- from where a branch back
-goes to the branch:
+or, with loop, of the instructions in its loops, those that can run again
+after themselves:
 
     ;; loop: FUNCTION REGEX=N
 
@@ -154,20 +154,95 @@ def shapes(path):
     return out
 
 
-def shape_fails(name, dump, want, alone=False):
-    """Each (function, pattern, count, late) of want against the disassembly,
-    where the case's functions are named CASE.FUNCTION -- or FUNCTION, in a
-    program of the one module (alone)"""
+def in_loops(lines):
+    """The instructions of a function that can run again after themselves:
+    not what merely stands between a branch back and where it goes, which a
+    cold way placed after the function and joining it again passes over.  A
+    jump through a register may go to any place a branch or another such
+    jump goes to."""
+    at, ins = {}, []
+    for l in lines:
+        m = re.match(r"\s*([0-9a-f]+):\s*(\S+)\s*(.*)", l)
+        if m:
+            at[int(m.group(1), 16)] = len(ins)
+            ins.append((m.group(2), m.group(3), l))
+    succ, jumps, places = [], [], set()
+    for i, (op, args, _) in enumerate(ins):
+        to = [i + 1] if i + 1 < len(ins) and op not in ("b", "br", "ret", "brk") else []
+        if re.match(r"(b|b\.\w+|cbn?z|tbn?z)$", op):
+            # (tbz w1, #0x0, 0x100001000: the bit is no address)
+            m = re.search(r"(?:^|,)\s*0x([0-9a-f]+)[^,]*$", args)
+            if m and int(m.group(1), 16) in at:
+                to.append(at[int(m.group(1), 16)])
+                places.add(to[-1])
+        elif op == "br":
+            jumps.append(i)
+        succ.append(to)
+    # after an unconditional jump stands what something goes to
+    places |= {i + 1 for i, (op, _, _) in enumerate(ins[:-1]) if op in ("b", "br", "ret", "brk")}
+    for i in jumps:
+        succ[i] = sorted(places)
+    # the strongly connected parts of more than one instruction (Tarjan's)
+    num, low, on, stack, comp, count = {}, {}, set(), [], [False] * len(ins), 0
+    for root in range(len(ins)):
+        if root in num:
+            continue
+        work = [(root, 0)]
+        while work:
+            v, k = work.pop()
+            if k == 0:
+                num[v] = low[v] = count
+                count += 1
+                stack.append(v)
+                on.add(v)
+            elif succ[v][k - 1] in on:
+                low[v] = min(low[v], low[succ[v][k - 1]])
+            while k < len(succ[v]):
+                w = succ[v][k]
+                k += 1
+                if w not in num:
+                    work.append((v, k))
+                    work.append((w, 0))
+                    break
+                if w in on:
+                    low[v] = min(low[v], num[w])
+            else:
+                if low[v] == num[v]:
+                    part = [stack.pop()]
+                    while part[-1] != v:
+                        part.append(stack.pop())
+                    on.difference_update(part)
+                    if len(part) > 1 or v in succ[v]:
+                        for w in part:
+                            comp[w] = True
+    return [l for (_, _, l), c in zip(ins, comp) if c]
+
+
+def functions(dump):
+    """objdump's text by function: a name, without the _ Mach-O puts first,
+    to its lines"""
+    out = {}
+    for part in dump.split("\n\n"):
+        head, _, body = part.lstrip("\n").partition("\n")
+        m = re.match(r"[0-9a-f]+ <_?(.*)>:$", head)
+        if m:
+            out.setdefault(m.group(1), body)
+    return out
+
+
+def shape_fails(name, funcs, want, alone=False):
+    """Each (function, pattern, count, late) of want against the disassembly
+    (functions()), where the case's functions are named CASE.FUNCTION -- or
+    FUNCTION, in a program of the one module (alone)"""
     fails = []
     pre = "" if alone else name + "."
 
     def code(sym):
-        body = re.search(r"<_?%s>:\n(.*?)(?:\n\n|\Z)" % re.escape(sym), dump, re.S)
-        if not body:
+        if sym not in funcs:
             return None
         # nops after the function's last instruction are the padding the
         # next function starts after, not its own
-        lines = body.group(1).split("\n")
+        lines = funcs[sym].rstrip("\n").split("\n")
         while lines and re.search(r"\snop$", lines[-1]):
             lines.pop()
         return lines
@@ -190,16 +265,7 @@ def shape_fails(name, dump, want, alone=False):
             rets = [i for i, l in enumerate(lines) if re.search(r"\sret$", l)]
             lines = lines[(rets[-1] if rets else len(lines)) + 1:]
         elif late == "loop":
-            # from each branch back, the instructions from where it goes to itself
-            at = [int(m.group(1), 16) if m else None for m in (re.match(r"\s*([0-9a-f]+):", l) for l in lines)]
-            inside = [False] * len(lines)
-            for i, l in enumerate(lines):
-                m = re.search(r"\s(?:b(?:\.\w+)?|cbn?z|tbn?z)\s.*?0x([0-9a-f]+)", l)
-                if m and at[i] is not None and int(m.group(1), 16) <= at[i]:
-                    for j in range(i + 1):
-                        if at[j] is not None and at[j] >= int(m.group(1), 16):
-                            inside[j] = True
-            lines = [l for l, k in zip(lines, inside) if k]
+            lines = in_loops(lines)
         got = len([l for l in lines if re.search(pat, l)])
         if got != n:
             fails.append("%s -O2: %s has %d instructions%s matching %s, not %d"
@@ -264,7 +330,7 @@ def check_all(cases, build, warmc, target, run, tmp):
 
     def launch(argv):
         try:
-            p = subprocess.run(run + argv, capture_output=True, text=True, timeout=RUN_TIMEOUT)
+            p = hostbuild.run_program(run + argv, RUN_TIMEOUT)
             return p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             return None, "", ""
@@ -320,8 +386,8 @@ def check_all(cases, build, warmc, target, run, tmp):
             fails += f
     exe = progs["-O2"][0]
     if exe and AARCH64 and OBJDUMP:
-        dump = subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn"] + OBJDUMP_SYNTAX + [exe],
-                              capture_output=True, text=True).stdout
+        dump = functions(subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn"] + OBJDUMP_SYNTAX + [exe],
+                                        capture_output=True, text=True).stdout)
         for name, c in names:
             want = shapes(c)
             if want:

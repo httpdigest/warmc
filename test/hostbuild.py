@@ -15,6 +15,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DARWIN = platform.system() == "Darwin"
 WINDOWS = os.name == "nt" or "NT" in platform.system()
 
+# For subprocess.run of a program that is started thousands of times: told
+# not to close descriptors (Python opens none that a child would inherit),
+# macOS's subprocess spawns it, where it forks the whole of Python otherwise,
+# five times as slow with the output of a big disassembly in memory.
+SPAWN = {"close_fds": False} if DARWIN else {}
+
+
 def sh(cmd):
     return subprocess.run(cmd, capture_output=True, text=True)
 
@@ -307,6 +314,20 @@ def communicate_limited(p, limit):
                 continue
             if cpu is None or cpu >= limit or late:
                 raise
+
+def run_program(cmd, limit, **more):
+    """subprocess.run(cmd, capture_output=True, text=True, **more) of a
+    compiled test, with communicate_limited's LIMIT: half a second of work
+    ran past 30 s of the clock beside a dozen other builds and test runs."""
+    opts = dict(SPAWN, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    opts.update(more)
+    with subprocess.Popen(cmd, **opts) as p:
+        try:
+            out, err = communicate_limited(p, limit)
+        except BaseException:
+            p.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 def group_cpu_seconds(pgid, seen):
     """The CPU time the processes of the group PGID have had, as far as it

@@ -74,27 +74,28 @@ export WARMC_TARGET_FLAGS WARMC_RUN WARMC_HOST
 # and one that only waits its turn, with every row of make check started at
 # once, does not (test/hostbuild.py's communicate_limited is the same for the
 # Python suites).  The clock stops it too, at ten times the limit, for one
-# that blocks without spending any.  A native Windows program has no limit on
-# its CPU time that MSYS2 can set, so there the clock's is the only one.
+# that blocks without spending any.  So with a test program: half a second of
+# work ran past 30 s of the clock beside a dozen other builds and test runs.
+# A native Windows program has no limit on its CPU time that MSYS2 can set,
+# so there the clock's is the only one.
 case "$(uname -s)" in
   MINGW*|CLANG*|MSYS*) WTIMEOUT_CPU= ;;
   *)                   WTIMEOUT_CPU=1 ;;
 esac
 # exported, for the suites that run wtimeout in a child shell (export -f)
 export WTIMEOUT_CPU
-wtimeout() {
-  local t=${WARMC_TIMEOUT%.*}
+wlimited() {
+  local limit=$1 t=${1%.*}; shift
   [ "${t:-0}" -ge 1 ] 2>/dev/null || t=1
   if [ -n "$WTIMEOUT_CPU" ]; then
     ( ulimit -t "$t" &&
       exec perl -e 'my $t = shift; alarm $t; exec @ARGV or exit 127' "$((t * 10))" "$@" )
   else
-    perl -e 'my $t = shift; alarm $t; exec @ARGV or exit 127' "$WARMC_TIMEOUT" "$@"
+    perl -e 'my $t = shift; alarm $t; exec @ARGV or exit 127' "$limit" "$@"
   fi
 }
-wruntimeout() {
-  perl -e 'my $t = shift; alarm $t; exec @ARGV or exit 127' "$WARMC_RUN_TIMEOUT" "$@"
-}
+wtimeout() { wlimited "$WARMC_TIMEOUT" "$@"; }
+wruntimeout() { wlimited "$WARMC_RUN_TIMEOUT" "$@"; }
 export WARMC_TIMEOUT WARMC_RUN_TIMEOUT
 
 # The name of one configuration, for a working directory or an output file

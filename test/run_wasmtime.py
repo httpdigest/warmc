@@ -67,8 +67,7 @@ TRAP_EQUIV = {
 
 def sh(cmd, timeout=RUN_TIMEOUT):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=timeout)
+        return hostbuild.run_program(cmd, timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "timed out")
 

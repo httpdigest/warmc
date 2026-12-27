@@ -34,7 +34,7 @@ one() {
   fi
   return 0
 }
-export -f one wtimeout
+export -f one wtimeout wlimited
 export BUILD WORK WARMC_TIMEOUT WARMC_RUN_TIMEOUT
 
 rm -f "$WORK"/*.fail

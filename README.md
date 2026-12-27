@@ -1764,7 +1764,7 @@ modules byte for byte like `wasm-tools`.
 | `CHECK_BENCH=0` | Skip benchmark corpora. |
 | `CHECK_SKIP_CASES="vector ..."` | Skip named cases in the regular and sanitiser runs. |
 | `CHECK_TIMING=1` | Report wall and CPU time per test group. |
-| `WARMC_TIMEOUT` | Set the CPU time limit per compile. The wall time limit is ten times as long. |
+| `WARMC_TIMEOUT`, `WARMC_RUN_TIMEOUT` | Set the CPU time limit per compile and per test program. The wall time limit is ten times as long. |
 | `FUZZ_SEED`, `FUZZ_COUNT` | Choose a seed and number of random modules. |
 | `WARMC_NO_TESTCACHE=1` | Rerun tests without cached results. |
 | `WARMC_CACHE_MB`, `WARMC_TESTCACHE_MB` | Limit the compiler and test caches. Defaults are 20 GB and 2 GB. |
