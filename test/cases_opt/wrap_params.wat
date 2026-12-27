@@ -11,10 +11,13 @@
 ;; register saved (lone); one returned as the i32 result (ret); one passed
 ;; on to another join, nor that one (chain, and chaindiv, the second
 ;; divided); and a loop's parameters an i32 that is no wrap enters, from
-;; before the loop (loop, three) or from within it (loopin).
+;; before the loop (loop, three) or from within it (loopin).  Widened too
+;; where the constant's way comes from a call with a handler, which ends its
+;; block, the constant made ahead of it: after a try (errcode, tried), whose
+;; handler passes the wrap (errcode) or another way does (tried).
 ;;
-;; stats -O1 a64: wrap_params=2
-;; stats -O2 a64: wrap_params=2
+;; stats -O1 a64: wrap_params=4
+;; stats -O2 a64: wrap_params=4
 ;; shape: calls mov\tw\d+, w\d+$=0
 ;; shape: store mov\tw\d+, w\d+$=0
 ;;
@@ -51,11 +54,20 @@
 ;; run: loopin 77 1 => i64:8673820672
 ;; run: three 4886718345 0 => i64:38743080037
 ;; run: three 77 1 => i64:25853690087
+;; run: errcode 4886718345 5 2 => i64:12
+;; run: errcode 4886718345 3 2 => i64:591751056
+;; run: errcode -1 3 2 => i64:6
+;; run: errcode 9 -1 1 => i64:8
+;; run: tried 1 9 2 => i64:8
+;; run: tried 3 9 2 => i64:-1
+;; run: tried 0 77 2 => i64:80
+;; run: tried 0 4886718345 2 => i64:591751052
 (module
   (type $v (func (param i64) (result i64)))
   (memory 1)
-  (table 2 funcref)
-  (elem (i32.const 0) $mix $neg)
+  (table 3 funcref)
+  (elem (i32.const 0) $mix $neg $picky)
+  (tag $e)
   ;; called through the table: results no fold can see into
   (func $mix (type $v)
     (i64.xor (i64.mul (local.get 0) (i64.const 0x9e37_79b9_7f4a_7c15)) (i64.const 0x1234_5678_0000_0000)))
@@ -216,4 +228,37 @@
       (local.set $n (i32.add (local.get $n) (i32.const 1)))
       (br_if $l (i32.lt_u (local.get $n) (i32.const 5))))
     (local.get $s))
+
+  (func $picky (type $v)
+    (if (i64.eq (local.get 0) (i64.const 3)) (then (throw $e)))
+    (local.get 0))
+
+  ;; a call in a try whose handler keeps a code: 0 past the call, which ends
+  ;; its block, the wrap of a, stored too, past the handler: widened
+  (func $errcode (export "errcode") (param $a i64) (param $x i64) (param $f i32) (result i64)
+    (local $r i64) (local $err i32)
+    (block $done
+      (block $h
+        (try_table (catch_all $h)
+          (local.set $r (call_indirect (type $v) (local.get $x) (local.get $f))))
+        (br $done))
+      (i64.store (i32.const 72) (local.get $a))
+      (local.set $err (i32.wrap_i64 (local.get $a))))
+    (i64.add (local.get $r) (i64.extend_i32_u (i32.add (local.get $err) (i32.const 7)))))
+
+  ;; the wrap on a way beside the try, whose handler returns: widened
+  (func $tried (export "tried") (param $k i64) (param $x i64) (param $f i32) (result i64) (local $r i32)
+    (block $join
+      (if (i64.eqz (local.get $k))
+        (then
+          (local.set $r (i32.wrap_i64 (local.get $x)))
+          (i64.store (i32.const 72) (local.get $x)))
+        (else
+          (local.set $r (i32.const 5))
+          (block $h
+            (try_table (catch_all $h)
+              (drop (call_indirect (type $v) (local.get $k) (local.get $f))))
+            (br $join))
+          (return (i64.const -1)))))
+    (i64.extend_i32_u (i32.add (local.get $r) (i32.const 3))))
 )

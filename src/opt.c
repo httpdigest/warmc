@@ -13255,7 +13255,9 @@ static bool pass_wrap_params(IrFunc *f) {
           const Inst *ai = &f->insts[a];
           Ref w;
           if (ai->op == I_WRAP) w = ir_args(f, a)[0];
-          else if (ai->op == I_CONST) w = ir_const(f, pbi, VT_I64, ai->imm & 0xffffffffu);
+          else if (ai->op == I_CONST) w = ir_emit_at_end(f, pbi, I_CONST, VT_I64, NULL, 0, ai->imm & 0xffffffffu, 0);
+          /* (a block laid out of line ends in a branch, not in a call with a
+             handler, whose own result this could be) */
           else w = ir_emit(f, pbi, I_EXTENDU, VT_I64, &a, 1, 0, 0);
           f->blocks[pbi].succs[e].args[j] = w;
         }
