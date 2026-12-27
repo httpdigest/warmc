@@ -346,9 +346,9 @@ class Module:
         if w < (.01 if f["plain"] else .1):
             return "(%s.%s %s)" % (t, r.choice(("clz", "ctz", "popcnt", "extend8_s", "extend16_s")), e())
         if w < .35:                             # by a number or one the loop does not change
-            by = self.lit(t, r.choice((1, 2, 3, 4, 7, 8, 15, 16, 24, bits - 1))) if self.p(.8) else \
-                self.conv("(local.get $k)", "i32", t)
-            return "(%s.%s %s %s)" % (t, r.choice(("shl", "shr_s", "shr_u", "shr_u", "rotl")), e(), by)
+            by = self.lit(t, r.choice((1, 2, 3, 4, 7, 8, 15, 16, 24, bits - 1) * 2 + (0, bits, bits + 1, bits + 7, 2 * bits))) \
+                if self.p(.8) else self.conv("(local.get $k)", "i32", t)
+            return "(%s.%s %s %s)" % (t, r.choice(("shl", "shr_s", "shr_u", "shr_u", "rotl", "rotr")), e(), by)
         if w < .4 and not f["plain"]:
             return "(%s.%s %s %s)" % (t, r.choice(("div_s", "div_u", "rem_s", "rem_u")), e(),
                                       self.lit(t, r.choice((2, 3, 5, 7, 8, 10, 16, 100, 255, 1000))))

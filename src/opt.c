@@ -25106,6 +25106,8 @@ shift_var:
     for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[0];
     Ref x = v_build(c, sub, k, st, depth - 1);
     if (x == REF_NONE) return REF_NONE;
+    /* right by nothing would be left by all the bits, no lane's shift */
+    if (sh == 0) { out = x; goto done; }
 
     uint64_t l = (op0 == I_ROTL) ? sh : (uint64_t)bits - sh;
     Ref hi = vemit(f, c->vbody, I_VSHL, VT_V128, x, REF_NONE, l, c->lane);
