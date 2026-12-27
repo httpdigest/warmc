@@ -14062,47 +14062,6 @@ static const CallFx *indirect_effects(Module *m, const OptOpts *o) {
   return &fx_indirect;
 }
 
-/* Whether a reference to a function can come into the module from outside,
-   where it could be one of anything: a reference other than an extern one
-   that crosses the boundary inward -- an import's parameter or result
-   handed back, an export's parameter, an imported or exported table, a
-   global the host can set, an imported tag's payload. */
-static bool fx_ref_inward(ValType t) {
-  if (!vt_is_ref(t)) return false;
-  if (vt_concrete(t)) return true;
-  HeapType h = vt_heap(t);
-  return h != HT_EXTERN && h != HT_NOEXTERN;
-}
-
-static bool fx_refs_cross(const Module *m) {
-  for (uint32_t g = 0; g < m->nglobals; g++)
-    if (m->globals[g].imported && fx_ref_inward(m->globals[g].type)) return true;
-  for (uint32_t i = 0; i < m->nimports; i++) {
-    const Import *im = &m->imports[i];
-    if (im->kind == EK_TABLE) return true;
-    if ((im->kind == EK_FUNC || im->kind == EK_TAG) && im->type_index < m->ntypes) {
-      const CompType *t = &m->types[im->type_index];
-      for (uint32_t k = 0; k < t->nparams; k++)
-        if (fx_ref_inward(t->params[k])) return true;
-      for (uint32_t k = 0; k < t->nresults; k++)
-        if (fx_ref_inward(t->results[k])) return true;
-    }
-  }
-  for (uint32_t e = 0; e < m->nexports; e++) {
-    const Export *x = &m->exports[e];
-    if (x->kind == EK_TABLE) return true;
-    if (x->kind == EK_GLOBAL && x->index < m->nglobals && m->globals[x->index].mutable_ &&
-        fx_ref_inward(m->globals[x->index].type))
-      return true;
-    if (x->kind == EK_FUNC && x->index < m->nfuncs) {
-      const CompType *t = &m->types[m->funcs[x->index].type_index];
-      for (uint32_t k = 0; k < t->nparams; k++)
-        if (fx_ref_inward(t->params[k])) return true;
-    }
-  }
-  return false;
-}
-
 static void fx_meet_init(Module *m, const OptOpts *o, const InitExpr *e, CallFx *meet,
                          uint8_t *seen) {
   for (uint32_t k = 0; k < e->n; k++) {
@@ -14116,16 +14075,17 @@ static void fx_meet_init(Module *m, const OptOpts *o, const InitExpr *e, CallFx 
 
 /* What a call through a function reference can do: what any function a
    reference is taken of can -- by ref.func in a body, a global, a segment
-   or a table's initial value -- when no reference can come in from
-   outside (fx_refs_cross); anything otherwise.  Not table 0's entries
-   alone, as for a call_indirect through it: a reference may be to any of
-   these. */
+   or a table's initial value -- when no reference crosses the module's
+   boundary (compile.c module_gc_sealed); anything otherwise, as one that
+   does can bring in, or go and fetch, a function of another module's.  Not
+   table 0's entries alone, as for a call_indirect through it: a reference
+   may be to any of these. */
 static const CallFx *ref_effects(Module *m, const OptOpts *o) {
   fx_need(m, o);
   if (fx_ref_done) return &fx_ref;
   fx_ref_done = 1;
   fx_ref = fx_unknown;
-  if (fx_refs_cross(m)) return &fx_ref;
+  if (!module_gc_sealed(m)) return &fx_ref;
 
   CallFx meet = { .state = 2, .frame_only = true,
                   .frame_global = 0xffffffffu, .lo = 0, .hi = -FRAME_SPAN };

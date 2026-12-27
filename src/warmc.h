@@ -643,6 +643,8 @@ const ContSiteInfo *module_cont_sites(Module *m);
 uint32_t module_add_distinct_func_type(Module *m, const ValType *params, uint32_t nparams,
                                        const ValType *results, uint32_t nresults);
 uint32_t *module_type_canon(const Module *m);
+/* whether no reference crosses the module's boundary (compile.c) */
+bool module_gc_sealed(const Module *m);
 /* whether no struct.set in the sealed module writes field k of type ti:
    past struct.new it keeps its value (compile.c module_field_writes) */
 bool module_field_unwritten(const Module *m, uint32_t ti, uint32_t k);

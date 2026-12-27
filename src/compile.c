@@ -755,20 +755,20 @@ static bool sig_has_ref(const Module *m, uint32_t ti) {
   return false;
 }
 
-/* Whether no object of another module's can reach this module's code.  One
-   comes in as a reference across its boundary -- an imported function's
-   result, an imported global, table or tag, an export's argument, what is
-   stored into an exported table or global or thrown with an exported tag --
-   and any reference going out -- an import's argument, an export's result,
-   an exported global -- can carry one of the module's own functions, which
-   another module may then call with its objects.  So none may cross either
-   way, a funcref no more than any other.  What the code then meets are its
-   own objects, whose header holds the instance's type base plus a slot of
+/* Whether no object or function of another module's can reach this module's
+   code.  One comes in as a reference across its boundary -- an imported
+   function's result, an imported global, table or tag, an export's argument,
+   what is stored into an exported table or global or thrown with an exported
+   tag -- and any reference going out -- an import's argument, an export's
+   result, an exported global -- can carry one of the module's own functions,
+   which another module may then call with its objects.  So none may cross
+   either way, a funcref no more than any other.  What the code then meets are
+   its own objects, whose header holds the instance's type base plus a slot of
    the module's numbering (codegen_rtest_slots).  An answer wrong here could
    not confuse a type: another module's ids lie outside this instance's
    range, so its objects fail every slot test -- those of a structurally
    equal type too, which ref.test must pass. */
-static bool module_gc_sealed(const Module *m) {
+bool module_gc_sealed(const Module *m) {
   for (uint32_t i = 0; i < m->nfuncs; i++)
     if (m->funcs[i].imported && sig_has_ref(m, m->funcs[i].type_index)) return false;
   for (uint32_t i = 0; i < m->nglobals; i++)
