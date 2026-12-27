@@ -11635,7 +11635,9 @@ static void nr_scan(Module *m, IrFunc *g, uint32_t fi) {
     }
     if (tail) continue;
     switch (bk->term) {
-      case T_JUMP: case T_BRTABLE: case T_BRIF: {
+      /* (a trap has no way on, but a throw's block ends in one too, and
+         where a handler of g's own catches it g goes on there) */
+      case T_JUMP: case T_BRTABLE: case T_BRIF: case T_TRAP: {
         uint32_t kill = UINT32_MAX;
         if (bk->term == T_BRIF && bk->nsuccs == 2)
           kill = nr_flag_call(g, bk->term_arg);
@@ -11668,8 +11670,6 @@ static void nr_scan(Module *m, IrFunc *g, uint32_t fi) {
         nr_ret_edge(&b, bi, UINT32_MAX, fv == REF_NONE ? NR_UNK : nr_flag_kind(g, fv));
         break;
       }
-      case T_TRAP:
-        break;
       default:
         /* a tail call or anything else: it may return normally */
         nr_edge(&b, bi, UINT32_MAX, UINT32_MAX);

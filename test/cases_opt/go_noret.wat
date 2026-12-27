@@ -8,13 +8,17 @@
 ;; Never return normally: $unwinds (a 1), $panics (a trap or a 1), $chain
 ;; (its 0 only past a call of $unwinds), and $loopa and $loopb, each of whose
 ;; 0 waits on the other's -- the greatest such set, which they recurse until
-;; the stack runs out of.  May: $param_ret, whose 0 comes from a block's
-;; result, one edge into its return; $unknown, which returns what it
-;; computes; $even and $odd, whose recursion ends in a 0; and $tail, a tail
-;; call.  The exports are of Go's type too, so gosp.c leaves the module, and
-;; the flags, as they are (go_noret_sp.wat has them packed).
+;; the stack runs out of; $raises, whose throw nothing here catches, and
+;; $caught1, which catches its own and returns a 1.  May: $param_ret, whose
+;; 0 comes from a block's result, one edge into its return; $unknown, which
+;; returns what it computes; $even and $odd, whose recursion ends in a 0;
+;; $tail, a tail call; and those whose throw leads to a handler of their
+;; own: $caught, a 0 behind it, $handed, what a local held at the throw, and
+;; $thrown, what was thrown.  The exports are of Go's type too, so gosp.c
+;; leaves the module, and the flags, as they are (go_noret_sp.wat has them
+;; packed).
 ;;
-;; stats -O1: go_noret_calls=7
+;; stats -O1: go_noret_calls=9
 ;;
 ;; run: call_unwinds 0 => i32:100
 ;; run: call_panics 0 => i32:100
@@ -29,9 +33,18 @@
 ;; run: call_tail 2 => i32:200
 ;; run: call_tail 3 => i32:100
 ;; run: call_loop 0 => trap: call stack exhausted
+;; run: call_raises 0 => trap: uncaught exception
+;; run: call_caught1 0 => i32:100
+;; run: call_caught 0 => i32:200
+;; run: call_handed 1 => i32:200
+;; run: call_handed 0 => i32:100
+;; run: call_thrown 0 => i32:200
+;; run: call_thrown 7 => i32:100
 (module
   (@custom "go:buildid" "warmc-test")
   (type $go (func (param i32) (result i32)))
+  (tag $e)
+  (tag $flag (param i32))
 
   (func $unwinds (type $go) (i32.const 1))
   (func $panics (type $go)
@@ -60,6 +73,23 @@
     (if (call $loopa (i32.add (local.get 0) (i32.const 1))) (then (return (i32.const 1))))
     (i32.const 0))
   (func $tail (type $go) (return_call $unknown (local.get 0)))
+  (func $raises (type $go) (throw $e))
+  (func $caught1 (type $go)
+    (block $h (try_table (catch_all $h) (throw $e)))
+    (i32.const 1))
+  (func $caught (type $go)
+    (block $h (try_table (catch_all $h) (throw $e)))
+    (i32.const 0))
+  (func $handed (type $go) (local $x i32)
+    (local.set $x (i32.const 1))
+    (block $h
+      (try_table (catch_all $h)
+        (if (local.get 0) (then (local.set $x (i32.const 0)) (throw $e)))
+        (throw $e)))
+    (local.get $x))
+  (func $thrown (type $go)
+    (try_table (catch $flag 0) (throw $flag (local.get 0)))
+    (unreachable))
 
   (func (export "call_unwinds") (type $go)
     (if (result i32) (call $unwinds (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
@@ -77,4 +107,14 @@
     (if (result i32) (call $tail (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
   (func (export "call_loop") (type $go)
     (if (result i32) (call $loopa (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
+  (func (export "call_raises") (type $go)
+    (if (result i32) (call $raises (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
+  (func (export "call_caught1") (type $go)
+    (if (result i32) (call $caught1 (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
+  (func (export "call_caught") (type $go)
+    (if (result i32) (call $caught (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
+  (func (export "call_handed") (type $go)
+    (if (result i32) (call $handed (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
+  (func (export "call_thrown") (type $go)
+    (if (result i32) (call $thrown (local.get 0)) (then (i32.const 100)) (else (i32.const 200))))
 )
