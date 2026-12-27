@@ -221,12 +221,15 @@ watch_rows() {
   done
 }
 
-start cases-O0 env WARMC_FLAGS=-O0 ./test/run_tests.sh
-start cases-O1 env WARMC_FLAGS=-O1 ./test/run_tests.sh
-# At -O2 with the optimiser's own checks: the register allocation's, SSA
-# form's, the cleanup round's shared use counts recounted (WARMC_VERIFY_UC),
-# and every pass a cheap test stops at once run whole anyway, to show it
-# would have found nothing (WARMC_VERIFY_GATES).
+# With the register allocation checked at every level: what -O0 leaves in a
+# function -- a block's params that nothing reads -- the other levels never
+# show it.
+start cases-O0 env WARMC_VERIFY_RA=1 WARMC_FLAGS=-O0 ./test/run_tests.sh
+start cases-O1 env WARMC_VERIFY_RA=1 WARMC_FLAGS=-O1 ./test/run_tests.sh
+# At -O2 with the optimiser's own checks besides: SSA form's, the cleanup
+# round's shared use counts recounted (WARMC_VERIFY_UC), and every pass a
+# cheap test stops at once run whole anyway, to show it would have found
+# nothing (WARMC_VERIFY_GATES).
 start cases-O2 env WARMC_VERIFY_RA=1 WARMC_VERIFY_SSA=1 WARMC_VERIFY_UC=1 WARMC_VERIFY_GATES=1 \
   WARMC_FLAGS=-O2 ./test/run_tests.sh
 

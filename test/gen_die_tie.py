@@ -176,6 +176,42 @@ GC = """  (type $N (struct (field (mut (ref null $N))) (field (mut i64))))
              (i64.extend_i32_u (ref.is_null (call $gcnext (ref.as_non_null (local.get $a)))))))
 """
 
+# Params of one block "die" where it starts when nothing reads them, but an
+# edge writes them all at once: none lends its register to another.  Each
+# local's letter says how it is read past the merge: c a call's argument,
+# past a second merge, so that its web is placed after the others'; n read at
+# once; u never (the drop makes it a param all the same, at -O0).  What the
+# params are given lives on, or they would be one web with it.
+UNREAD = {"unread": "ncu", "unread2": "ucu", "unread3": "ccuu"}
+
+
+def unread(name, how):
+    v = "abcd"[:len(how)]
+    at = list(zip(v, how, range(len(how))))
+    add = "    (local.set $s (i64.add (local.get $s) (i64.shl %s (i64.const %d))))\n"
+    arm = [" ".join("(local.set $%s (local.get $%s))" % (c, "xy"[(i + k) % 2]) for c, _, i in at) for k in (0, 1)]
+    return ('  (func $%s (export "%s") (param $p i32) (param $q i32) (result i64)\n    ' % (name, name) +
+            " ".join("(local $%s i64)" % c for c in v) + " (local $s i64) (local $x i64) (local $y i64)\n"
+            "    (local.set $x (i64.load (i32.const 0)))\n    (local.set $y (i64.load (i32.const 8)))\n"
+            "    (if (local.get $p)\n      (then %s)\n      (else %s))\n" % (arm[1], arm[0]) +
+            "".join(add % ("(local.get $%s)" % c, i) if h == "n" else "    (drop (local.get $%s))\n" % c
+                    for c, h, i in at) +
+            "    (if (local.get $q) (then %s))\n" % " ".join(
+                "(local.set $%s (i64.add (local.get $%s) (i64.const 1)))" % (c, c) for c, h, _ in at if h == "c") +
+            "".join(add % ("(call $big (local.get $%s))" % c, i) for c, h, i in at if h == "c") +
+            "    (i64.xor (local.get $s) (i64.sub (local.get $x) (local.get $y))))\n")
+
+
+def unread_is(how, p, q):
+    xy = (ld(0), ld(8))
+    s = 0
+    for i, h in enumerate(how):
+        v = xy[(i + (1 if p else 0)) % 2]
+        if h != "u":
+            s += (v if h == "n" else big(v + (1 if q else 0))) << i
+    return (s & M64) ^ ((xy[0] - xy[1]) & M64)
+
+
 # More values live at once than there are registers: the scan runs under
 # several rules, and counts what the one it keeps did.
 NLIVE = 40
@@ -196,7 +232,7 @@ def many(p):
 
 
 # the results given an operand's register, the module compiled alone
-TIES = 20
+TIES = 23
 
 V = [0, 1, 2, 77, 0xffffffff, 0x80000000, 0x123456789abcdef0, M64, 0x8000000000000000]
 
@@ -235,6 +271,10 @@ def main(path):
     # (round the loop while x is over n: a trip or two, by x's bits)
     for x, o, n in ((1, 0xffff, M64 - 1), (0x1234, 0, 1 << 62), (M64, 0x123456789abcdef0, 1 << 63), (7, M64, 1 << 61)):
         runs.append(";; run: loopfield %d %d %d => i64:%d" % (x, o, n, s64(loopfield(x, o, n))))
+    for name, how in UNREAD.items():
+        funcs.append(unread(name, how))
+        for p0, q0 in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            runs.append(";; run: %s %d %d => i64:%d" % (name, p0, q0, s64(unread_is(how, p0, q0))))
     funcs.append(MANY)
     for p0 in (0, 7, 16, 30):
         runs.append(";; run: many %d => i64:%d" % (p0, s64(many(p0))))
@@ -246,7 +286,7 @@ def main(path):
         f.write(HEAD % {"TIES": TIES} + "\n".join(shapes) + "\n;;\n" + "\n".join(runs) +
                 "\n\n(module\n" + GC + "  (memory 1)\n  (data (i32.const 0) \"%s\")\n"
                 "  (global $g (mut i64) (i64.const 0))\n" % data + "".join(funcs) + ")\n")
-    print("%s: %d functions, %d runs" % (path, len(FUNCS) + 6, len(runs)))
+    print("%s: %d functions, %d runs" % (path, len(FUNCS) + 6 + len(UNREAD), len(runs)))
 
 
 HEAD = """;; A result takes the register it is hinted to from an operand that dies
@@ -275,6 +315,9 @@ HEAD = """;; A result takes the register it is hinted to from an operand that di
 ;;                     bfi's other operand living on: the same
 ;;   wrapweb           a wrap stays in its operand's register where that
 ;;                     dies, also as one of the values two ways hand a block
+;;   unread unread2 unread3
+;;                     a param of the block that nothing reads, which ends
+;;                     where it starts: another param is not in its register
 ;;   many              forty values live at once: the scan runs under
 ;;                     several rules, and counts once
 ;;   gcnext gcrun      a reference loaded through the collector's barrier,

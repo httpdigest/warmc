@@ -324,12 +324,23 @@ typedef struct {
   int32_t reg;
 } Interval;
 
+/* Whether dx, a web whose interval ends where d0 is made, may lend d0 its
+   register (RA_DIE_TIE): as an operand of d0's instruction, which reads its
+   operands before it writes its result, all but the one ra2a_late_arg names.
+   What ends where a block's param is made is no operand but another param
+   of the block, one that nothing reads, and an edge writes them all at
+   once. */
+static bool ra_die_lends(Isel *s, IrFunc *f, Ref d0, Ref dx, const uint32_t *web) {
+  if (f->insts[d0].op == I_PARAM) return false;
+  Ref late = ra2a_late_arg(s, d0);
+  return late == REF_NONE || web[late] != dx;
+}
+
 /* Whether the scan may have given `later` the register `earlier` held to
    the position `later` starts at -- what its check of an assignment lets
    pass: the operand the first of later's values is tied to, the one a bfi
    writes into, and, where a result takes a dying value's register
-   (RA_DIE_TIE), any but the one its instruction reads after it has
-   written. */
+   (RA_DIE_TIE), any that may lend it. */
 static bool ra_tie_ok(Isel *s, IrFunc *f, const Interval *later, const Interval *earlier,
                       const uint32_t *web, const uint32_t *mem_head, bool no_die_tie) {
   Ref d0 = mem_head[later->value] != UINT32_MAX ? mem_head[later->value] : later->value;
@@ -337,9 +348,7 @@ static bool ra_tie_ok(Isel *s, IrFunc *f, const Interval *later, const Interval 
   if (ta == REF_NONE && RA_BFI && s->bfi && s->bfi[d0])
     ta = ir_args(f, d0)[(s->bfi[d0] - 1) ^ 1];
   if (ta != REF_NONE && web[ta] == earlier->value) return true;
-  if (!RA_DIE_TIE || no_die_tie) return false;
-  Ref late = ra2a_late_arg(s, d0);
-  return late == REF_NONE || web[late] != earlier->value;
+  return RA_DIE_TIE && !no_die_tie && ra_die_lends(s, f, d0, earlier->value, web);
 }
 
 
@@ -3184,9 +3193,8 @@ static void regalloc_linear(Isel *s) {
          was there (WARMC_NO_DIE_TIE=1; --stats counts die_ties). */
       if (RA_DIE_TIE && !no_die_tie && chosen < 0 && want >= 0 && owner[want] >= 0 &&
           sorted[owner[want]].end == cur->start) {
-        /* the web in the register, and the operand d0 reads last */
-        Ref dx = sorted[owner[want]].value, late = ra2a_late_arg(s, d0);
-        if (late == REF_NONE || web[late] != dx) {
+        /* the web in the register */
+        if (ra_die_lends(s, f, d0, sorted[owner[want]].value, web)) {
           bool cs = !v128 && (cur->cls ? fpr_is_callee_saved(want) : gpr_is_callee_saved(want));
           bool in_pool = false;
           for (int k = 0; k < npool; k++) if (pool[k] == want) { in_pool = true; break; }

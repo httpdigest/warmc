@@ -24,13 +24,16 @@
 ;;                     bfi's other operand living on: the same
 ;;   wrapweb           a wrap stays in its operand's register where that
 ;;                     dies, also as one of the values two ways hand a block
+;;   unread unread2 unread3
+;;                     a param of the block that nothing reads, which ends
+;;                     where it starts: another param is not in its register
 ;;   many              forty values live at once: the scan runs under
 ;;                     several rules, and counts once
 ;;   gcnext gcrun      a reference loaded through the collector's barrier,
 ;;                     whose mask is read after the reference is written:
 ;;                     not in the mask's register
 ;;
-;; stats -O2 a64: die_ties=20
+;; stats -O2 a64: die_ties=23
 ;; shape: arg \smov\s+x\d+, x\d+$=0
 ;; shape: arg \sadd\s+x1, x1, #0x3=1
 ;; shape: arg2 \smov\s+x\d+, x\d+$=0
@@ -169,6 +172,18 @@
 ;; run: loopfield 4660 0 4611686018427387904 => i64:-7062996148898482377
 ;; run: loopfield 18446744073709551615 1311768467463790320 9223372036854775808 => i64:-8544052020093618979
 ;; run: loopfield 7 18446744073709551615 2305843009213693952 => i64:-6762846322024434906
+;; run: unread 0 0 => i64:3643376312983645649
+;; run: unread 1 0 => i64:5354913431185347833
+;; run: unread 0 1 => i64:4003516214341103127
+;; run: unread 1 1 => i64:-4912376215670648797
+;; run: unread2 0 0 => i64:-8420854674402977700
+;; run: unread2 1 0 => i64:4263676997916256172
+;; run: unread2 0 1 => i64:-9213653251623167854
+;; run: unread2 1 1 => i64:7831427807711830678
+;; run: unread3 0 0 => i64:-8888635580069924762
+;; run: unread3 1 0 => i64:5521828880208654318
+;; run: unread3 0 1 => i64:7090359061705170473
+;; run: unread3 1 1 => i64:3505060434887322411
 ;; run: many 0 => i64:2596217644239458681
 ;; run: many 7 => i64:1261540349437874693
 ;; run: many 16 => i64:3843866252803078436
@@ -313,6 +328,47 @@
     (i64.add (local.get $o)
       (call $big (i64.or (local.get $o)
                          (i64.and (i64.shl (local.get $x) (i64.const 8)) (i64.const 0xff00))))))
+  (func $unread (export "unread") (param $p i32) (param $q i32) (result i64)
+    (local $a i64) (local $b i64) (local $c i64) (local $s i64) (local $x i64) (local $y i64)
+    (local.set $x (i64.load (i32.const 0)))
+    (local.set $y (i64.load (i32.const 8)))
+    (if (local.get $p)
+      (then (local.set $a (local.get $y)) (local.set $b (local.get $x)) (local.set $c (local.get $y)))
+      (else (local.set $a (local.get $x)) (local.set $b (local.get $y)) (local.set $c (local.get $x))))
+    (local.set $s (i64.add (local.get $s) (i64.shl (local.get $a) (i64.const 0))))
+    (drop (local.get $b))
+    (drop (local.get $c))
+    (if (local.get $q) (then (local.set $b (i64.add (local.get $b) (i64.const 1)))))
+    (local.set $s (i64.add (local.get $s) (i64.shl (call $big (local.get $b)) (i64.const 1))))
+    (i64.xor (local.get $s) (i64.sub (local.get $x) (local.get $y))))
+  (func $unread2 (export "unread2") (param $p i32) (param $q i32) (result i64)
+    (local $a i64) (local $b i64) (local $c i64) (local $s i64) (local $x i64) (local $y i64)
+    (local.set $x (i64.load (i32.const 0)))
+    (local.set $y (i64.load (i32.const 8)))
+    (if (local.get $p)
+      (then (local.set $a (local.get $y)) (local.set $b (local.get $x)) (local.set $c (local.get $y)))
+      (else (local.set $a (local.get $x)) (local.set $b (local.get $y)) (local.set $c (local.get $x))))
+    (drop (local.get $a))
+    (drop (local.get $b))
+    (drop (local.get $c))
+    (if (local.get $q) (then (local.set $b (i64.add (local.get $b) (i64.const 1)))))
+    (local.set $s (i64.add (local.get $s) (i64.shl (call $big (local.get $b)) (i64.const 1))))
+    (i64.xor (local.get $s) (i64.sub (local.get $x) (local.get $y))))
+  (func $unread3 (export "unread3") (param $p i32) (param $q i32) (result i64)
+    (local $a i64) (local $b i64) (local $c i64) (local $d i64) (local $s i64) (local $x i64) (local $y i64)
+    (local.set $x (i64.load (i32.const 0)))
+    (local.set $y (i64.load (i32.const 8)))
+    (if (local.get $p)
+      (then (local.set $a (local.get $y)) (local.set $b (local.get $x)) (local.set $c (local.get $y)) (local.set $d (local.get $x)))
+      (else (local.set $a (local.get $x)) (local.set $b (local.get $y)) (local.set $c (local.get $x)) (local.set $d (local.get $y))))
+    (drop (local.get $a))
+    (drop (local.get $b))
+    (drop (local.get $c))
+    (drop (local.get $d))
+    (if (local.get $q) (then (local.set $a (i64.add (local.get $a) (i64.const 1))) (local.set $b (i64.add (local.get $b) (i64.const 1)))))
+    (local.set $s (i64.add (local.get $s) (i64.shl (call $big (local.get $a)) (i64.const 0))))
+    (local.set $s (i64.add (local.get $s) (i64.shl (call $big (local.get $b)) (i64.const 1))))
+    (i64.xor (local.get $s) (i64.sub (local.get $x) (local.get $y))))
   (func $many (export "many") (param $p i32) (result i64)
     (local $t0 i64) (local $t1 i64) (local $t2 i64) (local $t3 i64) (local $t4 i64) (local $t5 i64) (local $t6 i64) (local $t7 i64) (local $t8 i64) (local $t9 i64) (local $t10 i64) (local $t11 i64) (local $t12 i64) (local $t13 i64) (local $t14 i64) (local $t15 i64) (local $t16 i64) (local $t17 i64) (local $t18 i64) (local $t19 i64) (local $t20 i64) (local $t21 i64) (local $t22 i64) (local $t23 i64) (local $t24 i64) (local $t25 i64) (local $t26 i64) (local $t27 i64) (local $t28 i64) (local $t29 i64) (local $t30 i64) (local $t31 i64) (local $t32 i64) (local $t33 i64) (local $t34 i64) (local $t35 i64) (local $t36 i64) (local $t37 i64) (local $t38 i64) (local $t39 i64) (local $s i64)
     (local.set $t0 (i64.mul (i64.load8_u offset=0 (local.get $p)) (i64.const 3)))

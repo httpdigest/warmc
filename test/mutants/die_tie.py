@@ -9,7 +9,7 @@ R, I = 'src/regalloc.inc', 'src/isel.c'
 def m(old, new, path=R): return (path, [(old, new)])
 HEAD = ('      if (RA_DIE_TIE && !no_die_tie && chosen < 0 && want >= 0 && owner[want] >= 0 &&\n'
         '          sorted[owner[want]].end == cur->start) {')
-LATE = '        if (late == REF_NONE || web[late] != dx) {'
+LATE = '  return late == REF_NONE || web[late] != dx;'
 OK = ('          if (in_pool && !((barred >> want) & 1) && nc == 1 && vic == owner[want] &&\n'
       '              (!cur->crosses_call || cs || (rare_only && want != RA_ALLOC_RES_REG))) {\n'
       '            chosen = want;\n            g_stats.die_ties++;')
@@ -20,8 +20,9 @@ M = {
  'off': m('#define RA_DIE_TIE 1', '#define RA_DIE_TIE 0', I),
  # which operand
  'lives_on': m(HEAD, HEAD.replace('          sorted[owner[want]].end == cur->start) {', '          sorted[owner[want]].end >= cur->start) {')),
- 'late_too': m(LATE, '        if (true) {'),
- 'late_value': m(LATE, '        if (late == REF_NONE || late != dx) {'),
+ 'late_too': m(LATE, '  return true;'),
+ 'late_value': m(LATE, '  return late == REF_NONE || late != dx;'),
+ 'param_too': m('  if (f->insts[d0].op == I_PARAM) return false;\n', ''),
  # which result
  'named_by': m(D0, '      Ref d0 = cur->value;'),
  'crosses': m(OK, OK.replace('              (!cur->crosses_call || cs || (rare_only && want != RA_ALLOC_RES_REG))) {', '              true) {')),
