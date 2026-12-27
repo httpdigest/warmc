@@ -217,7 +217,10 @@ typedef struct {
 
   bool *dat;   uint32_t ndatas;
 
-  bool *fld;   uint32_t *fldbase;
+  /* per struct field, whether reached code reads it; kept at the type's
+     canonical index, as an object of one of two equal types is read through
+     the other too */
+  bool *fld;   uint32_t *fldbase, *canon;
   const Module *m;
   /* a ref.i31 in reached code or an initialiser that runs */
   bool i31;
@@ -229,7 +232,7 @@ static bool field_read(const Reach *R, uint32_t ti, uint32_t k) {
   if (!R->fld) return true;
   for (;;) {
     if (ti >= R->ntypes || k >= R->m->types[ti].nfields) return false;
-    if (R->fld[R->fldbase[ti] + k]) return true;
+    if (R->fld[R->fldbase[R->canon[ti]] + k]) return true;
     if (!R->m->types[ti].has_super) return false;
     ti = R->m->types[ti].super;
   }
@@ -374,7 +377,7 @@ static void reach_sum_one(void *ctx, uint32_t k, uint32_t w) {
       uint32_t ti = rd_u32(&r), fk = rd_u32(&r);
       rs_push(s, RS_TYPE, ti);
       if (j->R->fld && ti < j->R->ntypes && fk < m->types[ti].nfields)
-        rs_push(s, RS_FLD, j->R->fldbase[ti] + fk);
+        rs_push(s, RS_FLD, j->R->fldbase[j->R->canon[ti]] + fk);
     } else if (wasm_op_wants_gctype(op) || wasm_op_data_seg(op) >= 0) {
       Rd save = r;
       int seg = wasm_op_data_seg(op);
@@ -426,7 +429,7 @@ static bool reach_body(const Module *m, uint32_t fi, Reach *R) {
       uint32_t ti = rd_u32(&r), k = rd_u32(&r);
       reach_type(ti, R);
       if (R->fld && ti < R->ntypes && k < m->types[ti].nfields)
-        R->fld[R->fldbase[ti] + k] = true;
+        R->fld[R->fldbase[R->canon[ti]] + k] = true;
     } else if (wasm_op_wants_gctype(op) || wasm_op_data_seg(op) >= 0) {
 
       Rd save = r;
@@ -452,7 +455,7 @@ static bool *module_reach(Module *m, bool closed) {
     xcalloc(m->ntypes ? m->ntypes : 1, sizeof(bool)), m->ntypes,
     xcalloc(m->ntypes ? m->ntypes : 1, sizeof(bool)),
     xcalloc(m->ndatas ? m->ndatas : 1, sizeof(bool)), m->ndatas,
-    NULL, NULL, m, false, NULL,
+    NULL, NULL, NULL, m, false, NULL,
   };
 
   for (uint32_t i = 0; i < m->ndatas; i++)
@@ -465,6 +468,7 @@ static bool *module_reach(Module *m, bool closed) {
     nfld += m->types[i].nfields;
   }
   R.fld = closed ? xcalloc(nfld ? nfld : 1, sizeof(bool)) : NULL;
+  R.canon = closed ? module_type_canon(m) : NULL;
   /* every body's references, listed at once on the compile's threads */
   {
     uint32_t nd = m->nfuncs - m->nimported_funcs;
@@ -543,13 +547,14 @@ static bool *module_reach(Module *m, bool closed) {
   for (uint32_t i = 0; i < m->nfuncs; i++) xfree(R.sum[i].v);
   xfree(R.sum);
   R.sum = NULL;
-  xfree(R.fstack); xfree(R.gstack); xfree(R.fld); xfree(R.fldbase);
+  xfree(R.fstack); xfree(R.gstack); xfree(R.fld); xfree(R.fldbase); xfree(R.canon);
   R.fld = NULL;
   if (!ok) {
     xfree(R.fn); xfree(R.ty); xfree(R.tyent); xfree(R.dat); xfree(R.glob);
     return NULL;
   }
 
+  for (uint32_t i = 0; i < m->nfuncs; i++) g_stats.reach_dropped += !R.fn[i];
   if (warmc_getenv("WARMC_REACH_STATS")) {
     uint32_t nf = 0, nt = 0, ne = 0, ng = 0, nd = 0;
     for (uint32_t i = 0; i < m->nfuncs; i++) nf += R.fn[i];

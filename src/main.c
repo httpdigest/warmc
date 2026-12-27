@@ -357,7 +357,7 @@ static void print_stats(void) {
           " go_resume_pruned=%llu go_resume_split=%llu go_noret_calls=%llu wrap_params=%llu\n"
           "             escape_removed=%llu escape_forwarded=%llu escape_made=%llu gloop=%llu\n"
           "             loop_closed=%llu reassoc=%llu cmp_reused=%llu csel_fused=%llu cincs=%llu lockstep=%llu lockstep_exits=%llu lockstep_addrs=%llu sunk=%llu die_ties=%llu mull_folds=%llu mul_wide=%llu fma=%llu gssa=%llu bitrevs=%llu common_factors=%llu threaded_known=%llu threaded_eval=%llu threaded_path=%llu thread_orders=%llu thread_orders_whole=%llu unswitched=%llu param_compares=%llu key_splits=%llu way_splits=%llu bfi_apart=%llu ccmp_chains=%llu loop_tops=%llu loop_consts=%llu small_loops=%llu slp_groups=%llu\n"
-          "             bar_masks=%llu bar_elided=%llu\n"
+          "             bar_masks=%llu bar_elided=%llu reach_dropped=%llu\n"
           "             devirt_ref=%llu devirt_indirect=%llu"
           " devirt_null_kept=%llu const_reads=%llu throw_jumps=%llu"
           " inl_more=%llu\n"
@@ -451,6 +451,7 @@ static void print_stats(void) {
           (unsigned long long)g_stats.slp_groups,
           (unsigned long long)g_stats.bar_masks,
           (unsigned long long)g_stats.bar_elided,
+          (unsigned long long)g_stats.reach_dropped,
           (unsigned long long)g_stats.devirt_ref,
           (unsigned long long)g_stats.devirt_indirect,
           (unsigned long long)g_stats.devirt_null_kept,
