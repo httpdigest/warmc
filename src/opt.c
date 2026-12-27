@@ -4872,8 +4872,9 @@ static bool pass_local_throw(IrFunc *f) {
    -- a call, being stored, returned, select -- and it escapes, together with
    every object it merges with.
 
-   Exception edges carry no arguments, so an object whose fields would have
-   to be live into a landing pad stays an allocation.
+   An object a landing pad gets -- in a local, whose value at the raise the
+   exception edge passes the pad, or as one whose fields would have to be
+   live into it -- stays an allocation.
 
    Partial escape: a call, a store, a return or a parameter that is not an
    object need not be the end of it.  Such a use is an escape point when it
@@ -5247,7 +5248,12 @@ restart:;
           if (P >= n || !vt_is_ref(f->insts[P].type)) continue;
           for (uint32_t k = ei.off[bi]; k < ei.off[bi + 1]; k++) {
             Block *sb = &f->blocks[ei.src[k]];
-            if (!sb->reachable || sb->succs[ei.si[k]].eh) continue;
+            if (!sb->reachable) continue;
+            /* what a local held at the raise: not an object here, below */
+            if (sb->succs[ei.si[k]].eh) {
+              if (!forg[P]) { forg[P] = 1; again = true; }
+              continue;
+            }
             Ref a = ir_resolve(f, sb->succs[ei.si[k]].args[p]);
             if (a != P) ES_MERGE_IN(P, a);
           }
@@ -5335,8 +5341,14 @@ restart:;
     Block *b = &f->blocks[bi];
     for (uint32_t s = 0; s < b->nsuccs; s++) {
       Edge *e = &b->succs[s];
-      if (e->eh) continue;
       Block *t = &f->blocks[e->target];
+      if (e->eh) {
+        for (uint32_t j = 0; j < e->nargs; j++) {
+          int32_t c = OWN(ir_resolve(f, e->args[j]));
+          if (c >= 0) es_escape(&obj[c], ESW_PAD);
+        }
+        continue;
+      }
       for (uint32_t j = 0; j < e->nargs && j < t->nparams; j++) {
         Ref a = ir_resolve(f, e->args[j]);
         int32_t c = OWN(a);
@@ -5727,8 +5739,14 @@ restart:;
     ValType *vtype = xmalloc((V ? V : 1) * sizeof(ValType));
     for (uint32_t c = 0; c < nobj; c++)
       if (!obj[c].escaped) {
-        for (uint32_t k = 0; k < obj[c].nvars; k++)
-          vtype[obj[c].var0 + k] = es_var_type(m, &obj[c], k);
+        for (uint32_t k = 0; k < obj[c].nvars; k++) {
+          ValType t = es_var_type(m, &obj[c], k);
+          /* a merge's fields are 0 where null came in, whatever the field
+             holds in an object: a read of one, past the null check, has
+             the field's type again */
+          if (obj[c].nullable && vt_is_ref(t)) t = vt_ref(true, vt_heap(t));
+          vtype[obj[c].var0 + k] = t;
+        }
         if (obj[c].flagged) vtype[obj[c].var0 + obj[c].nvars] = VT_I32;
       }
     for (uint32_t k = 0; k < V; k++) {
@@ -5893,6 +5911,13 @@ restart:;
               es_move_last_to(f, bi, i);
               i++;
               val = nv;
+            }
+            ValType rt = (ValType)f->insts[v].type, vt = (ValType)f->insts[val].type;
+            if (vt_is_ref(rt) && !vt_nullable(rt) && vt_is_ref(vt) && vt_nullable(vt)) {
+              val = ir_emit(f, bi, I_REF_CONVERT, rt, &val, 1, 0, 0);
+              b = &f->blocks[bi];
+              es_move_last_to(f, bi, i);
+              i++;
             }
             in = &f->insts[v];
             ir_replace(f, v, val);
