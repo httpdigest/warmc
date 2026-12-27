@@ -1898,16 +1898,16 @@ static void mark_recompute(Isel *s, IrFunc *f, const Interval *iv, const Range *
     }
     if (regs) { ok[v] = 1; ncand++; }
   }
+/* Whether o is live at p, as its ranges tell.  Without them (RANGE_BUDGET)
+   nothing does: a span takes in ways on which o is not live, where the
+   moves a latch makes ahead of its branch may write o's register, and where
+   nothing loads it back after a loop it was lent to. */
 #define RC_COVERS(o, p, strict) ({                                              \
     const Interval *I_ = &iv[web[o]];                                           \
     bool c_ = false;                                                            \
-    if (I_->rcount) {                                                           \
-      for (uint32_t y_ = 0; y_ < I_->rcount && !c_; y_++) {                     \
-        const Range *G_ = &R[I_->rfirst + y_];                                  \
-        c_ = G_->lo <= (p) && ((strict) ? (p) < G_->hi : (p) <= G_->hi);        \
-      }                                                                         \
-    } else {                                                                    \
-      c_ = I_->start <= (p) && ((strict) ? (p) < I_->end : (p) <= I_->end);     \
+    for (uint32_t y_ = 0; y_ < I_->rcount && !c_; y_++) {                       \
+      const Range *G_ = &R[I_->rfirst + y_];                                    \
+      c_ = G_->lo <= (p) && ((strict) ? (p) < G_->hi : (p) <= G_->hi);          \
     }                                                                           \
     c_; })
 /* where a call marshals into the argument registers, an operand must be in
