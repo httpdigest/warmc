@@ -5989,6 +5989,8 @@ restart:;
               made++;
             }
             ir_args(f, v)[j] = mref[j];
+            /* (an array.new that goes too gives its elements the same) */
+            if (OWN(v) >= 0) obj[OWN(v)].fill = mref[j];
           }
           xfree(mobj); xfree(mref);
           b = &f->blocks[bi];
