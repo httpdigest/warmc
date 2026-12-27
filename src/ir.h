@@ -864,6 +864,9 @@ typedef struct {
   uint64_t folded, dce_removed, cse_removed, licm_hoisted, branch_simplified;
   uint64_t loads_forwarded, stores_removed, checks_removed, inlined;
   uint64_t params_removed, strength_reduced, moves_coalesced, sunk, rotated;
+  /* of them, the ones only other dead ones were given (opt.c
+     pass_dead_params) */
+  uint64_t dead_params;
   uint64_t insts_emitted, spills, reloads, vectorized, self_tail, acc_tail, addr_nowrap;
   /* tail calls of a function that tail-calls back, its body taken in
      (inline.c inline_tail_pairs) */

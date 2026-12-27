@@ -4617,6 +4617,18 @@ static bool pass_fold(IrFunc *f, const OptOpts *o) {
   return changed;
 }
 
+/* Whether an instruction whose result nothing reads stays all the same */
+static bool dce_stays(const Inst *in) {
+  switch (in->op) {
+    case I_MEM_LIMIT: return false;
+    /* impure only for their checks; with none pending, an unused GC read
+       has no effect to keep */
+    case I_FIELD_GET: case I_ARRAY_LEN: case I_ARRAY_GET: case I_I31_GET:
+      return gc_op_traps(in);
+    default: return !ir_has_no_effect(in);
+  }
+}
+
 static bool pass_dce(IrFunc *f) {
   uint8_t *live = xcalloc(f->ninsts ? f->ninsts : 1, 1);
   Ref *work = xmalloc((f->ninsts ? f->ninsts : 1) * sizeof(Ref));
@@ -4627,19 +4639,8 @@ static bool pass_dce(IrFunc *f) {
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t bi = f->order[oi];
     Block *b = &f->blocks[bi];
-    for (uint32_t i = 0; i < b->ninsts; i++) {
-      Ref v = b->insts[i];
-
-      if (f->insts[v].op == I_MEM_LIMIT) continue;
-
-      /* impure only for their checks; with none pending, an unused GC
-         read has no effect to keep */
-      if ((f->insts[v].op == I_FIELD_GET || f->insts[v].op == I_ARRAY_LEN ||
-           f->insts[v].op == I_ARRAY_GET || f->insts[v].op == I_I31_GET) &&
-          !gc_op_traps(&f->insts[v]))
-        continue;
-      if (!ir_has_no_effect(&f->insts[v])) MARK(v);
-    }
+    for (uint32_t i = 0; i < b->ninsts; i++)
+      if (dce_stays(&f->insts[b->insts[i]])) MARK(b->insts[i]);
     if (b->term == T_BRIF || b->term == T_BRTABLE) MARK(b->term_arg);
     for (uint32_t i = 0; i < b->nret; i++) MARK(b->ret_args[i]);
     for (uint32_t s = 0; s < b->nsuccs; s++)
@@ -4667,6 +4668,104 @@ static bool pass_dce(IrFunc *f) {
   }
   xfree(live); xfree(work);
   return changed;
+}
+
+/* Params that feed nothing but one another round a loop, and what computes
+   only them: a counter that counts for no one, a field no one reads of an
+   object a loop merges (pass_escape).  pass_dce takes every param and every
+   edge's argument for read, and prune_params a param for read that another
+   param is given, so neither ever ends such a cycle.  Here a param is live
+   where something live reads it, and an argument where its param is.  The
+   ones on no cycle are those two's: a function with no loop is not looked
+   at. */
+static bool pass_dead_params(IrFunc *f) {
+  bool loop = false;
+  for (uint32_t oi = 0; oi < f->norder && !loop; oi++) {
+    const Block *b = &f->blocks[f->order[oi]];
+    for (uint32_t s = 0; s < b->nsuccs && !loop; s++) {
+      const Block *t = &f->blocks[b->succs[s].target];
+      loop = t->rpo <= b->rpo && t->nparams;
+    }
+  }
+  if (!loop) return false;
+
+  uint32_t n = f->ninsts;
+  uint8_t *live = xcalloc(n ? n : 1, 1);
+  Ref *work = xmalloc((n ? n : 1) * sizeof(Ref));
+  uint32_t *pos = xmalloc((n ? n : 1) * sizeof(uint32_t));
+  uint32_t nw = 0;
+  IrEdgeIdx ei = ir_edge_index(f);
+#define MARK(v) do { if (!live[v]) { live[v] = 1; work[nw++] = (v); } } while (0)
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    uint32_t bi = f->order[oi];
+    const Block *b = &f->blocks[bi];
+    for (uint32_t p = 0; p < b->nparams; p++) {
+      pos[b->params[p]] = p;
+      /* the function's own are its signature's */
+      if (bi == f->entry) MARK(b->params[p]);
+    }
+    for (uint32_t i = 0; i < b->ninsts; i++)
+      if (dce_stays(&f->insts[b->insts[i]])) MARK(b->insts[i]);
+    if (b->term == T_BRIF || b->term == T_BRTABLE) MARK(b->term_arg);
+    for (uint32_t i = 0; i < b->nret; i++) MARK(b->ret_args[i]);
+  }
+  while (nw) {
+    Ref v = work[--nw];
+    const Inst *in = &f->insts[v];
+    if (in->op == I_PARAM) {
+      uint32_t bi = in->block;
+      if (bi == f->entry) continue;
+      for (uint32_t k = ei.off[bi]; k < ei.off[bi + 1]; k++) {
+        const Block *sb = &f->blocks[ei.src[k]];
+        const Edge *e = &sb->succs[ei.si[k]];
+        if (sb->reachable && pos[v] < e->nargs) MARK(e->args[pos[v]]);
+      }
+      continue;
+    }
+    Ref *a = ir_args(f, v);
+    for (uint32_t j = 0; j < in->nargs; j++) MARK(a[j]);
+  }
+#undef MARK
+  ir_edge_index_free(&ei);
+  xfree(pos); xfree(work);
+
+  uint32_t dead = 0;
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    const Block *b = &f->blocks[f->order[oi]];
+    for (uint32_t p = 0; p < b->nparams; p++) dead += !live[b->params[p]];
+  }
+  if (!dead) { xfree(live); return false; }
+  g_stats.params_removed += dead;
+  g_stats.dead_params += dead;
+  /* the arguments first, which are told by their params */
+  for (uint32_t bi = 0; bi < f->nblocks; bi++) {
+    Block *b = &f->blocks[bi];
+    for (uint32_t s = 0; s < b->nsuccs; s++) {
+      Edge *e = &b->succs[s];
+      const Block *t = &f->blocks[e->target];
+      if (!t->reachable) continue;
+      uint32_t k = 0;
+      for (uint32_t j = 0; j < e->nargs; j++)
+        if (live[t->params[j]]) e->args[k++] = e->args[j];
+      e->nargs = k;
+    }
+  }
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    Block *b = &f->blocks[f->order[oi]];
+    uint32_t k = 0;
+    for (uint32_t p = 0; p < b->nparams; p++)
+      if (live[b->params[p]]) b->params[k++] = b->params[p];
+    b->nparams = k;
+    k = 0;
+    for (uint32_t i = 0; i < b->ninsts; i++) {
+      Ref v = b->insts[i];
+      if (!live[v] || f->insts[v].op == I_NOP) { g_stats.dce_removed++; continue; }
+      b->insts[k++] = v;
+    }
+    b->ninsts = k;
+  }
+  xfree(live);
+  return true;
 }
 
 /* ---- throws caught where they are thrown ---------------------------------
@@ -30355,7 +30454,7 @@ static void opt_cleanup(IrFunc *f, const OptOpts *o) {
     TP("addr_nowrap", pass_addr_nowrap(f));
   /* whatever was done to the function before, its counts are not shared */
   f->ir_gen++;
-  uint32_t ver = 1, done[16] = {0};
+  uint32_t ver = 1, done[17] = {0};
 #define RUN(i, nm, call) \
   (done[i] != ver && (f->uc_pass = f->run_pass = (i), TP(nm, call)) \
        ? (f->uc_pass = f->run_pass = -1, ver++, f->ir_gen++, true) \
@@ -30382,6 +30481,9 @@ static void opt_cleanup(IrFunc *f, const OptOpts *o) {
     if (o->escape && RUN(11, "escape", pass_escape(f, o->pescape))) changed = true;
     if (o->dce && RUN(12, "dce", pass_dce(f))) changed = true;
     if (RUN(13, "prune_params", prune_params(f))) changed = true;
+    /* once a round has found nothing: the passes above leave few such cycles
+       and looking for them takes the whole function */
+    if (!changed && o->dce && RUN(16, "dead_params", pass_dead_params(f))) changed = true;
     if (ir_order_changed(f)) { ver++; f->ir_gen++; }
     if (!changed) break;
   }
@@ -31329,6 +31431,10 @@ void ir_optimize(IrFunc *f, const OptOpts *o) {
   if (o->strength && TP("postdec_test", pass_postdec_test(f)) && o->dce)
     pass_dce(f);
   if (prune_params(f)) ir_order(f);
+  /* what made the first value of a param that is gone, here or in a cleanup
+     above: a vector loop that reads no counter left the vector of its first
+     four, seven instructions, ahead of it */
+  if (o->dce) pass_dce(f);
   if (o->labcache) pass_lab_cache(f);
 
   if (o->loopclose && TP("loop_close", pass_loop_close(f))) ir_order(f);
