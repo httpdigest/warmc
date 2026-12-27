@@ -1008,16 +1008,6 @@ static bool fold_box_read(IrFunc *f, uint32_t bi, uint32_t *idx, Ref v) {
   return true;
 }
 
-/* An instruction at the end of block bi: ahead of the call that ends it,
-   where a handler stands behind that call, which stays the block's last
-   (ir_verify).  Its operands are no result of that call. */
-static Ref emit_at_end(IrFunc *f, uint32_t bi, IrOp op, ValType t, const Ref *args,
-                       uint32_t nargs, uint64_t imm) {
-  if (!ir_block_has_eh(f, bi) || !f->blocks[bi].ninsts) return ir_emit(f, bi, op, t, args, nargs, imm, 0);
-  uint32_t at = f->blocks[bi].ninsts - 1;
-  return emit_before(f, bi, &at, op, t, args, nargs, imm);
-}
-
 /* A value a loop carries round, made by a chain of one associative op --
    acc = ((acc + a) + b) + c -- waits on every link of the chain each
    iteration, so the loop runs no faster than one op per link.  The same sum
@@ -7125,7 +7115,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
         if (y >= nb || d->st_phi[y] != st) continue;
         if (!have) { c = td_cur(f, d, x, st); have = true; }
         if (c == REF_NONE && undef == REF_NONE)
-          undef = ir_emit(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
+          undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
         edge_push_arg_at(f, x, s, c != REF_NONE ? c : undef);
       }
     }
@@ -7137,7 +7127,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
       uint32_t y = xb->succs[s].target;
       if (y >= nb || d->st_phi[y] != st || xb->succs[s].nargs >= f->blocks[y].nparams)
         continue;
-      if (undef == REF_NONE) undef = ir_emit(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
+      if (undef == REF_NONE) undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
       edge_push_arg_at(f, x, s, undef);
     }
   }
@@ -8313,7 +8303,7 @@ static bool pass_bit_facts(IrFunc *f) {
             const Inst *gi = &f->insts[g];
             ValType gt = (ValType)gi->type;
             if (gi->op == I_CONST) {
-              g = emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm);
+              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, 0);
             } else {
               Ref ga[2];
               uint32_t gn = gi->nargs;
@@ -8322,9 +8312,10 @@ static bool pass_bit_facts(IrFunc *f) {
               for (uint32_t a = 0; a < gn; a++) {
                 ga[a] = ir_args(f, g)[a];
                 if (f->insts[ga[a]].block == d->bi)
-                  ga[a] = emit_at_end(f, d->q[e], I_CONST, (ValType)f->insts[ga[a]].type, NULL, 0, f->insts[ga[a]].imm);
+                  ga[a] = ir_emit_at_end(f, d->q[e], I_CONST, (ValType)f->insts[ga[a]].type, NULL, 0,
+                                         f->insts[ga[a]].imm, 0);
               }
-              g = emit_at_end(f, d->q[e], (IrOp)gop, gt, ga, gn, gimm);
+              g = ir_emit_at_end(f, d->q[e], (IrOp)gop, gt, ga, gn, gimm, 0);
               f->insts[g].imm2 = gimm2;
             }
           }
@@ -30871,21 +30862,24 @@ static void bl_push_arg(IrFunc *f, Ref v, Ref x) {
   in->nargs = n + 1;
 }
 
-/* Where an array.len of an array made in block ab serves an access in bi:
-   the block over bi, of the fewest loops around it, nearest bi -- one
-   ab is over too, so the array is made there -- or REF_NONE where every
-   block over bi that ab is over is in as many loops as bi.  Up the
-   dominator tree, not out through each loop's preheader: past jump
-   threading a loop's one way in from before it can be inside the loop
-   itself, below nothing of it (luawasm's nbody: the length made there was
-   read where it had not been made).  At the end of the block, past a call
-   that can raise there, which leaves the block before it. */
-static uint32_t bl_place(IrFunc *f, uint32_t bi, uint32_t ab) {
-  uint32_t best = REF_NONE, depth = f->blocks[bi].loop_depth;
+/* Where an array.len of arr serves an access in bi: the block over bi, of
+   the fewest loops around it, nearest bi -- one the block arr is made in is
+   over too, or that block -- or REF_NONE where every such block is in as
+   many loops as bi.  Up the dominator tree, not out through each loop's
+   preheader: past jump threading a loop's one way in from before it can be
+   inside the loop itself, below nothing of it (luawasm's nbody: the length
+   made there was read where it had not been made).  At the end of the
+   block, which is ahead of a call that ends it and has a handler
+   (ir_emit_at_end): not where arr is what that call returns. */
+static uint32_t bl_place(IrFunc *f, uint32_t bi, Ref arr) {
+  uint32_t best = REF_NONE, depth = f->blocks[bi].loop_depth, ab = f->insts[arr].block;
   uint32_t d = f->blocks[bi].idom;
+  if (ab >= f->nblocks) return REF_NONE;
   for (int hop = 0; hop < 256 && d != REF_NONE && d < f->nblocks; hop++) {
     if (!dominates(f, ab, d)) break;
-    if (f->blocks[d].loop_depth < depth) {
+    const Block *b = &f->blocks[d];
+    bool late = d == ab && b->ninsts && b->insts[b->ninsts - 1] == arr && ir_block_has_eh(f, d);
+    if (b->loop_depth < depth && !late) {
       best = d;
       depth = f->blocks[d].loop_depth;
       if (!depth) break;
@@ -30952,11 +30946,10 @@ static bool pass_bound_lens(IrFunc *f) {
         /* one made in the block over the access of the fewest loops that
            is over the array's (bl_place) */
         ValType at = (ValType)f->insts[arr].type;
-        uint32_t ab = f->insts[arr].block;
         uint32_t place = L == REF_NONE && f->blocks[bi].loop_depth && vt_is_ref(at) &&
-                         !vt_nullable(at) && ab < f->nblocks ? bl_place(f, bi, ab) : REF_NONE;
+                         !vt_nullable(at) ? bl_place(f, bi, arr) : REF_NONE;
         if (place != REF_NONE) {
-          L = ir_emit(f, place, I_ARRAY_LEN, VT_I32, &arr, 1, 0, 0);
+          L = ir_emit_at_end(f, place, I_ARRAY_LEN, VT_I32, &arr, 1, 0, 0);
           if (L >= cap) {
             uint32_t nc = L + 64;
             head = xrealloc(head, nc * sizeof(Ref));

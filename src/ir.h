@@ -504,6 +504,13 @@ uint32_t ir_new_block(IrFunc *f);
 Ref ir_add_param(IrFunc *f, uint32_t block, ValType t);
 Ref ir_emit(IrFunc *f, uint32_t block, IrOp op, ValType type,
             const Ref *args, uint32_t nargs, uint64_t imm, uint64_t imm2);
+/* The same into a block that has its ways on already: ahead of the call that
+   ends it where a handler stands behind that call, which stays the block's
+   last (ir_verify, and instruction selection, which gives the handler to the
+   last).  The instruction reads neither that call's result nor what it may
+   write. */
+Ref ir_emit_at_end(IrFunc *f, uint32_t block, IrOp op, ValType type,
+                   const Ref *args, uint32_t nargs, uint64_t imm, uint64_t imm2);
 Ref ir_const(IrFunc *f, uint32_t block, ValType t, uint64_t bits);
 
 static inline Inst *ir_inst(IrFunc *f, Ref r) { return &f->insts[r]; }
@@ -520,6 +527,12 @@ void ir_add_edge(IrFunc *f, uint32_t from, uint32_t to, const Ref *args, uint32_
 void ir_add_eh_edge(IrFunc *f, uint32_t from, uint32_t to);
 
 bool ir_block_has_eh(const IrFunc *f, uint32_t bi);
+/* Whether an instruction may raise to a handler: what a block with an edge
+   to one ends in */
+static inline bool ir_op_raises(uint16_t op) {
+  return op == I_CALL || op == I_CALL_INDIRECT || op == I_CALL_REF ||
+         op == I_THROW || op == I_THROW_REF || op == I_CONT_OP;
+}
 void ir_recompute_preds(IrFunc *f);
 
 typedef struct { uint32_t *off, *src, *si; } IrEdgeIdx;

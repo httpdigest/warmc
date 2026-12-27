@@ -401,7 +401,7 @@ static Ref lc_copy(IrFunc *f, LcMap *m, uint32_t h, Ref c) {
   if (!m->key[i]) {
     Inst c0 = f->insts[c];
     m->key[i] = k;
-    m->val[i] = ir_emit(f, f->blocks[h].idom, I_CONST, (ValType)c0.type, NULL, 0, c0.imm, c0.imm2);
+    m->val[i] = ir_emit_at_end(f, f->blocks[h].idom, I_CONST, (ValType)c0.type, NULL, 0, c0.imm, c0.imm2);
     m->n++;
   }
   return m->val[i];

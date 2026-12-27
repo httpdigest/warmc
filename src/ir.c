@@ -222,6 +222,18 @@ Ref ir_emit(IrFunc *f, uint32_t block, IrOp op, ValType type,
   return r;
 }
 
+Ref ir_emit_at_end(IrFunc *f, uint32_t block, IrOp op, ValType type,
+                   const Ref *args, uint32_t nargs, uint64_t imm, uint64_t imm2) {
+  Ref r = ir_emit(f, block, op, type, args, nargs, imm, imm2);
+  Block *b = &f->blocks[block];
+  uint32_t n = b->ninsts;
+  if (n > 1 && ir_block_has_eh(f, block)) {
+    b->insts[n - 1] = b->insts[n - 2];
+    b->insts[n - 2] = r;
+  }
+  return r;
+}
+
 Ref ir_const(IrFunc *f, uint32_t block, ValType t, uint64_t bits) {
   if (t == VT_I32 || t == VT_F32) bits &= 0xffffffffu;
   return ir_emit(f, block, I_CONST, t, NULL, 0, bits, 0);
@@ -2857,8 +2869,7 @@ void ir_verify(IrFunc *f, const char *stage) {
         warmc_fatal("ir_verify(%s): b%u in %s reaches a landing pad from an "
                     "empty block", stage, bi, f->m->funcs[f->func_index].sym);
       uint16_t last = f->insts[b->insts[b->ninsts - 1]].op;
-      if (last != I_CALL && last != I_CALL_INDIRECT && last != I_CALL_REF &&
-          last != I_THROW && last != I_THROW_REF && last != I_CONT_OP)
+      if (!ir_op_raises(last))
         warmc_fatal("ir_verify(%s): b%u in %s reaches a landing pad but ends "
                     "in %s", stage, bi, f->m->funcs[f->func_index].sym,
                     ir_op_name(last));

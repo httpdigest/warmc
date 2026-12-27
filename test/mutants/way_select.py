@@ -16,10 +16,11 @@ DEC = '              bool zero = e.n && !e.lo[0], only = e.n == 1 && !e.hi[0];'
 UND = '              if (zero && !only) { ok = false; break; }'
 TAKE = '              d.q[d.ne] = q; d.s[d.ne] = s; d.take[d.ne] = zero ? 1 : 0;'
 LOOP = '          for (int k = 0; k < 2 && differ && ok; k++) {\n'
-KCLONE = '              g = emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm);'
+KCLONE = '              g = ir_emit_at_end(f, d->q[e], I_CONST, gt, NULL, 0, gi->imm, 0);'
 ACLONE = ('                if (f->insts[ga[a]].block == d->bi)\n'
-          '                  ga[a] = emit_at_end(f, d->q[e], I_CONST, (ValType)f->insts[ga[a]].type, NULL, 0, f->insts[ga[a]].imm);')
-GCLONE = '              g = emit_at_end(f, d->q[e], (IrOp)gop, gt, ga, gn, gimm);'
+          '                  ga[a] = ir_emit_at_end(f, d->q[e], I_CONST, (ValType)f->insts[ga[a]].type, NULL, 0,\n'
+          '                                         f->insts[ga[a]].imm, 0);')
+GCLONE = '              g = ir_emit_at_end(f, d->q[e], (IrOp)gop, gt, ga, gn, gimm, 0);'
 OPS = ('    case I_ADD: case I_SUB: case I_AND: case I_OR: case I_XOR:\n'
        '    case I_SHL: case I_SHRU: case I_SHRS:\n      break;\n    default:\n      return false;\n  }\n'
        '  for (uint32_t a = 0; a < 2; a++) {\n    const Inst *ai = &f->insts[ir_args(f, v)[a]];')

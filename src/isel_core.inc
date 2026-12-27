@@ -983,6 +983,12 @@ static void emit_eh_stores(Isel *s, uint32_t bi) {
   IrFunc *f = s->f;
   Block *b = &f->blocks[bi];
   uint32_t cap = 0;
+  /* (a pass after the last ir_verify that put something behind the call
+     would take its handler from it, and nobody would notice) */
+  uint16_t last = f->insts[b->insts[b->ninsts - 1]].op;
+  if (!ir_op_raises(last))
+    warmc_fatal("internal: b%u in %s has a handler but ends in %s", bi,
+                f->m->funcs[f->func_index].sym, ir_op_name(last));
   for (uint32_t i = 0; i < b->nsuccs; i++)
     if (b->succs[i].eh) cap += f->blocks[b->succs[i].target].nparams;
   if (!cap) return;
