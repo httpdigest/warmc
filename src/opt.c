@@ -20576,13 +20576,14 @@ typedef struct { uint32_t from, succ; Ref val; } GlEdge;
    trap #1, and the callee, or any call before an unreachable, sees the
    global as memory has it.  GHC's tail calls out of a loop that kept Sp in
    a register made bintree hang, and a counter promoted around a loop that
-   ends in return_call returned 0. */
+   ends in return_call returned 0.  A throw is built so too, and what
+   catches it reads the global after. */
 static bool gl_exit_reads(IrFunc *f, uint32_t t, uint32_t gidx) {
   Block *b = &f->blocks[t];
   if (b->term != T_TRAP) return true;
   for (uint32_t i = 0; i < b->ninsts; i++) {
     Inst *in = &f->insts[b->insts[i]];
-    if (is_call_op(in->op)) return true;
+    if (is_call_op(in->op) || in->op == I_THROW || in->op == I_THROW_REF) return true;
     if (in->op == I_GLOBAL_GET && (uint32_t)in->imm == gidx) return true;
   }
   return false;
