@@ -66,6 +66,11 @@ give would expose:
 
     ;; flags: -O2 -fno-mem
 
+Both that line and a stats line can start with settings of the compiler's
+environment, as a shell's would, for what only one of its variables turns on:
+
+    ;; flags: WARMC_RA2=1 WARMC_RA2_ASSIGN=1 -O2
+
 The answer is worked out by hand from the module, so it holds whichever
 level is wrong, -O0 included; the module is compiled at -O0, -O1, -O2 and
 -O3 and each call's output must be it.  A fifth program is -O2's with
@@ -108,7 +113,7 @@ LEVELS = ["-O0", "-O1", "-O2", "-O3"]
 CHECKED = "-O2 checked"
 RUN_TIMEOUT = float(os.environ.get("WARMC_RUN_TIMEOUT", "30"))
 RUN_LINE = re.compile(r"^;; run(?: (-O[0-3]))?: (\S+)((?: \S+)*) => (.*)$")
-STATS_LINE = re.compile(r"^;; stats(?: (-O[0-3]))?((?: -(?:c|f[a-z0-9-]+))*)( a64)?: (.*)$")
+STATS_LINE = re.compile(r"^;; stats((?: [A-Z0-9_]+=\S+)*)(?: (-O[0-3]))?((?: -(?:c|f[a-z0-9-]+))*)( a64)?: (.*)$")
 SHAPE_LINE = re.compile(r"^;; (shape|late|last|loop|x64): (\S+) (.*)=(\d+)$")
 FLAGS_LINE = re.compile(r"^;; flags: (.+)$")
 OBJDUMP = shutil.which("llvm-objdump") or shutil.which("objdump")
@@ -145,13 +150,23 @@ def level_of(flags):
 
 
 def stats(path):
-    """{level: [name=value, ...]} of a module's stats lines"""
+    """{settings, level and flags: [name=value, ...]} of a module's stats
+    lines"""
     out = {}
     for line in open(path):
         m = STATS_LINE.match(line.rstrip("\n"))
-        if m and not (m.group(3) and hostbuild.WINDOWS):
-            out.setdefault((m.group(1) or "-O0") + (m.group(2) or ""), []).extend(m.group(4).split())
+        if m and not (m.group(4) and hostbuild.WINDOWS):
+            level = m.group(1).split() + [m.group(2) or "-O0"] + m.group(3).split()
+            out.setdefault(" ".join(level), []).extend(m.group(5).split())
     return out
+
+
+def settings(words):
+    """(environment, flags) of a flag set, whose first words may set variables"""
+    n = 0
+    while n < len(words) and re.match(r"[A-Z0-9_]+=", words[n]):
+        n += 1
+    return dict(VERIFY, **dict(w.split("=", 1) for w in words[:n])), words[n:]
 
 
 def flag_sets(path):
@@ -338,9 +353,10 @@ def check_all(cases, build, warmc, target, run, tmp):
         # a program, as the cases' is (an object's module is not its program's
         # only instance, which some counts depend on) where no -c says an
         # object, but never run
-        r = subprocess.run([warmc] + level.split() + target + ["--stats", "-o",
+        env, flags = settings(level.split())
+        r = subprocess.run([warmc] + flags + target + ["--stats", "-o",
                             hostbuild.exe(os.path.join(tmp, "%s%s" % (name, level.replace(" ", "")))), wasm],
-                           capture_output=True, text=True, timeout=120, env=VERIFY)
+                           capture_output=True, text=True, timeout=120, env=env)
         got = r.stderr.split()
         out = []
         for w in want:
@@ -414,8 +430,9 @@ def check_all(cases, build, warmc, target, run, tmp):
         for (name, c), wasm in zip(names, wasms):
             for n, flags in enumerate(flag_sets(c)):
                 exe = hostbuild.exe(os.path.join(tmp, "%s.flags%d" % (name, n)))
-                r = subprocess.run([warmc] + flags + target + ["-o", exe, wasm],
-                                   capture_output=True, text=True, timeout=120, env=VERIFY)
+                env, opts = settings(flags)
+                r = subprocess.run([warmc] + opts + target + ["-o", exe, wasm],
+                                   capture_output=True, text=True, timeout=120, env=env)
                 label = " ".join(flags)
                 if r.returncode:
                     fails.append("%s %s: warmc: %s" % (name, label, r.stderr.strip()[:300]))

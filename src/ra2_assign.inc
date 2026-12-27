@@ -1729,10 +1729,13 @@ static void ra2_assign(Isel *s) {
     if (l == LOC_NONE || IS_SLOT(l)) continue;
     bool cs = s->cls[v] ? fpr_is_callee_saved(l) : gpr_is_callee_saved(l);
     bool v128 = (ValType)f->insts[v].type == VT_V128;
-    if (cs && !v128) {
+    /* a vector takes the place of what the caller has in the register as
+       much as a float does; but a callee keeps the low half alone, so one
+       live across a call is saved around it wherever it lives */
+    if (cs) {
       if (s->cls[v]) s->used_fpr_cs |= 1u << l;
       else s->used_gpr_cs |= 1u << l;
-      continue;
+      if (!v128) continue;
     }
     if (!xhot[v] && !xcold[v]) continue;
     if (!csa) {
