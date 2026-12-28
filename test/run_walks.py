@@ -10,7 +10,8 @@ power of N questions for N tables of W ways in a row, however deep it may go;
 and as a table's block stands in its target's list of predecessors once for
 each way, one that goes through all its ways for each entry of the list takes
 the square of their number.  Every compile here has the CPU time any has
-(6 s), and its answers are those of a model of the module:
+(6 s) and 300 MB of memory, and its answers are those of a model of the
+module:
 
   sign     7 tables of 13 ways, each swapping two signed bytes or not, one of
            them extended after: its sign's copies (ir.c ir_sign_ge)
@@ -45,9 +46,19 @@ of them does:
   loops    3200 loops in a row that run in vectors: which blocks are a
            loop's (opt.c vs_loop), who reads what it makes (readers_of), and
            the order of the blocks after each (ir.c order_spliced)
+  ifs      2000 such loops that each keep a value with an if, which becomes a
+           select, and leave by a test of their own too: the same, of a loop
+           that has lost blocks and has two ways out to one
+  refused  900 loops, every second of which is no vectors, as shows when its
+           body has been made: what was made of it, and whether it is asked
+           again after each of the others (opt.c pass_vectorize)
   bytes    8000 byte shuffles, no two alike, that take two instructions
            each or a table: which two (isel.c sh_plan, and isel_x64.c
            xs_plan, for which every host makes the x86-64 object too)
+  states   20 states of a machine over 1000 locals, each reading them all and
+           naming the next: which blocks are listed as readers when each of
+           them is put back into SSA form (opt.c td_repair).  With all that
+           the blocks out of reach read, at each, the lists are 500 MB
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -65,6 +76,7 @@ ROOT = os.path.dirname(HERE)
 BUILD = os.environ.get("BUILD", "build")
 WARMC = os.environ.get("WARMC_BIN") or os.path.join(ROOT, BUILD, "warmc")
 CPU_LIMIT = 6.0
+MEM_LIMIT = 300
 M32 = 0xffffffff
 
 MEM = bytes((i * i * 37 + i * 91 + 0x85) & 0xff for i in range(96))
@@ -422,17 +434,116 @@ def loops():
     return [f], [("loops", a, model(*a)) for a in ((0, 1), (3, 4), (0, 19), (40, 11))]
 
 
+def ifs():
+    n = 2000
+    f = ('  (func (export "ifs") (param $p i32) (param $n i32) (result i32)'
+         " (local $s i32) (local $i i32) (local $v i32) (local $k i32)\n"
+         "    (local.set $k (i32.add (local.get $n) (i32.const 5)))\n" +
+         "".join("    (local.set $i (i32.const 0))\n    (block $q (loop $l\n"
+                 "      (br_if $q (i32.ge_u (local.get $i) (local.get $k)))\n"
+                 "      (local.set $v (i32.load offset=%d (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 2)))))\n"
+                 "      (if (i32.gt_s (local.get $v) (local.get $s)) (then (local.set $s (local.get $v))))\n"
+                 "      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))\n"
+                 "    (local.set $s (i32.sub (local.get $s) (i32.const %d)))\n" % (q % 16, 1000003 * (q % 90 + 1))
+                 for q in range(n)) +
+         "    (local.get $s))\n")
+
+    def model(p, m):
+        s = 0
+        for q in range(n):
+            for i in range(m):
+                at = p + q % 16 + 4 * i
+                s = max(s, sx(u16(at) | u16(at + 2) << 16, 32))
+            s = sx(s - 1000003 * (q % 90 + 1), 32)
+        return s
+    return [f], [("ifs", a, model(*a)) for a in ((0, 1), (3, 4), (0, 19), (40, 11))]
+
+
+def refused():
+    n, at = 900, 8192
+    f = ('  (func (export "refused") (param $p i32) (param $n i32) (result i32) (local $s i32) (local $i i32)\n' +
+         "".join("    (local.set $i (i32.const 0))\n    (loop $l\n" +
+                 ("      (i32.store offset=%d (i32.shl (local.get $i) (i32.const 2)) (i32.div_u (i32.load offset=%d"
+                  " (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 2)))) (i32.const %d)))\n"
+                  % (at + k % 64 * 4, k % 16, k % 50 + 3) if k & 1 else
+                  "      (local.set $s (i32.add (local.get $s) (i32.load offset=%d (i32.add (local.get $p)"
+                  " (i32.shl (local.get $i) (i32.const 2))))))\n" % (k % 16)) +
+                 "      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))\n"
+                 for k in range(n)) +
+         "".join("    (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3)) (i32.load offset=%d (i32.const 0))))\n"
+                 % (at + 4 * k) for k in range(80)) +
+         "    (local.get $s))\n")
+
+    def model(p, m):
+        s, w = 0, [0] * 200
+        for k in range(n):
+            for i in range(m):
+                v = u16(p + k % 16 + 4 * i) | u16(p + k % 16 + 4 * i + 2) << 16
+                if k & 1:
+                    w[k % 64 + i] = v // (k % 50 + 3)
+                else:
+                    s += v
+        for x in w[:80]:
+            s = s * 3 + x
+        return sx(s, 32)
+    return [f], [("refused", a, model(*a)) for a in ((0, 1), (3, 4), (0, 19), (40, 11))]
+
+
+def states():
+    n, m = 1000, 20
+    ops = ("add", "xor", "sub")
+    f = ('  (func (export "states") (param $p i32) (param $n i32) (result i32) (local $s i32) ' +
+         " ".join("(local $l%d i32)" % i for i in range(n)) + "\n" +
+         "".join("    (local.set $l%d (i32.add (local.get $p) (i32.const %d)))\n" % (i, i * 7 + 1) for i in range(n)) +
+         "    (block $q (loop $l\n      " + " ".join("(block $b%d" % k for k in reversed(range(m))) +
+         "\n      (br_table " + " ".join("$b%d" % k for k in range(m)) + " (local.get $s)))\n" +
+         "".join("".join("      (local.set $l%d (i32.%s (local.get $l%d) (local.get $l%d)))\n"
+                         % (i, ops[(i + k) % 3], i, (i * 5 + k * 3 + 1) % n) for i in range(n)) +
+                 "      (local.set $s (i32.const %d))\n"
+                 "      (br_if $q (i32.eqz (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))\n"
+                 "      (br $l)%s\n" % ((k * 7 + 3) % m, ")" if k < m - 1 else "") for k in range(m)) +
+         "    ))\n    (local.set $s (i32.const 0))\n" +
+         "".join("    (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3)) (local.get $l%d)))\n" % i
+                 for i in range(n)) +
+         "    (local.get $s))\n")
+
+    def model(p, c):
+        v, k = [p + i * 7 + 1 & M32 for i in range(n)], 0
+        while c:
+            for i in range(n):
+                y = v[(i * 5 + k * 3 + 1) % n]
+                v[i] = (v[i] + y, v[i] ^ y, v[i] - y)[(i + k) % 3] & M32
+            k, c = (k * 7 + 3) % m, c - 1
+        s = 0
+        for x in v:
+            s = s * 3 + x & M32
+        return sx(s, 32)
+    return [f], [("states", a, model(*a)) for a in ((0, 1), (3, 4), (5, 33))]
+
+
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
-    "array": array, "arrays": arrays, "tests": tests, "loops": loops, "bytes": bytes_,
+    "array": array, "arrays": arrays, "tests": tests, "loops": loops, "ifs": ifs,
+    "refused": refused, "bytes": bytes_, "states": states,
 }
 # what x86-64 selects instructions for by rules of its own
 X64 = {"bytes"}
 
 
+def most_memory():
+    """the MB the largest of the programs run so far had, 0 where nobody says"""
+    try:
+        import resource
+    except ImportError:                 # Windows
+        return 0
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> (20 if sys.platform == "darwin" else 10)
+
+
 def compile_limited(args):
-    """what is wrong with a compile that has CPU_LIMIT seconds of CPU, or None"""
+    """what is wrong with a compile that has CPU_LIMIT seconds of CPU and
+    MEM_LIMIT MB, or None"""
+    before = most_memory()
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         _, err = hostbuild.communicate_limited(p, CPU_LIMIT)
@@ -444,7 +555,10 @@ def compile_limited(args):
             return ("the compile was not done after %g s of the clock, %.1f s of them on a CPU"
                     % (hostbuild.wall_limit(CPU_LIMIT), cpu))
         return "the compile ran past %g s of CPU" % CPU_LIMIT
-    return ("warmc: " + err.strip()[:300]) if p.returncode else None
+    if p.returncode:
+        return "warmc: " + err.strip()[:300]
+    mb = most_memory()
+    return "the compile had %d MB of memory" % mb if mb > max(MEM_LIMIT, before) else None
 
 
 def main():

@@ -6924,10 +6924,11 @@ static void td_push(TdVec *x, uint32_t b) {
    make.  Reading the whole function for the answer makes a pass over a
    function of many such places take the square of its length.  The readers'
    lists are made once, when a pass first asks (readers_of), and kept by it:
-   a block given a read it did not have is noted again (readers_note), a new
-   block too.  A block listed may read the value no more, so whoever asks
-   looks through the blocks it is given; none that reads one is missing
-   (readers_check, with WARMC_VERIFY_GATES). */
+   of a block given a read it did not have they are told that value
+   (readers_put), or all it reads (readers_note), as of a new block.  A block
+   listed may read the value no more, so whoever asks looks through the
+   blocks it is given; none that reads one is missing (readers_check, with
+   WARMC_VERIFY_GATES). */
 typedef struct {
   uint32_t *first, nval;                    /* by value: its latest entry, or UINT32_MAX */
   struct { uint32_t block, next; } *e;
@@ -6949,27 +6950,29 @@ typedef struct {
       for (uint32_t j_ = 0; j_ < rb_->succs[s_].nargs; j_++) X(rb_->succs[s_].args[j_]); \
   } while (0)
 
-/* block b's reads, listed */
-static void readers_note(IrFunc *f, Readers *R, uint32_t b) {
-  if (!R->noted) return;
+/* block b among the readers of value r */
+static void readers_put(const IrFunc *f, Readers *R, Ref r, uint32_t b) {
+  if (!R->noted || r >= f->ninsts) return;
   if (f->ninsts > R->nval) {
     uint32_t nv = f->ninsts + f->ninsts / 4 + 64;
     R->first = xrealloc(R->first, nv * sizeof(uint32_t));
     for (uint32_t v = R->nval; v < nv; v++) R->first[v] = UINT32_MAX;
     R->nval = nv;
   }
-#define RD_PUT(r) do {                                                       \
-    Ref r_ = (r);                                                            \
-    if (r_ < f->ninsts && (R->first[r_] == UINT32_MAX || R->e[R->first[r_]].block != b)) { \
-      if (R->n == R->cap) {                                                  \
-        R->cap = R->cap ? 2 * R->cap : 256;                                  \
-        R->e = xrealloc(R->e, R->cap * sizeof *R->e);                        \
-      }                                                                      \
-      R->e[R->n].block = b;                                                  \
-      R->e[R->n].next = R->first[r_];                                        \
-      R->first[r_] = R->n++;                                                 \
-    }                                                                        \
-  } while (0)
+  if (R->first[r] != UINT32_MAX && R->e[R->first[r]].block == b) return;
+  if (R->n == R->cap) {
+    R->cap = R->cap ? 2 * R->cap : 256;
+    R->e = xrealloc(R->e, R->cap * sizeof *R->e);
+  }
+  R->e[R->n].block = b;
+  R->e[R->n].next = R->first[r];
+  R->first[r] = R->n++;
+}
+
+/* block b's reads, listed */
+static void readers_note(IrFunc *f, Readers *R, uint32_t b) {
+  if (!R->noted) return;
+#define RD_PUT(r) readers_put(f, R, (r), b)
   READS_EACH(&f->blocks[b], RD_PUT);
 #undef RD_PUT
 }
@@ -7226,7 +7229,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
       for (uint32_t q = 0; q < e->nargs; q++)
         if (e->args[q] == p) e->args[q] = c;
     }
-    if (d->rd) readers_note(f, d->rd, x);
+    if (d->rd) readers_put(f, d->rd, c, x);
   }
   /* the edges into merges: from the blocks the tree reaches, what reaches
      their end; from the others, which nothing reaches, the zero.  A second
@@ -7248,8 +7251,8 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
         if (c == REF_NONE && undef == REF_NONE)
           undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
         edge_push_arg_at(f, x, s, c != REF_NONE ? c : undef);
+        if (d->rd) readers_put(f, d->rd, c != REF_NONE ? c : undef, x);
       }
-      if (d->rd) readers_note(f, d->rd, x);
     }
   }
   for (uint32_t k = 0; k < d->nunreached && nphi; k++) {
@@ -7261,8 +7264,8 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
         continue;
       if (undef == REF_NONE) undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
       edge_push_arg_at(f, x, s, undef);
+      if (d->rd) readers_put(f, d->rd, undef, x);
     }
-    if (d->rd) readers_note(f, d->rd, x);
   }
 #undef TD_ISDEF
   xfree(phib);

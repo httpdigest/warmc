@@ -13,15 +13,14 @@ lists every block; and the note of a block nothing reaches (td_repair's
 last), whose reads nobody looks at."""
 O = 'src/opt.c'
 def m(old, new): return (O, [(old, new)])
-ONE = '    if (d->rd) readers_note(f, d->rd, x);\n'
-READ = '        if (e->args[q] == p) e->args[q] = c;\n    }\n' + ONE
-MERGE = '        edge_push_arg_at(f, x, s, c != REF_NONE ? c : undef);\n      }\n  ' + ONE
+READ = '    if (d->rd) readers_put(f, d->rd, c, x);\n'
+MERGE = '        if (d->rd) readers_put(f, d->rd, c != REF_NONE ? c : undef, x);\n'
 M = {
  # who is told
  'new_blocks': m('  for (uint32_t b = R->noted; b < f->nblocks; b++) readers_note(f, R, b);\n', ''),
  'threaded_edges': m('  for (uint32_t k = 0; k < f->nthr_edges; k += 3) readers_note(f, R, f->thr_edges[k]);\n', ''),
- 'repaired_read': m(READ, READ.replace(ONE, '')),
- 'repaired_merge': m(MERGE, MERGE.replace('  ' + ONE, '')),
+ 'repaired_read': m(READ, ''),
+ 'repaired_merge': m(MERGE, ''),
  'rotated': m('  for (uint32_t k = 0; k < rw.n; k++) readers_note(f, R, rw.v[k]);\n', ''),
  'rotated_other_way': m('      td_push(&rw, q);\n', ''),
  'vectorised': m('  for (uint32_t i = 0; i < rd.n; i++) readers_note(f, rx, rd.v[i]);\n', ''),
