@@ -7,7 +7,9 @@ with each:
   WARMC_NO_ORDER_LIGHT   the orderings between jump threadings made whole
                          (ir.c ir_order_light): a light one leaves out the
                          loop depths, the divergence and the layout's order,
-                         which nothing between two threadings may read
+                         which nothing between two threadings may read; and
+                         those after each loop vectorised, none made from
+                         the one before it (ir.c ir_order_spliced)
   WARMC_NO_ORDER_INC     each of them made by a search of the function, none
                          from the one before it and what the threading did
                          (ir.c ir_order_threaded), which leaves the

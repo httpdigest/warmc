@@ -764,6 +764,53 @@ static uint32_t *ord_tmp(IrFunc *f) {
   return f->ord_tmp;
 }
 
+/* The dominator tree's intervals (ir_dom_range), each block's children in
+   the function's order.  w holds five arrays of the blocks' number and one
+   more. */
+static void dom_intervals(IrFunc *f, uint32_t *w) {
+  uint32_t nb = f->nblocks, n = f->norder;
+  uint32_t *kids_at = w;   w += nb + 1;
+  uint32_t *kids = w;      w += nb + 1;
+  uint32_t *fill = w;      w += nb + 1;
+  uint32_t *dstack = w;    w += nb + 1;
+  uint32_t *taken = w;
+  for (uint32_t i = 0; i < f->nblocks; i++) {
+    f->blocks[i].dom_in = UINT32_MAX;
+    f->blocks[i].dom_out = 0;
+  }
+  if (n) {
+    memset(kids_at, 0, ((size_t)nb + 1) * sizeof(uint32_t));
+    for (uint32_t i = 1; i < n; i++) {
+      uint32_t bi = f->order[i], d = f->blocks[bi].idom;
+      if (d != REF_NONE && d != bi) kids_at[d + 1]++;
+    }
+    for (uint32_t i = 0; i < f->nblocks; i++) kids_at[i + 1] += kids_at[i];
+    for (uint32_t i = 0; i < f->nblocks; i++) fill[i] = kids_at[i];
+    for (uint32_t i = 1; i < n; i++) {
+      uint32_t bi = f->order[i], d = f->blocks[bi].idom;
+      if (d != REF_NONE && d != bi) kids[fill[d]++] = bi;
+    }
+
+    uint32_t *stack = dstack;
+    uint32_t sp = 0, clock = 0;
+    stack[sp] = f->entry; taken[sp] = 0;
+    f->blocks[f->entry].dom_in = clock++;
+    while (1) {
+      uint32_t bi = stack[sp];
+      if (taken[sp] < kids_at[bi + 1] - kids_at[bi]) {
+        uint32_t c = kids[kids_at[bi] + taken[sp]++];
+        f->blocks[c].dom_in = clock++;
+        sp++;
+        stack[sp] = c; taken[sp] = 0;
+        continue;
+      }
+      f->blocks[bi].dom_out = clock++;
+      if (!sp) break;
+      sp--;
+    }
+  }
+}
+
 /* Returns whether every retreating edge was natural, which makes the graph
    reducible: then the dominators, the predecessor lists and the loop depths
    are the graph's own and not the search order's, and a second ordering
@@ -788,14 +835,11 @@ static bool order_once(IrFunc *f, bool by_score, int keep, bool noloops) {
   f->nthr_edges = f->nthr_copies = 0;
   f->ord_nblocks = nb;
   f->dom_stale = false;
+  f->order_whole = false;
   uint32_t *post = w;      w += nb;
   uint32_t *dstk = w;      w += 2 * ((size_t)nb + 8);
   uint32_t *stamp = w;     w += nb + 1;
-  uint32_t *kids_at = w;   w += nb + 1;
-  uint32_t *kids = w;      w += nb + 1;
-  uint32_t *fill = w;      w += nb + 1;
-  uint32_t *dstack = w;    w += nb + 1;
-  uint32_t *taken = w;     w += nb + 1;
+  uint32_t *kids_at = w;   w += 5 * ((size_t)nb + 1);   /* dom_intervals' */
   uint32_t *lstack = w;    w += nb + 1;
   uint32_t *body = w;      w += nb + 1;
   uint8_t *seen = (uint8_t *)w;   w += nb / 4 + 1;
@@ -877,41 +921,7 @@ static bool order_once(IrFunc *f, bool by_score, int keep, bool noloops) {
     xfree(kept);
   }
 
-  for (uint32_t i = 0; i < f->nblocks; i++) {
-    f->blocks[i].dom_in = UINT32_MAX;
-    f->blocks[i].dom_out = 0;
-  }
-  if (n) {
-    memset(kids_at, 0, ((size_t)nb + 1) * sizeof(uint32_t));
-    for (uint32_t i = 1; i < n; i++) {
-      uint32_t bi = f->order[i], d = f->blocks[bi].idom;
-      if (d != REF_NONE && d != bi) kids_at[d + 1]++;
-    }
-    for (uint32_t i = 0; i < f->nblocks; i++) kids_at[i + 1] += kids_at[i];
-    for (uint32_t i = 0; i < f->nblocks; i++) fill[i] = kids_at[i];
-    for (uint32_t i = 1; i < n; i++) {
-      uint32_t bi = f->order[i], d = f->blocks[bi].idom;
-      if (d != REF_NONE && d != bi) kids[fill[d]++] = bi;
-    }
-
-    uint32_t *stack = dstack;
-    uint32_t sp = 0, clock = 0;
-    stack[sp] = f->entry; taken[sp] = 0;
-    f->blocks[f->entry].dom_in = clock++;
-    while (1) {
-      uint32_t bi = stack[sp];
-      if (taken[sp] < kids_at[bi + 1] - kids_at[bi]) {
-        uint32_t c = kids[kids_at[bi] + taken[sp]++];
-        f->blocks[c].dom_in = clock++;
-        sp++;
-        stack[sp] = c; taken[sp] = 0;
-        continue;
-      }
-      f->blocks[bi].dom_out = clock++;
-      if (!sp) break;
-      sp--;
-    }
-  }
+  dom_intervals(f, kids_at);
 
   /* Each back edge's loop body, walked up from the latch.  The walk lists
      the blocks it marks, so a loop costs its own size: clearing and scanning
@@ -1682,6 +1692,7 @@ static bool order_threaded(IrFunc *f) {
   f->nthr_edges = f->nthr_copies = 0;
   f->ord_nblocks = nb;
   f->dom_stale = true;
+  f->order_whole = false;
   f->order_sig_valid = false;
   return true;
 }
@@ -1742,6 +1753,165 @@ void ir_order_threaded(IrFunc *f) {
   }
 }
 
+/* What ir_order finds, worked out from what the last one found, where all
+   that has changed since is that blocks were put ahead of a loop: the loop
+   vectoriser's, those from nb0 on, once for each loop of a function --
+   where a whole ordering each time takes the square of their number.  pre
+   did nothing but jump to the loop's header, loop[0], and jumps to the
+   first of the new blocks now; those lead to each other, to the header, or
+   to where the loop goes when it is done.  loop[] is the whole loop, which
+   one edge goes round and one leaves, forward, both from its latch.
+
+   A search enters the loop from pre alone and leaves it by that one edge,
+   so the loop's blocks finish after all that is past them and lie together
+   in the order, and so will the new ones with them: neither the blocks
+   ahead of them nor those behind move among themselves, as nothing the
+   search goes by has changed there.  The loops round pre are those round
+   the new blocks, and what is past the loop is dominated through the block
+   the edge leads to, the only one outside whose dominator can have been in
+   the loop.  False, and nothing done but to the new blocks, where it is not
+   such a loop; WARMC_VERIFY_GATES=1 makes a whole ordering after each and
+   compares all of it. */
+static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t *loop, uint32_t nl) {
+  uint32_t nb = f->nblocks, nn = nb - nb0, n = f->norder, hb = loop[0], nr = nl + nn;
+  if (!f->order_whole || !f->reducible || f->dom_stale || f->ord_nblocks != nb0 || nb <= nb0 ||
+      f->nthr_edges || f->cap_loop_head < nb0)
+    return false;
+  const Block *pb = &f->blocks[pre];
+  if (pre >= nb0 || pb->term != T_JUMP || pb->nsuccs != 1 || pb->succs[0].target < nb0) return false;
+  uint32_t at = f->blocks[hb].rpo, xb = UINT32_MAX, latch = UINT32_MAX, from = UINT32_MAX;
+  if (pb->rpo >= at || at + nl > n || f->blocks[hb].loop_depth != pb->loop_depth + 1) return false;
+  for (uint32_t i = 0; i < nl; i++) {
+    const Block *b = &f->blocks[loop[i]];
+    if (loop[i] >= nb0 || !b->reachable || b->rpo < at || b->rpo >= at + nl) return false;
+    for (uint32_t s = 0; s < b->nsuccs; s++) {
+      uint32_t t = b->succs[s].target;
+      if (b->succs[s].eh || t >= nb0) return false;
+      if (t == hb) {
+        if (latch != UINT32_MAX) return false;
+        latch = loop[i];
+      } else if (f->blocks[t].rpo < at || f->blocks[t].rpo >= at + nl) {
+        if (xb != UINT32_MAX || f->blocks[t].rpo < at) return false;
+        xb = t;
+        from = loop[i];
+      }
+    }
+  }
+  if (xb == UINT32_MAX || latch != from || f->blocks[xb].is_pad) return false;
+  for (uint32_t z = nb0; z < nb; z++)
+    for (uint32_t s = 0; s < f->blocks[z].nsuccs; s++) {
+      uint32_t t = f->blocks[z].succs[s].target;
+      if (f->blocks[z].succs[s].eh || (t < nb0 && t != hb && t != xb)) return false;
+    }
+
+  if (f->cap_loop_head < nb) {
+    f->cap_loop_head = nb + nb / 2 + 8;
+    f->loop_head = xrealloc(f->loop_head, f->cap_loop_head * sizeof(uint32_t));
+  }
+  for (uint32_t z = nb0; z < nb; z++) {
+    Block *b = &f->blocks[z];
+    bool self = false;
+    for (uint32_t s = 0; s < b->nsuccs; s++) self |= b->succs[s].target == z;
+    b->loop_depth = pb->loop_depth + self;
+    f->loop_head[z] = self ? z : f->loop_head[pre];
+    b->diverges = f->blocks[hb].diverges;
+  }
+
+  /* the loop and the new blocks in the order the search takes them, all
+     else as if it had been there already */
+  uint32_t *w = ord_tmp(f);
+  uint32_t *post = w;             w += nb;
+  uint32_t *dstk = w;             w += 2 * ((size_t)nb + 8);
+  uint8_t *seen = (uint8_t *)w;
+  memset(seen, 1, nb0);
+  memset(seen + nb0, 0, nn);
+  for (uint32_t i = 0; i < nl; i++) seen[loop[i]] = 0;
+  uint32_t np = 0;
+  dfs_post(f, pb->succs[0].target, seen, post, &np, true, false, false, dstk, nb + 8);
+  if (np != nr) return false;
+
+  if (n + nn > f->cap_order) {
+    uint32_t cap = n + nn + (n + nn) / 4 + 8;
+    f->order = ir_grow(f, f->order, (size_t)f->cap_order * sizeof(uint32_t), (size_t)cap * sizeof(uint32_t));
+    f->cap_order = cap;
+  }
+  memmove(&f->order[at + nr], &f->order[at + nl], (size_t)(n - at - nl) * sizeof(uint32_t));
+  for (uint32_t i = 0; i < nr; i++) f->order[at + i] = post[nr - 1 - i];
+  n = f->norder = n + nn;
+  for (uint32_t i = at; i < n; i++) f->blocks[f->order[i]].rpo = i;
+
+  /* the predecessors, by number and then by edge, of the blocks that have
+     others: the new ones have the highest numbers */
+  for (uint32_t k = 0; k < 2; k++) {
+    Block *b = &f->blocks[k ? xb : hb];
+    uint32_t m = 0;
+    for (uint32_t p = 0; p < b->npreds; p++)
+      if (b->preds[p] < nb0 && b->preds[p] != pre) b->preds[m++] = b->preds[p];
+    b->npreds = m;
+  }
+  for (uint32_t z = nb0; z < nb; z++) { f->blocks[z].reachable = true; f->blocks[z].npreds = 0; }
+#define OS_PRED(t_, p_) do {                                                   \
+    Block *tb_ = &f->blocks[t_];                                               \
+    GROW(f, tb_->preds, tb_->npreds, tb_->cap_preds, uint32_t);                \
+    tb_->preds[tb_->npreds++] = (p_);                                          \
+  } while (0)
+  OS_PRED(pb->succs[0].target, pre);
+  for (uint32_t z = nb0; z < nb; z++)
+    for (uint32_t s = 0; s < f->blocks[z].nsuccs; s++) OS_PRED(f->blocks[z].succs[s].target, z);
+#undef OS_PRED
+
+  for (uint32_t i = 0; i <= nr; i++) {
+    uint32_t bi = i < nr ? f->order[at + i] : xb;
+    Block *b = &f->blocks[bi];
+    if (bi < nb0 && bi != hb && bi != xb) continue;
+    uint32_t d = REF_NONE;
+    for (uint32_t p = 0; p < b->npreds; p++) {
+      uint32_t x = b->preds[p];
+      if (f->blocks[x].rpo >= b->rpo) continue;
+      if (d == REF_NONE) { d = x; continue; }
+      while (x != d) {
+        while (f->blocks[x].rpo > f->blocks[d].rpo) x = f->blocks[x].idom;
+        while (f->blocks[d].rpo > f->blocks[x].rpo) d = f->blocks[d].idom;
+      }
+    }
+    b->idom = d;
+  }
+  dom_intervals(f, ord_tmp(f));
+  f->ord_nblocks = nb;
+  f->order_sig_valid = false;
+  return true;
+}
+
+/* everything an ordering finds, for WARMC_VERIFY_GATES */
+static uint64_t order_whole_facts(const IrFunc *f, uint32_t i) {
+  const Block *b = &f->blocks[i];
+  uint64_t h = order_facts(f, i);
+  uint64_t v[] = { b->rpo, b->dom_in, b->dom_out, b->loop_depth, b->diverges,
+                   b->reachable ? f->loop_head[i] : 0 };
+  for (uint32_t k = 0; k < sizeof v / sizeof v[0]; k++) h = (h ^ v[k]) * 1099511628211ull;
+  return h;
+}
+
+void ir_order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t *loop, uint32_t nl) {
+  pthread_once(&g_dom_check_once, dom_check_init);
+  if (!g_order_light || !order_spliced(f, nb0, pre, loop, nl)) { ir_order(f); return; }
+  g_stats.spliced_orders++;
+  if (g_order_light != 2) return;
+  uint32_t nb = f->nblocks, no = f->norder;
+  uint64_t *facts = xmalloc((nb ? nb : 1) * sizeof(uint64_t));
+  for (uint32_t i = 0; i < nb; i++) facts[i] = order_whole_facts(f, i);
+  ir_order(f);
+  if (!f->reducible || f->norder != no)
+    warmc_fatal("WARMC_VERIFY_GATES: the order spliced has %u blocks and ir_order's %u, %sreducible",
+                no, f->norder, f->reducible ? "" : "not ");
+  for (uint32_t i = 0; i < nb; i++)
+    if (facts[i] != order_whole_facts(f, i))
+      warmc_fatal("WARMC_VERIFY_GATES: the order spliced and ir_order differ on block %u of %s "
+                  "(rpo %u idom %u depth %u)", i, f->m->funcs[f->func_index].sym,
+                  f->blocks[i].rpo, f->blocks[i].idom, f->blocks[i].loop_depth);
+  xfree(facts);
+}
+
 bool ir_order_changed(IrFunc *f) {
   pthread_once(&g_dom_check_once, dom_check_init);
   if (order_sig_same(f)) return false;
@@ -1755,6 +1925,7 @@ bool ir_order_changed(IrFunc *f) {
   f->order_sig_len = order_sig_len_of(f);
   order_sig_fill(f, f->order_sig);
   f->order_sig_valid = true;
+  f->order_whole = true;
   return true;
 }
 

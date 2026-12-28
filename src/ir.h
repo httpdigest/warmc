@@ -407,6 +407,7 @@ typedef struct {
   uint32_t *thr_copies; uint32_t nthr_copies, cap_thr_copies;
   uint32_t ord_nblocks;
   bool dom_stale;
+  bool order_whole;   /* what the last ordering found is all that ir_order finds */
 
   uint32_t nlocals;
   ValType *local_types;
@@ -582,6 +583,9 @@ uint8_t *ir_rare_blocks(IrFunc *f);
 uint32_t ir_loop_header_at(const IrFunc *f, uint32_t t);
 /* ir_order, saying whether the graph had changed since the last. */
 bool ir_order_changed(IrFunc *f);
+/* ir_order after blocks, those from nb0 on, were put between block pre and
+   the header loop[0] of a loop of nl blocks */
+void ir_order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t *loop, uint32_t nl);
 bool ir_order_current(IrFunc *f);
 void ir_compact(IrFunc *f);
 void ir_path_share(const IrFunc *f, float *share);
@@ -946,6 +950,7 @@ typedef struct {
   uint64_t threaded_path; /* ways of two blocks past a test, both copied */
   uint64_t thread_orders; /* orderings after a threading made from the one before (ir_order_threaded) */
   uint64_t thread_orders_whole; /* and those made anew: a loop's header threaded, a graph not reducible */
+  uint64_t spliced_orders;      /* orderings after a loop was vectorised made from the last (ir_order_spliced) */
   uint64_t unswitched; /* loops copied for a branch on a value made before them */
   uint64_t param_compares; /* parameters found to be a compare, made again */
   uint64_t key_splits;   /* regions copied below an edge that fixes a value */
