@@ -21884,6 +21884,52 @@ static uint32_t rot_esc_cap(void) {
   return g_rot_esc_cap;
 }
 
+enum { ROT_NO_OWNER = UINT32_MAX, ROT_OWNER_UNSET = UINT32_MAX - 1 };
+
+/* Whether p, a param of loop header hb, is one of its counters: a constant
+   more or less each time round, whichever way it goes, or the same. */
+static bool rot_counter(IrFunc *f, uint32_t hb, Ref p) {
+  const Block *h = &f->blocks[hb];
+  int pi = gc_param_index(h, p);
+  if (pi < 0) return false;
+  for (uint32_t k = 0; k < h->npreds; k++) {
+    const Block *q = &f->blocks[h->preds[k]];
+    if (q->rpo < h->rpo) continue;
+    for (uint32_t s = 0; s < q->nsuccs; s++) {
+      if (q->succs[s].target != hb) continue;
+      Ref next = q->succs[s].args[pi];
+      const Inst *in = &f->insts[next];
+      uint64_t c;
+      if (next != p && !((in->op == I_ADD || in->op == I_SUB) && ir_args(f, next)[0] == p &&
+                         is_const(f, ir_args(f, next)[1], &c)))
+        return false;
+    }
+  }
+  return true;
+}
+
+/* Whether v, of a loop with header hb, is made of the loop's counters and of
+   what comes from before it (owner, rotate_one's), and of no more loads than
+   an array's length. */
+static bool rot_counted(IrFunc *f, uint32_t hb, const uint32_t *owner, Ref v, int depth) {
+  const Inst *in = &f->insts[v];
+  if (in->op == I_CONST) return true;
+  if (in->block != hb && owner[in->block] == ROT_NO_OWNER) return true;
+  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);
+  if (depth <= 0) return false;
+  switch (in->op) {
+    case I_EQ: case I_NE: case I_LTU: case I_LTS: case I_GTU: case I_GTS:
+    case I_LEU: case I_LES: case I_GEU: case I_GES: case I_EQZ:
+    case I_AND: case I_OR: case I_ADD: case I_SUB: case I_MUL: case I_SHL:
+    case I_WRAP: case I_EXTENDS: case I_EXTENDU: case I_ARRAY_LEN:
+      break;
+    default: return false;
+  }
+  for (uint32_t i = 0; i < f->insts[v].nargs; i++)
+    if (!rot_counted(f, hb, owner, ir_args(f, v)[i], depth - 1)) return false;
+  return true;
+}
+
 static bool rotate_one(IrFunc *f, uint32_t hb) {
   Block *h = &f->blocks[hb];
 #define RJ(w) do { if (warmc_getenv("WARMC_ROT_DEBUG")) fprintf(stderr, "rot %s b%u reject: %s\n", f->m->funcs[f->func_index].sym, hb, w); return false; } while (0)
@@ -21906,7 +21952,11 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
 
   for (uint32_t i = 0; i < h->ninsts; i++) {
     Inst *in = &f->insts[h->insts[i]];
-    if (!ir_has_no_effect(in) || in->nargs > 3) RJ_OP("impure/wide", in->op);
+    /* (the copy runs when the header would have, in the same order with
+       everything else: a length or a field it reads, and its trap on a null,
+       are as good there -- for (i = 0; i < a.length; i++)) */
+    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;
+    if ((!reads && !ir_has_no_effect(in)) || in->nargs > 3) RJ_OP("impure/wide", in->op);
   }
 
   uint32_t nb = f->nblocks;
@@ -21971,7 +22021,7 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
      linear in the function rather than linear times its dominator depth.  On
      a large function full of small loops that is the difference between
      minutes and seconds -- see the budget on pass_rotate. */
-  enum { NO_OWNER = UINT32_MAX, OWNER_UNSET = UINT32_MAX - 1 };
+  enum { NO_OWNER = ROT_NO_OWNER, OWNER_UNSET = ROT_OWNER_UNSET };
   uint32_t *owner = xmalloc((nb ? nb : 1) * sizeof(uint32_t));
   uint32_t *opath = xmalloc((nb ? nb : 1) * sizeof(uint32_t));
   for (uint32_t bi = 0; bi < nb; bi++) owner[bi] = OWNER_UNSET;
@@ -22039,26 +22089,49 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
     RJ("value escapes past a merge point");
   }
 
+  /* A successor other blocks lead to as well -- where a break goes, too --
+     takes the value from each of them, which makes it one the successor
+     those are past hands on in turn.  Where they leave by a test of a
+     counter: such a loop, turned round, may run in vectors.  A search
+     leaves by what it read, and its ways out lie better as they are: a
+     B-tree's scan of a node, whose key found and keys run out go on down to
+     the same child, took 5% longer (rsbench/btreemap, dfs_defer_exit). */
   for (uint32_t e = 0; e < nesc; e++) {
-    Block *t = &f->blocks[h->succs[escs[e]].target];
-    if (t->npreds != 1 || t->preds[0] != hb) { xfree(owner); RJ("successor has other predecessors"); }
+    const Block *t = &f->blocks[h->succs[escs[e]].target];
     if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }
+    for (uint32_t k = 0; k < t->npreds; k++) {
+      uint32_t q = t->preds[k];
+      if (q == hb) continue;
+      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||
+          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||
+          !rot_counted(f, hb, owner, h->term_arg, 6)) {
+        xfree(owner);
+        RJ("successor has other predecessors");
+      }
+      bool have = false;
+      for (uint32_t i = 0; i < nesc; i++) have |= esc[i] == esc[e] && escs[i] == owner[q];
+      if (have) continue;
+      if (nesc == rot_esc_cap()) { xfree(owner); RJ("too many values escape"); }
+      esc[nesc] = esc[e];
+      escs[nesc++] = owner[q];
+    }
   }
 
+  Ref escp[ROT_MAX_ESCAPES];
+  for (uint32_t e = 0; e < nesc; e++) {
+    uint32_t tb = f->blocks[hb].succs[escs[e]].target;
+    escp[e] = ir_add_param(f, tb, (ValType)f->insts[esc[e]].type);
+    for (uint32_t k = 0; k < f->blocks[tb].npreds; k++) {
+      uint32_t q = f->blocks[tb].preds[k], j = 0;
+      while (f->blocks[tb].preds[j] != q) j++;
+      if (j < k) continue;
+      for (uint32_t s = 0; s < f->blocks[q].nsuccs; s++)
+        if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);
+    }
+  }
   for (uint32_t e = 0; e < nesc; e++) {
     uint32_t s = escs[e];
-    uint32_t tb = h->succs[s].target;
-    Ref np = ir_add_param(f, tb, (ValType)f->insts[esc[e]].type);
-    h = &f->blocks[hb];
-    Edge *ed = &h->succs[s];
-    if (ed->nargs == ed->cap) {
-      uint32_t oc_ = ed->cap;
-      ed->cap = ed->cap ? ed->cap * 2 : 4;
-      ed->args = ir_grow(f, ed->args, (size_t)oc_ * sizeof(Ref),
-                          (size_t)ed->cap * sizeof(Ref));
-    }
-    ed->args[ed->nargs++] = esc[e];
-
+    Ref np = escp[e];
     for (uint32_t bi = 0; bi < nb; bi++) {
       if (bi == hb || owner[bi] != s || !f->blocks[bi].reachable) continue;
       Block *b = &f->blocks[bi];
@@ -22105,8 +22178,10 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
     if (si->op == I_CONST) { vmap[src] = src; continue; }
     Ref *sa = ir_args(f, src);
     for (uint32_t j = 0; j < si->nargs; j++) tmp[j] = vmap[sa[j]];
+    uint8_t fl = si->flags;
     vmap[src] = ir_emit(f, h2, (IrOp)si->op, (ValType)si->type, tmp, si->nargs,
                         si->imm, si->imm2);
+    f->insts[vmap[src]].flags = fl;
   }
 
   h = &f->blocks[hb];

@@ -1,0 +1,240 @@
+;; Loops tested at the top whose way out goes where a break in the body goes,
+;; too: turned round (opt.c rotate_one), the block past them takes what the
+;; loop leaves from each of its ways.  Where both tests are of the loop's
+;; counters (rot_counted): it may run in vectors then.  A search leaves by
+;; what it read, and stays as it is, its ways out laid out for that
+;; (exit_defer.wat).
+;;
+;;   counted   i < n, i < m: turned
+;;   lengths   i < a.length, i < b.length: turned
+;;   scaled    i < n, i * 4 + 8 < m: turned
+;;   away      j, 2 on a round, beside i: turned
+;;   found     a break by what was read
+;;   sought    a break by a counter, under a test at the top of what the last
+;;             round read
+;;   merged    a counter of rounds in one arm only
+;;   masked    a break by the counter's bits: no sum of it
+;;   apart     found's break with a block of its own to go to: turned
+;;   last      what the round before read, which only the code past the loop
+;;             reads: turned
+;;   either    a break with one of two numbers, one of which a jump brings
+;;   field     i < o.n, a field, of an object that may be none: turned
+;;   shrinks   the same, and every third round takes one off: turned, and
+;;             read as often as before
+;;
+;; stats -O2: rotated=8
+;; run: counted 0 5 => i32:0
+;; run: counted 5 0 => i32:0
+;; run: counted 5 9 => i32:120
+;; run: counted 9 5 => i32:120
+;; run: counted 7 7 => i32:182
+;; run: counted 40 33 => i32:1716
+;; run: lengths 0 5 => i32:0
+;; run: lengths 5 9 => i32:245
+;; run: lengths 9 5 => i32:245
+;; run: lengths 40 33 => i32:1617
+;; run: scaled 9 0 => i32:0
+;; run: scaled 9 9 => i32:32
+;; run: scaled 9 45 => i32:360
+;; run: scaled 40 73 => i32:816
+;; run: away 9 0 => i32:0
+;; run: away 9 9 => i32:160
+;; run: away 9 40 => i32:324
+;; run: found 9 0 => i32:0
+;; run: found 9 10 => i32:160
+;; run: found 9 99 => i32:324
+;; run: sought 9 0 => i32:28
+;; run: sought 9 10 => i32:198
+;; run: sought 9 99 => i32:324
+;; run: merged 9 0 => i32:0
+;; run: merged 9 3 => i32:307
+;; run: merged 9 99 => i32:1251
+;; run: masked 9 0 => i32:324
+;; run: masked 9 70 => i32:280
+;; run: masked 9 77 => i32:28
+;; run: masked 30 66 => i32:468
+;; run: apart 9 0 => i32:100000
+;; run: apart 9 10 => i32:100020
+;; run: apart 9 99 => i32:324
+;; run: last 9 0 => i32:-1000
+;; run: last 9 1 => i32:0
+;; run: last 9 5 => i32:8060
+;; run: last 5 9 => i32:8060
+;; run: last 0 9 => i32:-1000
+;; run: last 40 33 => i32:67168
+;; run: either 9 0 => i32:7000
+;; run: either 9 3 => i32:7009
+;; run: either 9 6 => i32:1036
+;; run: either 9 8 => i32:1064
+;; run: either 9 9 => i32:81
+;; run: either 5 9 => i32:25
+;; run: either 0 0 => i32:0
+;; run: field -1 => trap: null reference
+;; run: field 0 => i32:0
+;; run: field 1 => i32:1000
+;; run: field 9 => i32:9036
+;; run: shrinks -1 => trap: null reference
+;; run: shrinks 0 => i32:0
+;; run: shrinks 1 => i32:1000
+;; run: shrinks 9 => i32:7021
+;; run: shrinks 40 => i32:30435
+(module
+  (type $a (array (mut i32)))
+  (type $o (struct (field $n (mut i32)) (field $s (mut i32))))
+  (func $o (param $n i32) (result (ref null $o))
+    (if (result (ref null $o)) (i32.eq (local.get $n) (i32.const -1)) (then (ref.null $o)) (else (struct.new $o (local.get $n) (i32.const 0)))))
+  (func $field (param $o (ref null $o)) (result i32) (local $i i32)
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (struct.get $o $n (local.get $o))))
+        (i32.store (i32.const 800) (i32.add (i32.load (i32.const 800)) (local.get $i)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (i32.load (i32.const 800)) (i32.mul (local.get $i) (i32.const 1000))))
+  (func (export "field") (param $n i32) (result i32)
+    (call $field (call $o (local.get $n))))
+  (func $shrinks (param $o (ref null $o)) (result i32) (local $i i32)
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (struct.get $o $n (local.get $o))))
+        (struct.set $o $s (local.get $o) (i32.add (struct.get $o $s (local.get $o)) (local.get $i)))
+        (struct.set $o $n (local.get $o) (i32.sub (struct.get $o $n (local.get $o)) (i32.eqz (i32.rem_u (local.get $i) (i32.const 3)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (struct.get $o $s (local.get $o)) (i32.mul (local.get $i) (i32.const 1000))))
+  (func (export "shrinks") (param $n i32) (result i32)
+    (call $shrinks (call $o (local.get $n))))
+  (memory 1)
+  (func $fill (param $n i32) (local $i i32)
+    (loop $l
+      (i32.store (i32.shl (local.get $i) (i32.const 2)) (i32.shl (local.get $i) (i32.const 1)))
+      (br_if $l (i32.le_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+  (func (export "counted") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 20))))
+  (func (export "lengths") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (local $a (ref $a)) (local $b (ref $a))
+    (local.set $a (array.new $a (i32.const 6) (local.get $n)))
+    (local.set $b (array.new $a (i32.const 7) (local.get $m)))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (array.len (local.get $a))))
+        (br_if $out (i32.ge_s (local.get $i) (array.len (local.get $b))))
+        (local.set $s (i32.add (local.get $s)
+          (i32.add (array.get $a (local.get $a) (local.get $i)) (array.get $a (local.get $b) (local.get $i)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 36))))
+  (func (export "scaled") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (i32.add (i32.mul (local.get $i) (i32.const 4)) (i32.const 8)) (local.get $m)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 32))))
+  (func (export "away") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $j i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $j) (local.get $m)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (local.set $j (i32.add (local.get $j) (i32.const 2)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (i32.mul (local.get $i) (i32.const 10)) (i32.mul (local.get $j) (i32.const 9)))))
+  (func (export "found") (param $n i32) (param $k i32) (result i32) (local $i i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.eq (local.tee $x (i32.load (i32.shl (local.get $i) (i32.const 2)))) (local.get $k)))
+        (local.set $s (i32.add (local.get $s) (local.get $x)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 28))))
+  (func (export "sought") (param $n i32) (param $k i32) (result i32) (local $i i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 99))
+    (local.set $x (i32.const -1))
+    (block $out
+      (loop $l
+        (br_if $out (i32.eq (local.get $x) (local.get $k)))
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $x (i32.load (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $s (i32.add (local.get $s) (local.get $x)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 28))))
+  (func (export "merged") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $j i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $j) (local.get $m)))
+        (local.set $x (i32.load (i32.shl (i32.add (local.get $i) (local.get $j)) (i32.const 2))))
+        (if (i32.and (local.get $x) (i32.const 2))
+          (then (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                (i32.store offset=1024 (i32.const 0) (local.get $x)))
+          (else (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (i32.store offset=2048 (i32.const 0) (local.get $x))))
+        (local.set $s (i32.add (local.get $s) (local.get $x)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (i32.mul (local.get $i) (i32.const 28)) (i32.mul (local.get $j) (i32.const 77)))))
+  (func (export "masked") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.lt_u (i32.xor (local.get $i) (i32.const 77)) (local.get $m)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 28))))
+  (func (export "apart") (param $n i32) (param $k i32) (result i32) (local $i i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (if (i32.eq (local.tee $x (i32.load (i32.shl (local.get $i) (i32.const 2)))) (local.get $k))
+          (then (return (i32.add (local.get $s) (i32.const 100000)))))
+        (local.set $s (i32.add (local.get $s) (local.get $x)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $i) (i32.const 28))))
+  (func (export "last") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 99))
+    (local.set $x (i32.const -1))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $x (i32.load (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $s (i32.add (local.get $s) (i32.mul (local.get $x) (i32.const 3))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.mul (local.get $x) (i32.const 1000))))
+  (func (export "either") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32) (local $w i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (if (i32.ge_s (local.get $i) (local.get $m))
+          (then
+            (local.set $w (i32.const 1000))
+            (br_if $out (i32.gt_s (local.get $i) (i32.const 5)))
+            (local.set $w (i32.const 7000))
+            (br $out)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (local.get $w) (local.get $i)))))
