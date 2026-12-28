@@ -41,10 +41,12 @@
 ;;               again when the loop has written it, _all in rounds that make
 ;;               whole vectors; and a loop that runs past its array's end
 ;;   moves       arrays the collector moves between one loop and the next
+;;   made        an array made on the way into the loop alone, beside one that
+;;               the collector moves where it is made
 ;;   types       one object under two array types
 ;;   held rows   arrays in a struct, and in an array
 ;;
-;; stats -O2 a64: vectorised=699
+;; stats -O2 a64: vectorised=700
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-bce
 ;; flags: -O3 -fno-float-reassoc -fno-fma
@@ -1232,6 +1234,8 @@
 ;; run: within 500000 300000 => i64:7747137931835900113
 ;; run: moves 90 7 => i64:-8160875914092140066
 ;; run: moves 3000 9000 => i64:-2630894317822350822
+;; run: made 2 7 => i64:4955194059874344606
+;; run: made 1000000 9 => i64:2559073244924201120
 ;; run: types 80 0 => i64:5333690626173437292
 ;; run: types 80 1 => i64:182712792371255750
 ;; run: held 90 => i64:-6905903107913060737
@@ -6662,6 +6666,23 @@
       (local.set $a (local.get $b))
       (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
     (call $hash_i32 (local.get $a) (i64.const 0)))
+  ;; sixteen numbers made ahead of the loop that adds them to an array, on the
+  ;; way there and where one round leaves it out: the array is older, and the
+  ;; collector moves it
+  (global $kept (mut (ref null $i32)) (ref.null $i32))
+  (func (export "made") (param $r i32) (param $x i32) (result i64) (local $a (ref $i32)) (local $b (ref $i32)) (local $i i32)
+    (local.set $a (array.new $i32 (i32.const 3) (i32.const 64)))
+    (global.set $kept (local.get $a))
+    (loop $o
+      (local.set $b (array.new_fixed $i32 16 (local.get $x) (i32.const 1) (i32.const 2) (i32.const 3) (i32.const 4) (i32.const 5) (i32.const 6) (i32.const 7) (i32.const 8) (i32.const 9) (i32.const 10) (i32.const 11) (i32.const 12) (i32.const 13) (i32.const 14) (i32.const 15)))
+      (if (i32.ne (local.get $r) (i32.const 3)) (then
+        (local.set $i (i32.const 0))
+        (loop $l
+          (array.set $i32 (local.get $a) (local.get $i)
+            (i32.add (array.get $i32 (local.get $a) (local.get $i)) (array.get $i32 (local.get $b) (local.get $i))))
+          (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))))
+      (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
+    (call $hash_i32 (global.get $kept) (i64.const 0)))
   ;; one object under two array types, one the other's subtype
   (func $types (param $a (ref null $i32)) (param $b (ref null $sub)) (param $n i32) (local $i i32)
     (loop $l

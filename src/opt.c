@@ -5202,10 +5202,10 @@ static bool es_use_local(IrFunc *f, const EsObj *o, Ref v, uint32_t j, bool *ele
       return true;
     case I_ARRAY_LEN: return j == 0 && o->kind == ESK_ARRAY;
     /* Made real where its address is taken, the array would be allocated
-       behind the addresses of a call's other arrays, taken just before, and
-       an allocation is a safepoint: the collector may move those arrays
-       there, and the call finds where they were. */
-    case I_ARRAY_DATA: *elem = true; return true;
+       behind the addresses taken just before, of a call's other arrays or a
+       loop's, and an allocation is a safepoint: the collector may move those
+       arrays there, and what reads the addresses finds where they were. */
+    case I_ARRAY_DATA: case I_ELEM_PTR: *elem = true; return true;
     case I_TRAP_IF: return in->imm == TRAP_NULL_REF && in->nargs == 1;
     case I_REF_IS_NULL: case I_REF_CONVERT: return true;
     case I_REF_TEST: return es_ref_test(m, o->ti, in->imm, in->imm2) >= 0;
@@ -15569,11 +15569,11 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
                  in->op == I_MEM_FILL || in->op == I_MEM_INIT) {
 
         /* GC field entries and tracked globals survive what cannot write
-           them: the bulk memory ops and a vector store touch linear memory
-           only, and a call
-           clobbers only what its summary says it can reach -- gany means
-           unknown, so everything.  The collector itself never changes a
-           field's or a global's value, just its address. */
+           them: the bulk memory ops write linear memory only, a vector
+           store that or an array's elements, and a call clobbers only what
+           its summary says it can reach -- gany means unknown, so
+           everything.  The collector itself never changes a field's or a
+           global's value, just its address. */
         const CallFx *fx = is_call_op(in->op) ? site_effects(f, o, v) : NULL;
         uint64_t gc_clobber = 0;
         if (fx) gc_clobber = o->gcpure ? fx->gc_field_mask : ~(uint64_t)0;

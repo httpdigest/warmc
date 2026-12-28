@@ -657,6 +657,23 @@ OWN = """  ;; an element read, the loop, the element again
       (local.set $a (local.get $b))
       (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
     (call $hash_i32 (local.get $a) (i64.const 0)))
+  ;; sixteen numbers made ahead of the loop that adds them to an array, on the
+  ;; way there and where one round leaves it out: the array is older, and the
+  ;; collector moves it
+  (global $kept (mut (ref null $i32)) (ref.null $i32))
+  (func (export "made") (param $r i32) (param $x i32) (result i64) (local $a (ref $i32)) (local $b (ref $i32)) (local $i i32)
+    (local.set $a (array.new $i32 (i32.const 3) (i32.const 64)))
+    (global.set $kept (local.get $a))
+    (loop $o
+      (local.set $b (array.new_fixed $i32 16 (local.get $x)%s))
+      (if (i32.ne (local.get $r) (i32.const 3)) (then
+        (local.set $i (i32.const 0))
+        (loop $l
+          (array.set $i32 (local.get $a) (local.get $i)
+            (i32.add (array.get $i32 (local.get $a) (local.get $i)) (array.get $i32 (local.get $b) (local.get $i))))
+          (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))))
+      (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
+    (call $hash_i32 (global.get $kept) (i64.const 0)))
   ;; one object under two array types, one the other's subtype
   (func $types (param $a (ref null $i32)) (param $b (ref null $sub)) (param $n i32) (local $i i32)
     (loop $l
@@ -706,7 +723,7 @@ OWN = """  ;; an element read, the loop, the element again
       (local.set $h (call $hash_f64 (local.get $r) (local.get $h)))
       (br_if $li (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
     (local.get $h))
-"""
+""" % "".join(" (i32.const %d)" % j for j in range(1, 16))
 
 
 def own():
@@ -723,6 +740,9 @@ def own():
         out.append(("within %d %d" % (n, m), "i64:%d" % s64(digest([3 if j < n else 0 for j in range(m)], 0) + n - 1)))
     for n, r in ((90, 7), (3000, 9000)):
         out.append(("moves %d %d" % (n, r), "i64:%d" % s64(digest([x + r * (r + 1) // 2 & M32 for x in ints(n)], 0))))
+    for r, x in ((2, 7), (1000000, 9)):
+        out.append(("made %d %d" % (r, x), "i64:%d" % s64(digest(
+            [3 + (r - (r >= 3)) * (x if j == 0 else j if j < 16 else 0) & M32 for j in range(64)], 0))))
     out.append(("types 80 0", "i64:%d" % s64(digest([6 if 1 <= j <= 80 else x for j, x in enumerate(ints(90))], 0))))
     out.append(("types 80 1", "i64:%d" % s64(digest([5 + min(j, 80) if j <= 80 else 5 for j in range(90)], 0))))
     out.append(("held 90", "i64:%d" % s64(digest([x + 11 & M32 for x in ints(90)], 0))))
@@ -782,6 +802,8 @@ HEAD = """;; Vectorised loops over arrays (opt.c vectorize_one: v_elem_index, th
 ;;               again when the loop has written it, _all in rounds that make
 ;;               whole vectors; and a loop that runs past its array's end
 ;;   moves       arrays the collector moves between one loop and the next
+;;   made        an array made on the way into the loop alone, beside one that
+;;               the collector moves where it is made
 ;;   types       one object under two array types
 ;;   held rows   arrays in a struct, and in an array
 ;;
