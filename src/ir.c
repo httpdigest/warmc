@@ -1754,24 +1754,27 @@ void ir_order_threaded(IrFunc *f) {
 }
 
 /* What ir_order finds, worked out from what the last one found, where all
-   that has changed since is that blocks were put ahead of a loop: the loop
-   vectoriser's, those from nb0 on, once for each loop of a function --
-   where a whole ordering each time takes the square of their number.  pre
-   did nothing but jump to the loop's header, loop[0], and jumps to the
-   first of the new blocks now; those lead to each other, to the header, or
-   to where the loop goes when it is done.  loop[] is the whole loop, which
-   one edge goes round and one leaves, forward, both from its latch.
+   that has changed since is a loop with none inside it, and that blocks were
+   put ahead of it: the loop vectoriser's, those from nb0 on, once for each
+   loop of a function -- where a whole ordering each time takes the square of
+   their number.  pre did nothing but jump to the loop's header, loop[0], and
+   jumps to the first of the new blocks now; those lead to each other, to the
+   header, or to where the loop goes when it is done.  loop[] is the whole
+   loop, which one edge goes round, from its latch, and which is left for one
+   block alone, forward, from its latch and maybe from others; blocks it had
+   besides, as the ways of an if that is a select now, are out of reach.
 
-   A search enters the loop from pre alone and leaves it by that one edge,
-   so the loop's blocks finish after all that is past them and lie together
-   in the order, and so will the new ones with them: neither the blocks
-   ahead of them nor those behind move among themselves, as nothing the
-   search goes by has changed there.  The loops round pre are those round
-   the new blocks, and what is past the loop is dominated through the block
-   the edge leads to, the only one outside whose dominator can have been in
-   the loop.  False, and nothing done but to the new blocks, where it is not
-   such a loop; WARMC_VERIFY_GATES=1 makes a whole ordering after each and
-   compares all of it. */
+   A search enters the loop from pre alone and comes by its latch before it
+   is done with any of its blocks, and so to the one block it is left for:
+   the loop's blocks finish after all that is past them and lie together in
+   the order, and so will the new ones with them.  Neither the blocks ahead
+   of them nor those behind move among themselves, as nothing the search goes
+   by has changed there.  The loops round pre are those round the new blocks,
+   and what is past the loop is dominated through the block it is left for,
+   the only one outside whose dominator can have been in the loop.  False,
+   and nothing done but to the new blocks, where it is not such a loop;
+   WARMC_VERIFY_GATES=1 makes a whole ordering after each and compares all of
+   it. */
 static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t *loop, uint32_t nl) {
   uint32_t nb = f->nblocks, nn = nb - nb0, n = f->norder, hb = loop[0], nr = nl + nn;
   if (!f->order_whole || !f->reducible || f->dom_stale || f->ord_nblocks != nb0 || nb <= nb0 ||
@@ -1779,25 +1782,29 @@ static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t 
     return false;
   const Block *pb = &f->blocks[pre];
   if (pre >= nb0 || pb->term != T_JUMP || pb->nsuccs != 1 || pb->succs[0].target < nb0) return false;
-  uint32_t at = f->blocks[hb].rpo, xb = UINT32_MAX, latch = UINT32_MAX, from = UINT32_MAX;
-  if (pb->rpo >= at || at + nl > n || f->blocks[hb].loop_depth != pb->loop_depth + 1) return false;
+  uint32_t at = f->blocks[hb].rpo, xb = UINT32_MAX, latch = UINT32_MAX;
+  if (pb->rpo >= at || f->blocks[hb].loop_depth != pb->loop_depth + 1) return false;
+  /* the blocks the loop had */
+  uint32_t was = 0;
+  while (at + was < n && f->loop_head[f->order[at + was]] == hb) was++;
   for (uint32_t i = 0; i < nl; i++) {
     const Block *b = &f->blocks[loop[i]];
-    if (loop[i] >= nb0 || !b->reachable || b->rpo < at || b->rpo >= at + nl) return false;
+    if (loop[i] >= nb0 || !b->reachable || b->rpo < at || b->rpo >= at + was) return false;
     for (uint32_t s = 0; s < b->nsuccs; s++) {
       uint32_t t = b->succs[s].target;
       if (b->succs[s].eh || t >= nb0) return false;
       if (t == hb) {
         if (latch != UINT32_MAX) return false;
         latch = loop[i];
-      } else if (f->blocks[t].rpo < at || f->blocks[t].rpo >= at + nl) {
-        if (xb != UINT32_MAX || f->blocks[t].rpo < at) return false;
+      } else if (f->blocks[t].rpo < at || f->blocks[t].rpo >= at + was) {
+        if ((xb != UINT32_MAX && xb != t) || f->blocks[t].rpo < at) return false;
         xb = t;
-        from = loop[i];
       }
     }
   }
-  if (xb == UINT32_MAX || latch != from || f->blocks[xb].is_pad) return false;
+  if (xb == UINT32_MAX || latch == UINT32_MAX || f->blocks[xb].is_pad) return false;
+  const Block *lb = &f->blocks[latch];
+  if (lb->nsuccs != 2 || (lb->succs[0].target != xb && lb->succs[1].target != xb)) return false;
   for (uint32_t z = nb0; z < nb; z++)
     for (uint32_t s = 0; s < f->blocks[z].nsuccs; s++) {
       uint32_t t = f->blocks[z].succs[s].target;
@@ -1825,29 +1832,45 @@ static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t 
   uint8_t *seen = (uint8_t *)w;
   memset(seen, 1, nb0);
   memset(seen + nb0, 0, nn);
-  for (uint32_t i = 0; i < nl; i++) seen[loop[i]] = 0;
+  for (uint32_t i = 0; i < was; i++) seen[f->order[at + i]] = 0;
   uint32_t np = 0;
   dfs_post(f, pb->succs[0].target, seen, post, &np, true, false, false, dstk, nb + 8);
   if (np != nr) return false;
+  for (uint32_t i = 0; i < was; i++) {
+    Block *b = &f->blocks[f->order[at + i]];
+    if (seen[f->order[at + i]]) continue;
+    b->reachable = false;
+    b->rpo = b->idom = f->loop_head[f->order[at + i]] = UINT32_MAX;
+    b->loop_depth = b->npreds = 0;
+    b->diverges = b->term != T_RETURN;
+  }
 
   if (n + nn > f->cap_order) {
     uint32_t cap = n + nn + (n + nn) / 4 + 8;
     f->order = ir_grow(f, f->order, (size_t)f->cap_order * sizeof(uint32_t), (size_t)cap * sizeof(uint32_t));
     f->cap_order = cap;
   }
-  memmove(&f->order[at + nr], &f->order[at + nl], (size_t)(n - at - nl) * sizeof(uint32_t));
+  memmove(&f->order[at + nr], &f->order[at + was], (size_t)(n - at - was) * sizeof(uint32_t));
   for (uint32_t i = 0; i < nr; i++) f->order[at + i] = post[nr - 1 - i];
-  n = f->norder = n + nn;
+  n = f->norder = n - was + nr;
   for (uint32_t i = at; i < n; i++) f->blocks[f->order[i]].rpo = i;
 
   /* the predecessors, by number and then by edge, of the blocks that have
-     others: the new ones have the highest numbers */
+     others: the new ones have the highest numbers, and the loop's own go by
+     theirs */
   for (uint32_t k = 0; k < 2; k++) {
     Block *b = &f->blocks[k ? xb : hb];
     uint32_t m = 0;
     for (uint32_t p = 0; p < b->npreds; p++)
       if (b->preds[p] < nb0 && b->preds[p] != pre) b->preds[m++] = b->preds[p];
     b->npreds = m;
+  }
+  uint32_t *own = dstk;
+  for (uint32_t i = 0; i < nl; i++) {
+    uint32_t k = i;
+    for (; k && own[k - 1] > loop[i]; k--) own[k] = own[k - 1];
+    own[k] = loop[i];
+    if (loop[i] != hb) f->blocks[loop[i]].npreds = 0;
   }
   for (uint32_t z = nb0; z < nb; z++) { f->blocks[z].reachable = true; f->blocks[z].npreds = 0; }
 #define OS_PRED(t_, p_) do {                                                   \
@@ -1856,6 +1879,11 @@ static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t 
     tb_->preds[tb_->npreds++] = (p_);                                          \
   } while (0)
   OS_PRED(pb->succs[0].target, pre);
+  for (uint32_t i = 0; i < nl; i++)
+    for (uint32_t s = 0; s < f->blocks[own[i]].nsuccs; s++) {
+      uint32_t t = f->blocks[own[i]].succs[s].target;
+      if (t != hb && t != xb) OS_PRED(t, own[i]);
+    }
   for (uint32_t z = nb0; z < nb; z++)
     for (uint32_t s = 0; s < f->blocks[z].nsuccs; s++) OS_PRED(f->blocks[z].succs[s].target, z);
 #undef OS_PRED
@@ -1863,7 +1891,6 @@ static bool order_spliced(IrFunc *f, uint32_t nb0, uint32_t pre, const uint32_t 
   for (uint32_t i = 0; i <= nr; i++) {
     uint32_t bi = i < nr ? f->order[at + i] : xb;
     Block *b = &f->blocks[bi];
-    if (bi < nb0 && bi != hb && bi != xb) continue;
     uint32_t d = REF_NONE;
     for (uint32_t p = 0; p < b->npreds; p++) {
       uint32_t x = b->preds[p];
