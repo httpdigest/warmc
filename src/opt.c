@@ -19564,21 +19564,22 @@ static bool inst_hoistable(IrFunc *f, Ref v, bool reach_mem, bool reach_any,
      proof, and past the header's always-reached stretch that proof may be
      a guard inside the loop -- the access in the non-null arm of a test --
      so there it moves only where the preheader answers the same checks
-     (gc_checks_hold_at).  Kotlin's joinToString read a vtable from null. */
+     (gc_checks_hold_at).  Kotlin's joinToString read a vtable from null.
+     One it still carries is no more in the way there: rotation leaves the
+     length a loop ends by with its null check behind the body's writes, and
+     a copy of the two ahead of the loop. */
   if (gcpure && (in->op == I_ARRAY_LEN || in->op == I_FIELD_GET ||
                  in->op == I_ARRAY_GET)) {
-    if (gc_op_traps(in) && !reach_any) return false;
-    if (!reach_any) {
-      for (uint32_t j = 0; j < in->nargs; j++)
-        if (inloop[f->insts[ir_args(f, v)[j]].block]) return false;
-      if (!gc_checks_hold_at(f, v, preheader)) return false;
-    }
-    if (in->op == I_ARRAY_LEN) return true;
-    if (in->op == I_FIELD_GET)
-      return gc_field_immutable(f, v) ||
-             !(lf->gc_field_set_mask & gc_off_bit(in->imm));
-    return gc_array_elem_immutable(f->m, (uint32_t)in->imm) ||
-           !lf->gc_array_clobber;
+    if (in->op == I_FIELD_GET && !gc_field_immutable(f, v) &&
+        (lf->gc_field_set_mask & gc_off_bit(in->imm)))
+      return false;
+    if (in->op == I_ARRAY_GET && !gc_array_elem_immutable(f->m, (uint32_t)in->imm) &&
+        lf->gc_array_clobber)
+      return false;
+    if (reach_any) return true;
+    for (uint32_t j = 0; j < in->nargs; j++)
+      if (inloop[f->insts[ir_args(f, v)[j]].block]) return false;
+    return gc_checks_hold_at(f, v, preheader);
   }
 
   if (in->type == 0 && !reach_any) return false;
