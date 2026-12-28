@@ -1182,7 +1182,7 @@ void warmc_table_copy(WarmInstance *v, u64 dst, u64 src, u64 n, u32 dt, u32 st) 
     for (u64 i = n; i > 0; i--) D->entries[dst + i - 1] = S->entries[src + i - 1];
   else
     for (u64 i = 0; i < n; i++) D->entries[dst + i] = S->entries[src + i];
-  if (n) gc_mark_copied((u64 *)&D->entries[dst], n);
+  gc_mark_copied((u64 *)&D->entries[dst], n);
 }
 
 static void *elem_item(Instance *in, u32 k) {
@@ -4288,8 +4288,8 @@ static u64 gc_load(u64 *slot) {
   return warmc_gc_load_barrier(v, slot);
 }
 
-static void gc_mark_copied(u64 *dst, u64 n) {
-  if (ST->gc_phase != GCPH_MARK) return;
+/* (out of line: a copy while nothing is marked needs no frame) */
+static __attribute__((noinline)) void gc_mark_copied_now(u64 *dst, u64 n) {
   for (u64 i = 0; i < n; i++) {
     u64 v = dst[i];
     if (!(v & ST->gc_badmask)) continue;
@@ -4298,6 +4298,10 @@ static void gc_mark_copied(u64 *dst, u64 n) {
     dst[i] = h;
     gc_mark_ref(h);
   }
+}
+
+static void gc_mark_copied(u64 *dst, u64 n) {
+  if (ST->gc_phase == GCPH_MARK && n) gc_mark_copied_now(dst, n);
 }
 
 static void gc_assist_if_late(void) {
@@ -4505,6 +4509,54 @@ static void arr_store(u8 *at, u32 width, u64 lo, u64 hi) {
   }
 }
 
+/* n elements of width bytes from at, each lo, or of 16 bytes lo and hi.  A
+   reference is stored whole, whatever thread reads it: as eight bytes, or as
+   one half of sixteen, which no processor warmc knows tears. */
+static void arr_fill(u8 *at, u32 width, u64 n, u64 lo, u64 hi) {
+  u64 w[2] = { lo, hi }, left = n * width;
+  if (width == 1) w[0] = (u8)lo * 0x0101010101010101ull;
+  if (width == 2) w[0] = (u16)lo * 0x0001000100010001ull;
+  if (width == 4) w[0] = (u32)lo * 0x0000000100000001ull;
+  if (width < 16) w[1] = w[0];
+  v16 v;
+  __builtin_memcpy(&v, w, 16);
+  for (; left >= 64; at += 64, left -= 64) {
+    __builtin_memcpy(at, &v, 16);      __builtin_memcpy(at + 16, &v, 16);
+    __builtin_memcpy(at + 32, &v, 16); __builtin_memcpy(at + 48, &v, 16);
+  }
+  for (; left >= 16; at += 16, left -= 16) __builtin_memcpy(at, &v, 16);
+  for (; left; at += width, left -= width) arr_store(at, width, lo, hi);
+}
+
+/* Moves n references from s to d, whose places may overlap: each whole, as
+   arr_fill stores them.  Seven or fewer, or what eights leave over, are all
+   read before any is written, those in the middle twice. */
+static void ref_move(u64 *d, const u64 *s, u64 n) {
+  v16 a, b, c, e;
+#define REF4(op, at) do { op(a, at); op(b, (at) + 2); } while (0)
+#define REF8(op, at) do { REF4(op, at); op(c, (at) + 4); op(e, (at) + 6); } while (0)
+#define RD(v, at) __builtin_memcpy(&v, (at), 16)
+#define WR(v, at) __builtin_memcpy((at), &v, 16)
+  if (d < s) {
+    for (; n >= 8; d += 8, s += 8, n -= 8) { REF8(RD, s); REF8(WR, d); }
+  } else {
+    while (n >= 8) { n -= 8; REF8(RD, s + n); REF8(WR, d + n); }
+  }
+  if (n >= 4) {
+    REF4(RD, s); RD(c, s + n - 4); RD(e, s + n - 2);
+    REF4(WR, d); WR(c, d + n - 4); WR(e, d + n - 2);
+  } else if (n >= 2) {
+    RD(a, s); RD(b, s + n - 2);
+    WR(a, d); WR(b, d + n - 2);
+  } else if (n) {
+    __atomic_store_n(d, *s, __ATOMIC_RELAXED);
+  }
+#undef REF4
+#undef REF8
+#undef RD
+#undef WR
+}
+
 static u8 *arr_data(const GcTypeInfo *ti, void *a) {
   return (u8 *)(uptr)GC_CANON((u64)(uptr)a) + ti->hdr_size;
 }
@@ -4529,9 +4581,7 @@ static void *rt_array_new_fill(WarmInstance *vm, u32 type_index, u64 len,
   u8 *a = (u8 *)gc_alloc(id, ti, len * (u64)ti->body_size, len);
   if (ti->elem_is_ref) warmc_gc_release(&hold);
 
-  if (lo | hi)
-    for (u64 i = 0; i < len; i++)
-      arr_store(arr_data(ti, a) + i * ti->body_size, ti->body_size, lo, hi);
+  if (lo | hi) arr_fill(arr_data(ti, a), ti->body_size, len, lo, hi);
   return a;
 }
 
@@ -4549,8 +4599,7 @@ void warmc_array_fill(WarmInstance *vm, u32 type_index, void *a, u32 idx,
   u32 id;
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
   arr_range(a, idx, n);
-  for (u32 i = 0; i < n; i++)
-    arr_store(arr_data(ti, a) + (u64)(idx + i) * ti->body_size, ti->body_size, lo, hi);
+  arr_fill(arr_data(ti, a) + (u64)idx * ti->body_size, ti->body_size, n, lo, hi);
 }
 
 void warmc_array_copy(WarmInstance *vm, u32 type_index, void *d, u32 di,
@@ -4564,9 +4613,8 @@ void warmc_array_copy(WarmInstance *vm, u32 type_index, void *d, u32 di,
 
   if (ti->elem_is_ref) {
     u64 *dw = (u64 *)dp + di, *sw = (u64 *)sp + si;
-    if (dw <= sw) for (u32 i = 0; i < n; i++) dw[i] = sw[i];
-    else for (u32 i = n; i > 0; i--) dw[i - 1] = sw[i - 1];
-    if (n) gc_mark_copied(dw, n);
+    ref_move(dw, sw, n);
+    gc_mark_copied(dw, n);
     return;
   }
 
