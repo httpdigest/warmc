@@ -18,11 +18,16 @@
 ;;   last      what the round before read, which only the code past the loop
 ;;             reads: turned
 ;;   either    a break with one of two numbers, one of which a jump brings
+;;   which     one of two objects: both ways of one branch lead there: turned
+;;   stored    a break that stores first: the jump behind it is no test
+;;   few       six values of the last round that only the code past the loop
+;;             reads, each brought there from both ways out: turned
+;;   many      seven: more than rotation hands on (WARMC_ROT_ESC)
 ;;   field     i < o.n, a field, of an object that may be none: turned
 ;;   shrinks   the same, and every third round takes one off: turned, and
 ;;             read as often as before
 ;;
-;; stats -O2: rotated=8
+;; stats -O2: rotated=11
 ;; run: counted 0 5 => i32:0
 ;; run: counted 5 0 => i32:0
 ;; run: counted 5 9 => i32:120
@@ -69,6 +74,38 @@
 ;; run: either 9 9 => i32:81
 ;; run: either 5 9 => i32:25
 ;; run: either 0 0 => i32:0
+;; run: which 9 0 => i32:7000
+;; run: which 9 3 => i32:7009
+;; run: which 9 6 => i32:1036
+;; run: which 9 8 => i32:1064
+;; run: which 9 9 => i32:81
+;; run: which 5 9 => i32:25
+;; run: which 0 0 => i32:0
+;; run: which 40 33 => i32:2089
+;; run: stored 9 0 => i32:100
+;; run: stored 9 3 => i32:112
+;; run: stored 9 6 => i32:142
+;; run: stored 9 8 => i32:172
+;; run: stored 9 9 => i32:81
+;; run: stored 5 9 => i32:25
+;; run: stored 0 0 => i32:0
+;; run: stored 40 33 => i32:1222
+;; run: few 9 0 => i32:0
+;; run: few 9 3 => i32:2150367
+;; run: few 9 6 => i32:2973930
+;; run: few 9 8 => i32:3522982
+;; run: few 9 9 => i32:3797511
+;; run: few 5 9 => i32:2699407
+;; run: few 0 0 => i32:0
+;; run: few 40 33 => i32:10386807
+;; run: many 9 0 => i32:0
+;; run: many 9 3 => i32:16974141
+;; run: many 9 6 => i32:22738962
+;; run: many 9 8 => i32:26582186
+;; run: many 9 9 => i32:28503801
+;; run: many 5 9 => i32:20817353
+;; run: many 0 0 => i32:0
+;; run: many 40 33 => i32:74623161
 ;; run: field -1 => trap: null reference
 ;; run: field 0 => i32:0
 ;; run: field 1 => i32:1000
@@ -237,4 +274,78 @@
         (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $l)))
-    (i32.add (local.get $s) (i32.add (local.get $w) (local.get $i)))))
+    (i32.add (local.get $s) (i32.add (local.get $w) (local.get $i))))
+  (func $which (param $n i32) (param $m i32) (param $w (ref null $o)) (param $p (ref null $o)) (param $q (ref null $o)) (result i32)
+    (local $i i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (if (i32.ge_s (local.get $i) (local.get $m))
+          (then
+            (local.set $w (local.get $p))
+            (br_if $out (i32.gt_s (local.get $i) (i32.const 5)))
+            (local.set $w (local.get $q))
+            (br $out)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (struct.get $o $n (local.get $w)) (local.get $i))))
+  (table 1 funcref) (elem (i32.const 0) $which)
+  (func (export "which") (param $n i32) (param $m i32) (result i32)
+    (call_indirect (param i32 i32 (ref null $o) (ref null $o) (ref null $o)) (result i32)
+      (local.get $n) (local.get $m) (call $o (i32.const 0)) (call $o (i32.const 1000)) (call $o (i32.const 7000)) (i32.const 0)))
+  (func (export "stored") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (call $fill (i32.const 99))
+    (i32.store offset=1024 (i32.const 0) (i32.const 0))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (if (i32.ge_s (local.get $i) (local.get $m))
+          (then (i32.store offset=1024 (i32.const 0) (i32.add (local.get $i) (i32.const 100))) (br $out)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (i32.load offset=1024 (i32.const 0)) (local.get $i))))
+  (func (export "few") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (local $a i32) (local $b i32) (local $c i32) (local $d i32) (local $e i32) (local $f i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $a (i32.load offset=4 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $b (i32.load offset=8 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $c (i32.load offset=12 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $d (i32.load offset=16 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $e (i32.load offset=20 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $f (i32.load offset=24 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $seven (i32.add (local.get $s) (local.get $i))
+      (local.get $a) (local.get $b) (local.get $c) (local.get $d) (local.get $e) (local.get $f) (i32.const 0)))
+  (func (export "many") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32)
+    (local $a i32) (local $b i32) (local $c i32) (local $d i32) (local $e i32) (local $f i32) (local $g i32)
+    (call $fill (i32.const 99))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (br_if $out (i32.ge_s (local.get $i) (local.get $m)))
+        (local.set $a (i32.load offset=4 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $b (i32.load offset=8 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $c (i32.load offset=12 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $d (i32.load offset=16 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $e (i32.load offset=20 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $f (i32.load offset=24 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $g (i32.load offset=28 (i32.shl (local.get $i) (i32.const 2))))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (call $seven (i32.add (local.get $s) (local.get $i))
+      (local.get $a) (local.get $b) (local.get $c) (local.get $d) (local.get $e) (local.get $f) (local.get $g)))
+  (func $seven (param $s i32) (param $a i32) (param $b i32) (param $c i32) (param $d i32) (param $e i32) (param $f i32) (param $g i32) (result i32)
+    (i32.add (local.get $s) (i32.mul (i32.const 7) (i32.add (local.get $a) (i32.mul (i32.const 7) (i32.add (local.get $b)
+      (i32.mul (i32.const 7) (i32.add (local.get $c) (i32.mul (i32.const 7) (i32.add (local.get $d)
+      (i32.mul (i32.const 7) (i32.add (local.get $e) (i32.mul (i32.const 7) (i32.add (local.get $f)
+      (i32.mul (i32.const 7) (local.get $g)))))))))))))))))

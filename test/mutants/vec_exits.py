@@ -77,7 +77,15 @@ M = {
 ''', ''),
  'rot_first_edge': m('        if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);\n',
                      '        if (f->blocks[q].succs[s].target == tb) { edge_push_arg_at(f, q, s, esc[e]); break; }\n'),
+ 'rot_twice': m("      if (have) continue;\n      if (nesc == rot_esc_cap()) { xfree(owner);", "      if (nesc == rot_esc_cap()) { xfree(owner);"),
  # (which loops are turned)
+ 'rot_length': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_FIELD_GET;\n'),
+ 'rot_field': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_ARRAY_LEN;\n'),
+ 'rot_jump': m('owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||', 'owner[q] == NO_OWNER ||'),
+ 'rot_cap': m('      if (nesc == rot_esc_cap()) { xfree(owner); RJ("too many values escape"); }\n', ''),
+ 'rot_outside': m('      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||', '      if (f->blocks[q].term != T_BRIF ||'),
+ 'rot_pad': m('    if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }\n', ''),
+ 'rot_flags': m('    f->insts[vmap[src]].flags = fl;\n', '    (void)fl;\n'),
  'rot_search': m("          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||\n", ''),
  'rot_header': m("          !rot_counted(f, hb, owner, h->term_arg, 6)) {\n", '          0) {\n'),
  'rot_any_param': m('  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n', '  if (in->op == I_PARAM) return true;\n'),
@@ -94,8 +102,10 @@ M = {
 }
 EQUIVALENT = {
  'limit_signed': 'only a loop of more than 2^31 rounds could tell',
+ 'rot_outside': 'both of a header\'s ways lead to such a block only round a cycle entered at two places, whose blocks take what it computes as parameters',
+ 'rot_pad': 'a block that branches two ways has no handler\'s way out, and only such a way leads to a pad',
+ 'rot_flags': 'only calls and the loads of vectors have flags, and no header that is turned holds one',
  'into_merge': 'what a test goes on to in the loop has other ways in only where a branch went round the test, and no arm holds one',
- 'rot_first_edge': 'a branch whose two ways lead to one block, with other values, would be a select by then',
 }
 SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_exits', 'rot_shared', 'ref_moves', 'exit_defer', 'bce_version_merge'], {}),
           ('cases', ['./test/run_tests.sh'], {'WARMC_FLAGS': '-O2'}))
