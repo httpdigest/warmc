@@ -27303,7 +27303,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   uint32_t redsets[VEC_MAX_RED];
   bool redless[VEC_MAX_RED][VEC_MAX_SETS];
   /* a min/max reduction's compares and which arm of its selects the element
-     is on, by lane, for an index carried beside it */
+     is on, by lane, for an index carried beside it: only of one that takes
+     the lanes' elements in their order, the first lane's first */
   Ref redcmp[VEC_MAX_RED][VEC_MAX_MEMB];
   bool redtt[VEC_MAX_RED][VEC_MAX_MEMB];
   uint32_t pdef[16], npdef = 0;
@@ -27411,7 +27412,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
         if (s == sets) VREJ("reduction terms do not line up");
         ord[s * k + (uint32_t)l] = redterm[nred][t];
         /* (an index kept beside the one term's min or max: see below) */
-        if (is_mm) { redcmp[nred][l] = sets == 1 ? mmcmp[t] : REF_NONE; redtt[nred][l] = tsd[t]; }
+        const bool inorder = sets == 1 && (uint32_t)l == k - 1 - t;
+        if (is_mm) { redcmp[nred][l] = inorder ? mmcmp[t] : REF_NONE; redtt[nred][l] = tsd[t]; }
         got[s * k + (uint32_t)l] = 1;
         redless[nred][s] = tless[t];
         held[s]++;
@@ -27553,10 +27555,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     }
     if (nt != k) VREJ("index reduction chain length");
 
-    /* the min/max reduction the compares belong to, lane by lane */
+    /* the min/max reduction the compares belong to, lane by lane, and the
+       index takes its places in the order of the lanes too: of two equal
+       elements the one the scalar loop looks at first is the one at the
+       lower position */
     uint32_t r = 0xffffffffu, lof[VEC_MAX_MEMB];
-    uint8_t got[VEC_MAX_MEMB];
-    memset(got, 0, sizeof got);
     for (uint32_t t = 0; t < nt; t++) {
       uint32_t hr = 0xffffffffu, hl = 0;
       for (uint32_t rr = 0; rr < nred && hr == 0xffffffffu; rr++) {
@@ -27566,9 +27569,9 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       }
       if (hr == 0xffffffffu || (r != 0xffffffffu && hr != r))
         VREJ("index reduction compare");
-      if (got[hl] || side[t] != redtt[hr][hl] || side[t] != side[0])
-        VREJ("index reduction arms");
-      r = hr; got[hl] = 1; lof[t] = hl;
+      if (hl != nt - 1 - t) VREJ("index reduction order");
+      if (side[t] != redtt[hr][hl] || side[t] != side[0]) VREJ("index reduction arms");
+      r = hr; lof[t] = hl;
     }
     uint16_t cop = f->insts[cnd[0]].op;
     bool ltm = ir_args(f, cnd[0])[0] == redterm[r][lof[0]];

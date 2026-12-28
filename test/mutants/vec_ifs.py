@@ -90,6 +90,8 @@ M = {
  'narrow_from_unsigned': m('          : redvop[r] == I_VUMIN ? 2 * top - 1 : 0;\n', '          : redvop[r] == I_VUMIN ? top - 1 : 0;\n'),
  'narrow_sign': m('        if (redsigned[ri] && width < 4)\n', '        if (0)\n'),
  'narrow_wide': m('vemit(f, vexit, redsigned[ri] ? I_EXTENDS : I_EXTENDU, VT_I64, red,', 'vemit(f, vexit, I_EXTENDU, VT_I64, red,'),
+ 'place_best_order': m('        const bool inorder = sets == 1 && (uint32_t)l == k - 1 - t;\n', '        const bool inorder = sets == 1;\n'),
+ 'place_order': m('      if (hl != nt - 1 - t) VREJ("index reduction order");\n', ''),
  'narrow_place': m('        if (!v_is_minmax_op(redop[rr]) || rednarrow[rr]) continue;\n', '        if (!v_is_minmax_op(redop[rr])) continue;\n'),
  'best_one_lane': m('      for (uint32_t l = 0; l < 2; l++)\n        best = v_scalar_minmax(', '      for (uint32_t l = 0; l < 1; l++)\n        best = v_scalar_minmax('),
  'low_not': m('      if (not) m = vemit(f, c->vbody, I_VNOT, VT_V128, m, REF_NONE, 0, VLANE_I64);\n', ''),

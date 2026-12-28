@@ -21,6 +21,8 @@
 ;;   cond_*      two compares, both or either, their opposites, and values
 ;;               that are no compare; store_* the same for what is written
 ;;   pair_*      two elements a round
+;;   round_*     a round that fills a vector, or half of one
+;;   limit_*     a number of the loop's compared in lanes of two widths
 ;;   less* terms_*
 ;;               no ifs: differences, and several terms for each lane
 ;;   not_*       what is no reduction
@@ -33,7 +35,7 @@
 ;; sum of some is an and or a bic, one vector serves each number, and a loop
 ;; that is not vectorised keeps its branches.
 ;;
-;; stats -O2 a64: vectorised=332
+;; stats -O2 a64: vectorised=340
 ;; shape: count_w \sand\.16b\s=0
 ;; shape: count_w \ssub\.4s\s=5
 ;; shape: count_w_ne \ssub\.4s\s=5
@@ -486,6 +488,8 @@
 ;; run: count_low 62 71 3 0 0 => i64:7657160067087794624
 ;; run: count_low_not 0 36 0 1 7 => i64:8501513385243021687
 ;; run: count_low_ne 0 36 0 1 7 => i64:5786873750032013334
+;; run: some_by_low 0 36 0 0 0 => i64:-1352823723246500023
+;; run: some_by_low 62 71 3 0 0 => i64:6101522013404537784
 ;; run: some_low 0 36 0 0 0 => i64:3699182082376313241
 ;; run: some_low 62 71 3 0 0 => i64:6818812257986428727
 ;; run: some_low_either 0 36 0 1 7 => i64:-2812325670622228687
@@ -854,6 +858,45 @@
 ;; run: pair_less 62 71 3 0 0 => i64:6010193571376895723
 ;; run: pair_twice 0 36 0 0 0 => i64:-2773898585361269861
 ;; run: pair_twice 62 71 3 0 0 => i64:7375257252102084076
+;; run: pair_place 0 36 0 0 -1 => i64:1084598110902916563
+;; run: pair_place 0 9 44 0 -1 => i64:-5563563481076920363
+;; run: pair_place 1 20 25 0 1 => i64:-7504617131924687199
+;; run: pair_place 1 5 0 0 3 => i64:-2236848011302038861
+;; run: pair_place_last 0 36 0 0 -1 => i64:-6354786317386431411
+;; run: pair_place_last 0 9 44 0 -1 => i64:3485923710426689310
+;; run: pair_place_last 1 20 25 0 1 => i64:-7500003031151062861
+;; run: pair_place_last 1 5 0 0 3 => i64:-2236848011302038861
+;; run: pair_place_back 0 36 0 0 -1 => i64:3780499344522160305
+;; run: pair_place_back 0 9 44 0 -1 => i64:-5563563481076920363
+;; run: pair_place_back 1 20 25 0 1 => i64:-1754766341481865003
+;; run: pair_place_back 1 5 0 0 3 => i64:-2236848011302038861
+;; run: pair_place_vals 0 36 0 0 -1 => i64:3780499344522160305
+;; run: pair_place_vals 0 9 44 0 -1 => i64:-5563563481076920363
+;; run: pair_place_vals 1 20 25 0 1 => i64:-1754766341481865003
+;; run: pair_place_vals 1 5 0 0 3 => i64:-2236848011302038861
+;; run: pair_place_idx 0 36 0 0 -1 => i64:1084598110902916563
+;; run: pair_place_idx 0 9 44 0 -1 => i64:-2656594732088501220
+;; run: pair_place_idx 1 20 25 0 1 => i64:-7504617131924687199
+;; run: pair_place_idx 1 5 0 0 3 => i64:-2236848011302038861
+;; run: round_bytes 0 36 0 0 0 => i64:-4021497162397397182
+;; run: round_bytes 62 71 3 0 0 => i64:4090626330907208392
+;; run: round_halves 0 36 0 0 0 => i64:6577209761427082846
+;; run: round_halves 62 71 3 0 0 => i64:-2300455901601212904
+;; run: round_half 0 36 0 0 0 => i64:-4147959266844144192
+;; run: round_half 62 71 3 0 0 => i64:1709695917549654059
+;; run: limit_bytes 62 71 3 100 0 => i64:4368861501827467540
+;; run: limit_bytes 62 71 3 300 0 => i64:-8596360052781423625
+;; run: limit_bytes 62 71 3 255 0 => i64:-8596360052781423625
+;; run: limit_bytes 62 71 3 256 0 => i64:-8596360052781423625
+;; run: limit_bytes 62 71 3 -1 0 => i64:-8596360052781423625
+;; run: limit_signed 62 71 3 100 0 => i64:571934627113107611
+;; run: limit_signed 62 71 3 300 0 => i64:-3542326168025391369
+;; run: limit_signed 62 71 3 -300 0 => i64:3396963199503426612
+;; run: limit_signed 62 71 3 -128 0 => i64:5013042402451383452
+;; run: limit_halves 62 71 3 30000 0 => i64:-8431219424192150002
+;; run: limit_halves 62 71 3 70000 0 => i64:931618845596444722
+;; run: limit_halves 62 71 3 65535 0 => i64:931618845596444722
+;; run: limit_halves 62 71 3 65536 0 => i64:931618845596444722
 ;; run: less 0 36 0 0 0 => i64:4582526757768692107
 ;; run: less 62 71 3 0 0 => i64:-3629450122910335768
 ;; run: less_wide 0 40 0 0 5 => i64:-9063292137507434094
@@ -4446,6 +4489,26 @@
       (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
       (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
     (call $written (local.get $h)))
+  (func $some_by_low (export "some_by_low") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i64) (local $c i32) (local $v i64) (local $w i64) (local $u i64)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (local.get $e))
+      (local.set $c (i32.const 0))
+      (local.set $u (i64.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i64.load offset=1024 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))))
+        (if (i32.lt_u (i32.add (i32.wrap_i64 (local.get $v)) (i32.const 5)) (i32.const 1073741824)) (then (local.set $s (i64.add (local.get $s) (local.get $v)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (local.get $s)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
   (func $some_low (export "some_low") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
     (local $h i64) (local $i i32) (local $k i64) (local $s i32) (local $c i32) (local $v i64) (local $w i64) (local $u i32)
     (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
@@ -8015,6 +8078,277 @@
         (if (i32.gt_s (local.get $w) (local.get $k)) (then (local.set $s (i32.sub (local.get $s) (local.get $w)))))
         (local.set $s (i32.add (local.get $s) (i32.xor (local.get $v) (i32.const 5))))
         (local.set $s (i32.add (local.get $s) (i32.xor (local.get $w) (i32.const 5))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $pair_place (export "pair_place") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.shr_u (i32.load offset=4096 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $w (i32.shr_u (i32.load offset=4100 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $s (select (local.get $v) (local.get $s) (local.tee $v (i32.gt_s (local.get $v) (local.get $s)))))
+        (local.set $s (select (local.get $w) (local.get $s) (local.tee $w (i32.gt_s (local.get $w) (local.get $s)))))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 0)) (local.get $c) (local.get $v)))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 1)) (local.get $c) (local.get $w)))
+        (local.set $u (i32.add (local.get $u) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $pair_place_last (export "pair_place_last") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.shr_u (i32.load offset=4096 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $w (i32.shr_u (i32.load offset=4100 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $s (select (local.get $v) (local.get $s) (local.tee $v (i32.ge_s (local.get $v) (local.get $s)))))
+        (local.set $s (select (local.get $w) (local.get $s) (local.tee $w (i32.ge_s (local.get $w) (local.get $s)))))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 0)) (local.get $c) (local.get $v)))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 1)) (local.get $c) (local.get $w)))
+        (local.set $u (i32.add (local.get $u) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $pair_place_back (export "pair_place_back") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.shr_u (i32.load offset=4096 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $w (i32.shr_u (i32.load offset=4100 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $s (select (local.get $w) (local.get $s) (local.tee $w (i32.gt_s (local.get $w) (local.get $s)))))
+        (local.set $s (select (local.get $v) (local.get $s) (local.tee $v (i32.gt_s (local.get $v) (local.get $s)))))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 1)) (local.get $c) (local.get $w)))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 0)) (local.get $c) (local.get $v)))
+        (local.set $u (i32.add (local.get $u) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $pair_place_vals (export "pair_place_vals") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.shr_u (i32.load offset=4096 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $w (i32.shr_u (i32.load offset=4100 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $s (select (local.get $w) (local.get $s) (local.tee $w (i32.gt_s (local.get $w) (local.get $s)))))
+        (local.set $s (select (local.get $v) (local.get $s) (local.tee $v (i32.gt_s (local.get $v) (local.get $s)))))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 0)) (local.get $c) (local.get $v)))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 1)) (local.get $c) (local.get $w)))
+        (local.set $u (i32.add (local.get $u) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $pair_place_idx (export "pair_place_idx") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.shr_u (i32.load offset=4096 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $w (i32.shr_u (i32.load offset=4100 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 30)))
+        (local.set $s (select (local.get $v) (local.get $s) (local.tee $v (i32.gt_s (local.get $v) (local.get $s)))))
+        (local.set $s (select (local.get $w) (local.get $s) (local.tee $w (i32.gt_s (local.get $w) (local.get $s)))))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 1)) (local.get $c) (local.get $w)))
+        (local.set $c (select (i32.add (local.get $u) (i32.const 0)) (local.get $c) (local.get $v)))
+        (local.set $u (i32.add (local.get $u) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $round_bytes (export "round_bytes") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (i32.store8 offset=32768 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1024 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 11)) (i32.const 8)))
+        (i32.store8 offset=32769 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1025 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 48)) (i32.const 8)))
+        (i32.store8 offset=32770 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1026 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 85)) (i32.const 8)))
+        (i32.store8 offset=32771 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1027 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 122)) (i32.const 8)))
+        (i32.store8 offset=32772 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1028 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 159)) (i32.const 8)))
+        (i32.store8 offset=32773 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1029 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 196)) (i32.const 8)))
+        (i32.store8 offset=32774 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1030 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 233)) (i32.const 8)))
+        (i32.store8 offset=32775 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1031 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 270)) (i32.const 8)))
+        (i32.store8 offset=32776 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1032 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 307)) (i32.const 8)))
+        (i32.store8 offset=32777 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1033 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 344)) (i32.const 8)))
+        (i32.store8 offset=32778 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1034 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 381)) (i32.const 8)))
+        (i32.store8 offset=32779 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1035 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 418)) (i32.const 8)))
+        (i32.store8 offset=32780 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1036 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 455)) (i32.const 8)))
+        (i32.store8 offset=32781 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1037 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 492)) (i32.const 8)))
+        (i32.store8 offset=32782 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1038 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 529)) (i32.const 8)))
+        (i32.store8 offset=32783 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1039 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 566)) (i32.const 8)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $round_halves (export "round_halves") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (i32.store16 offset=32768 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1024 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 11)) (i32.const 5)))
+        (i32.store16 offset=32770 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1026 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 3712)) (i32.const 5)))
+        (i32.store16 offset=32772 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1028 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 7413)) (i32.const 5)))
+        (i32.store16 offset=32774 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1030 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 11114)) (i32.const 5)))
+        (i32.store16 offset=32776 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1032 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 14815)) (i32.const 5)))
+        (i32.store16 offset=32778 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1034 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 18516)) (i32.const 5)))
+        (i32.store16 offset=32780 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1036 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 22217)) (i32.const 5)))
+        (i32.store16 offset=32782 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4))) (i32.shr_u (i32.add (i32.mul (i32.load16_u offset=1038 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 4)))) (i32.const 77)) (i32.const 25918)) (i32.const 5)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $round_half (export "round_half") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (i32.store8 offset=32768 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1024 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 11)) (i32.const 8)))
+        (i32.store8 offset=32769 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1025 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 48)) (i32.const 8)))
+        (i32.store8 offset=32770 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1026 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 85)) (i32.const 8)))
+        (i32.store8 offset=32771 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1027 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 122)) (i32.const 8)))
+        (i32.store8 offset=32772 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1028 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 159)) (i32.const 8)))
+        (i32.store8 offset=32773 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1029 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 196)) (i32.const 8)))
+        (i32.store8 offset=32774 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1030 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 233)) (i32.const 8)))
+        (i32.store8 offset=32775 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3))) (i32.shr_u (i32.add (i32.mul (i32.load8_u offset=1031 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 3)))) (i32.const 77)) (i32.const 270)) (i32.const 8)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $limit_bytes (export "limit_bytes") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.load8_u offset=1024 (i32.add (local.get $p) (local.get $i))))
+        (i32.store8 offset=32768 (i32.add (local.get $p) (local.get $i)) (i32.shr_u (i32.add (i32.mul (select (i32.const 5) (local.get $v) (i32.gt_u (local.get $v) (local.get $k))) (i32.const 77)) (select (i32.const 1000) (i32.const 3) (i32.gt_u (local.get $v) (local.get $k)))) (i32.const 8)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $limit_signed (export "limit_signed") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.load8_s offset=1024 (i32.add (local.get $p) (local.get $i))))
+        (i32.store8 offset=32768 (i32.add (local.get $p) (local.get $i)) (i32.shr_u (i32.add (i32.mul (select (i32.const 5) (local.get $v) (i32.gt_s (local.get $v) (local.get $k))) (i32.const 77)) (select (i32.const 1000) (i32.const 3) (i32.gt_s (local.get $v) (local.get $k)))) (i32.const 8)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))
+      (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $c))))
+      (br_if $each (i32.lt_s (local.tee $n (i32.add (local.get $n) (i32.const 1))) (local.get $last))))
+    (call $written (local.get $h)))
+  (func $limit_halves (export "limit_halves") (param $n i32) (param $last i32) (param $p i32) (param $k0 i64) (param $e i64) (result i64)
+    (local $h i64) (local $i i32) (local $k i32) (local $s i32) (local $c i32) (local $v i32) (local $w i32) (local $u i32)
+    (local $gi (ref $i32)) (local $gb (ref $i8)) (local $gl (ref $i64))
+    (local.set $gi (ref.as_non_null (global.get $gi))) (local.set $gb (ref.as_non_null (global.get $gb))) (local.set $gl (ref.as_non_null (global.get $gl)))
+    (local.set $k (i32.wrap_i64 (local.get $k0)))
+    (loop $each
+      (local.set $s (i32.wrap_i64 (local.get $e)))
+      (local.set $c (i32.const 0))
+      (local.set $u (i32.const 0))
+      (local.set $i (i32.const 0))
+      (block $done (loop $l
+        (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $v (i32.load16_u offset=1024 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 1)))))
+        (i32.store16 offset=32768 (i32.add (local.get $p) (i32.shl (local.get $i) (i32.const 1))) (i32.shr_u (i32.add (i32.mul (select (i32.const 5) (local.get $v) (i32.gt_u (local.get $v) (local.get $k))) (i32.const 77)) (select (i32.const 100000) (i32.const 3) (i32.gt_u (local.get $v) (local.get $k)))) (i32.const 16)))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $l)))
       (local.set $h (call $mix (local.get $h) (i64.extend_i32_s (local.get $s))))

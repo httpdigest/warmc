@@ -379,6 +379,18 @@ def functions():
     F.loop("pair_twice", "w", pair + [when(op("gt_s", x, K), more("s", o, x)) for o in ("add", "sub") for x in (V, W)] +
            [more("s", "add", op("xor", x, c(5))) for x in (V, W)], v=False)
 
+    # the greatest of numbers that are often equal, and its place, u and u + 1 for the two: each kept in an order
+    # of its own, and in vectors only where both go from the first element to the second
+    few = [put(x, op("shr_u", "(i32.load %s)" % at(4096, 3, m), c(30))) for x, m in (("v", 0), ("w", 4))]
+    for name, vals, places, rel in (("pair_place", "vw", "vw", "gt_s"), ("pair_place_last", "vw", "vw", "ge_s"),
+                                    ("pair_place_back", "wv", "wv", "gt_s"), ("pair_place_vals", "wv", "vw", "gt_s"),
+                                    ("pair_place_idx", "vw", "wv", "gt_s")):
+        F.loop(name, "w", few +
+               [put("s", "(select (local.get $%s) %s (local.tee $%s %s))" % (x, S, x, op(rel, "(local.get $%s)" % x, S))) for x in vals] +
+               [put("c", "(select %s %s (local.get $%s))" % (op("add", U, c("vw".index(x))), C, x)) for x in places] +
+               [more("u", "add", c(2))], [(0, 36, 0, 0, -1), (0, 9, 44, 0, -1), (1, 20, 25, 0, 1), (1, 5, 0, 0, 3)], v=False,
+               stays=vals + places != "vwvw")
+
     # --- no ifs: several terms, and differences
     F.loop("less", "w", more("s", "sub", V))
     F.loop("less_wide", "b", more("s", "sub", V), [(0, 40, 0, 0, 5), (120, 140, 2, 0, 5)])
