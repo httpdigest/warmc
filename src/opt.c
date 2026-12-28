@@ -33772,9 +33772,11 @@ void ir_optimize(IrFunc *f, const OptOpts *o) {
   }
   if (o->vectorize && o->guard_pages && TP("vectorize", pass_vectorize(f, o->exact_trap, o->float_reassoc))) {
     ir_order(f);
-    /* the guards a vector loop is entered by are often constants */
+    /* the guards a vector loop is entered by are often constants, and each
+       value a condition chooses or lets in had the condition's mask made */
     if (o->fold) pass_fold(f, o);
     if (o->branch) pass_branch(f);
+    if (o->cse) pass_cse(f, o);
     if (o->dce) pass_dce(f);
     ir_order(f);
     ir_verify(f, "post-vectorize");
