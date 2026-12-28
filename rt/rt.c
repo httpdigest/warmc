@@ -4303,7 +4303,7 @@ static __attribute__((noinline)) void gc_mark_copied_now(u64 *dst, u64 n) {
 }
 
 static void gc_mark_copied(u64 *dst, u64 n) {
-  if (ST->gc_phase == GCPH_MARK && n) gc_mark_copied_now(dst, n);
+  if (ST->gc_phase == GCPH_MARK) gc_mark_copied_now(dst, n);
 }
 
 static void gc_assist_if_late(void) {
