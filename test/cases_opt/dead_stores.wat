@@ -13,9 +13,17 @@
 ;; of that, and is not dead: the functions from divu on store at q, do what
 ;; may trap for d, and store at q again.  From divc on what is between cannot
 ;; trap, or only as an access does, and the first store is dead still.
+;;
+;; At a constant address inside the memory's smallest size the first store has
+;; no trap, and is dead whatever is between: the functions from first on, a
+;; division between, are of such places, up to the last one (last..), and of
+;; the next to it (past..), which are not.  Nor is one past the smallest size
+;; that the memory was grown for (grown), nor one a call reads (peeked).
+;; (far_long's address is past 2^64: it traps ahead of its store, which could
+;; go for all that.)
 ;; test/gen_dead_stores.py makes the module and works out the answers.
 ;;
-;; stats -O2: dead_stores=22
+;; stats -O2: dead_stores=30
 ;; stats -O2 -fexact-trap a64: dead_stores=6
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-guard-pages
@@ -168,8 +176,44 @@
 ;; run: loaded 65533 0 => trap: out of bounds memory access
 ;; run: stored 32 8 => i32:109
 ;; run: stored 65533 8 => trap: out of bounds memory access
+;; run: first 0 => trap: integer divide by zero
+;; run: first 7 => i32:16
+;; run: last 0 => trap: integer divide by zero
+;; run: last 7 => i32:16
+;; run: past 0 => trap: out of bounds memory access
+;; run: past 7 => trap: out of bounds memory access
+;; run: last_off 0 => trap: integer divide by zero
+;; run: last_off 7 => i32:16
+;; run: past_off 0 => trap: out of bounds memory access
+;; run: past_off 7 => trap: out of bounds memory access
+;; run: far_off 0 => trap: out of bounds memory access
+;; run: far_off 7 => trap: out of bounds memory access
+;; run: last8 0 => trap: integer divide by zero
+;; run: last8 7 => i32:16
+;; run: past8 0 => trap: out of bounds memory access
+;; run: past8 7 => trap: out of bounds memory access
+;; run: last64 0 => trap: integer divide by zero
+;; run: last64 7 => i32:16
+;; run: past64 0 => trap: out of bounds memory access
+;; run: past64 7 => trap: out of bounds memory access
+;; run: last128 0 => trap: integer divide by zero
+;; run: last128 7 => i32:16
+;; run: past128 0 => trap: out of bounds memory access
+;; run: past128 7 => trap: out of bounds memory access
+;; run: last_long 0 => trap: integer divide by zero
+;; run: last_long 7 => i32:16
+;; run: past_long 0 => trap: out of bounds memory access
+;; run: past_long 7 => trap: out of bounds memory access
+;; run: far_long 0 => trap: out of bounds memory access
+;; run: far_long 7 => trap: out of bounds memory access
+;; run: grown 0 => trap: integer divide by zero
+;; run: grown 7 => i32:16
+;; run: peeked 0 => trap: integer divide by zero
+;; run: peeked 7 => i32:17
 (module
   (memory 1)
+  (memory i64 1)
+  (memory 1 2)
   (type $s (struct (field (mut i32)) (field (mut i32))))
   (type $v (array (mut i32)))
   (table $t 4 funcref)
@@ -178,6 +222,9 @@
   (global $g (mut i32) (i32.const 0))
   (global $one (ref $s) (struct.new $s (i32.const 3) (i32.const 0)))
   (global $arr (ref $v) (array.new $v (i32.const 6) (i32.const 4)))
+  (type $p (func (param i32) (result i32)))
+  (table $f (export "calls") funcref (elem $peek))
+  (func $peek (type $p) (i32.load (local.get 0)))
   (func (export "to8") (param $q i32) (result i32)
     (i32.store8 offset=8 (local.get $q) (i32.const 1))
     (i32.store8 offset=0 (i32.add (local.get $q) (i32.const 8)) (i32.const 2))
@@ -378,4 +425,89 @@
     (local.set $x (block (result i32) (i32.store offset=4 (local.get $q) (local.get $d)) (i32.const 9)))
     (i32.store (local.get $q) (local.get $x))
     (i32.add (i32.load (local.get $q)) (i32.const 100)))
+  (func (export "first") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=0 (i32.const 0) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=0 (i32.const 0) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=0 (i32.const 0))))
+  (func (export "last") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=0 (i32.const 65532) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=0 (i32.const 65532) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=0 (i32.const 65532))))
+  (func (export "past") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=0 (i32.const 65533) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=0 (i32.const 65533) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=0 (i32.const 65533))))
+  (func (export "last_off") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=65516 (i32.const 16) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=65516 (i32.const 16) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=65516 (i32.const 16))))
+  (func (export "past_off") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=65517 (i32.const 16) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=65517 (i32.const 16) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=65517 (i32.const 16))))
+  (func (export "far_off") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=4294967292 (i32.const 8) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 0 offset=4294967292 (i32.const 8) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=4294967292 (i32.const 8))))
+  (func (export "last8") (param $d i32) (result i32) (local $x i32)
+    (i32.store8 0 offset=0 (i32.const 65535) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store8 0 offset=0 (i32.const 65535) (i32.const 2))
+    (i32.add (local.get $x) (i32.load8_u 0 offset=0 (i32.const 65535))))
+  (func (export "past8") (param $d i32) (result i32) (local $x i32)
+    (i32.store8 0 offset=0 (i32.const 65536) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store8 0 offset=0 (i32.const 65536) (i32.const 2))
+    (i32.add (local.get $x) (i32.load8_u 0 offset=0 (i32.const 65536))))
+  (func (export "last64") (param $d i32) (result i32) (local $x i32)
+    (i64.store 0 offset=0 (i32.const 65528) (i64.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i64.store 0 offset=0 (i32.const 65528) (i64.const 2))
+    (i32.add (local.get $x) (i32.wrap_i64 (i64.load 0 offset=0 (i32.const 65528)))))
+  (func (export "past64") (param $d i32) (result i32) (local $x i32)
+    (i64.store 0 offset=0 (i32.const 65529) (i64.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i64.store 0 offset=0 (i32.const 65529) (i64.const 2))
+    (i32.add (local.get $x) (i32.wrap_i64 (i64.load 0 offset=0 (i32.const 65529)))))
+  (func (export "last128") (param $d i32) (result i32) (local $x i32)
+    (v128.store 0 offset=0 (i32.const 65520) (i32x4.splat (i32.const 1)))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (v128.store 0 offset=0 (i32.const 65520) (i32x4.splat (i32.const 2)))
+    (i32.add (local.get $x) (i32x4.extract_lane 0 (v128.load 0 offset=0 (i32.const 65520)))))
+  (func (export "past128") (param $d i32) (result i32) (local $x i32)
+    (v128.store 0 offset=0 (i32.const 65521) (i32x4.splat (i32.const 1)))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (v128.store 0 offset=0 (i32.const 65521) (i32x4.splat (i32.const 2)))
+    (i32.add (local.get $x) (i32x4.extract_lane 0 (v128.load 0 offset=0 (i32.const 65521)))))
+  (func (export "last_long") (param $d i32) (result i32) (local $x i32)
+    (i32.store 1 offset=65516 (i64.const 16) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 1 offset=65516 (i64.const 16) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 1 offset=65516 (i64.const 16))))
+  (func (export "past_long") (param $d i32) (result i32) (local $x i32)
+    (i32.store 1 offset=65517 (i64.const 16) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 1 offset=65517 (i64.const 16) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 1 offset=65517 (i64.const 16))))
+  (func (export "far_long") (param $d i32) (result i32) (local $x i32)
+    (i32.store 1 offset=18446744073709551612 (i64.const 8) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 1 offset=18446744073709551612 (i64.const 8) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 1 offset=18446744073709551612 (i64.const 8))))
+  (func (export "grown") (param $d i32) (result i32) (local $x i32) (drop (memory.grow 2 (i32.const 1)))
+    (i32.store 2 offset=0 (i32.const 65536) (i32.const 1))
+    (local.set $x (i32.div_u (i32.const 100) (local.get $d)))
+    (i32.store 2 offset=0 (i32.const 65536) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 2 offset=0 (i32.const 65536))))
+  (func (export "peeked") (param $d i32) (result i32) (local $x i32)
+    (i32.store 0 offset=0 (i32.const 64) (i32.const 1))
+    (local.set $x (i32.add (i32.div_u (i32.const 100) (local.get $d)) (call_indirect $f (type $p) (i32.const 64) (i32.const 0))))
+    (i32.store 0 offset=0 (i32.const 64) (i32.const 2))
+    (i32.add (local.get $x) (i32.load 0 offset=0 (i32.const 64))))
 )

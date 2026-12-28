@@ -27,9 +27,17 @@ HEAD = """\
 ;; of that, and is not dead: the functions from divu on store at q, do what
 ;; may trap for d, and store at q again.  From divc on what is between cannot
 ;; trap, or only as an access does, and the first store is dead still.
+;;
+;; At a constant address inside the memory's smallest size the first store has
+;; no trap, and is dead whatever is between: the functions from first on, a
+;; division between, are of such places, up to the last one (last..), and of
+;; the next to it (past..), which are not.  Nor is one past the smallest size
+;; that the memory was grown for (grown), nor one a call reads (peeked).
+;; (far_long's address is past 2^64: it traps ahead of its store, which could
+;; go for all that.)
 ;; test/gen_dead_stores.py makes the module and works out the answers.
 ;;
-;; stats -O2: dead_stores=22
+;; stats -O2: dead_stores=30
 ;; stats -O2 -fexact-trap a64: dead_stores=6
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-guard-pages
@@ -208,6 +216,38 @@ def between_fn(op):
             "    (i32.add (i32.load (local.get $q)) (i32.const 100)))\n" % (name, first and " " + first, what))
 
 
+# name, memory, width, constant address, offset
+FAR32, FAR64 = (1 << 32) - 4, (1 << 64) - 4
+CONSTANT = [("first", 0, 32, 0, 0), ("last", 0, 32, SIZE - 4, 0), ("past", 0, 32, SIZE - 3, 0),
+            ("last_off", 0, 32, 16, SIZE - 20), ("past_off", 0, 32, 16, SIZE - 19), ("far_off", 0, 32, 8, FAR32),
+            ("last8", 0, 8, SIZE - 1, 0), ("past8", 0, 8, SIZE, 0),
+            ("last64", 0, 64, SIZE - 8, 0), ("past64", 0, 64, SIZE - 7, 0),
+            ("last128", 0, 128, SIZE - 16, 0), ("past128", 0, 128, SIZE - 15, 0),
+            ("last_long", 1, 32, 16, SIZE - 20), ("past_long", 1, 32, 16, SIZE - 19), ("far_long", 1, 32, 8, FAR64),
+            ("grown", 2, 32, SIZE, 0), ("peeked", 0, 32, 64, 0)]
+
+
+def constant(name, mem, w, c, off, d):
+    if c + off + w // 8 > SIZE * (2 if name == "grown" else 1):
+        return "trap: %s" % OOB
+    if d == 0:
+        return "trap: integer divide by zero"
+    return "i32:%d" % (100 // d + (1 if name == "peeked" else 0) + 2)
+
+
+def constant_fn(name, mem, w, c, off):
+    st, val, ld = WIDTH[w]
+    at = "%d offset=%d" % (mem, off)
+    a = "(i%d.const %d)" % (64 if mem == 1 else 32, c)
+    x = "(i32.div_u (i32.const 100) (local.get $d))"
+    if name == "peeked":
+        x = "(i32.add %s (call_indirect $f (type $p) (i32.const %d) (i32.const 0)))" % (x, c)
+    return ("  (func (export \"%s\") (param $d i32) (result i32) (local $x i32)%s\n"
+            "    (%s %s %s %s)\n    (local.set $x %s)\n    (%s %s %s %s)\n    (i32.add (local.get $x) %s))\n"
+            % (name, " (drop (memory.grow 2 (i32.const 1)))" if name == "grown" else "",
+               st, at, a, val % 1, x, st, at, a, val % 2, ld % (at, a)))
+
+
 def main():
     runs, fns = [], []
     for name, w, at in PLACES:
@@ -222,8 +262,14 @@ def main():
         for q in (32, SIZE - 3):
             for d in op[4]:
                 runs.append(";; run: %s %d %d => %s\n" % (op[0], q, d, between(op, q, d)))
+    for at in CONSTANT:
+        fns.append(constant_fn(*at))
+        for d in (0, 7):
+            runs.append(";; run: %s %d => %s\n" % (at[0], d, constant(*at, d)))
     open(sys.argv[1], "w").write(HEAD + "".join(runs) + """(module
   (memory 1)
+  (memory i64 1)
+  (memory 1 2)
   (type $s (struct (field (mut i32)) (field (mut i32))))
   (type $v (array (mut i32)))
   (table $t 4 funcref)
@@ -232,6 +278,9 @@ def main():
   (global $g (mut i32) (i32.const 0))
   (global $one (ref $s) (struct.new $s (i32.const 3) (i32.const 0)))
   (global $arr (ref $v) (array.new $v (i32.const 6) (i32.const 4)))
+  (type $p (func (param i32) (result i32)))
+  (table $f (export "calls") funcref (elem $peek))
+  (func $peek (type $p) (i32.load (local.get 0)))
 """ + "".join(fns) + ")\n")
 
 
