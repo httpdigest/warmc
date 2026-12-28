@@ -23,16 +23,19 @@ instruction.  A module is made of
     reduction, a value carried to the next round, a store or an exit on a
     condition, or one of the shapes compilers know by name: copies up and
     down with overlap, saturating and widening arithmetic, sums of
-    differences, searches, table lookups, interleaving, pairs read and
-    written in any order, prefix sums, constants of sixteen bytes picked by
-    a test and stored.  Half of the functions on whole numbers are plain:
-    one element type, and only what vectors can do.  Some leave early by
-    their counter, as a bounds check does, some loops over references only
-    move them, and some functions have a handler around their loops, or one
-    in them, for a call that throws in some round;
+    differences, searches, table lookups, interleaving, records of two to
+    four fields, pairs read and written in any order, prefix sums, stores
+    under a mask, constants of sixteen bytes picked by a test and stored.
+    Half of the functions on whole numbers are plain: one element type, and
+    only what vectors can do.  Some leave early by their counter, as a
+    bounds check does, at the top of the round or behind some of its work,
+    some loops over references only move them, and some functions have a
+    handler around their loops, or one in them, for a call that throws in
+    some round;
   * accesses that leave the memory or the array at some round, in a share of
     them;
-  * `state`, a hash of all there is in memory, arrays and globals.
+  * `state`, a hash of all there is in memory, arrays and globals; it puts
+    new boxes in the place of some, too, which is garbage for the collector.
 
 Each function is called with several (n, k), `state` after each, many calls
 in one process.  What the calls answer, and the state, must be what -O0 has;
@@ -41,7 +44,10 @@ Without that flag the state after a trap is not specified, so a run counts up
 to its first.  With --wasmtime, -O0 itself is held against wasmtime, the
 state after traps included.  The compiler checks its own work throughout
 (fuzzrun.py's VERIFY), half of the programs over arrays test what it took for
-granted, and half of the modules compile for the other processor, too.
+granted, and half of the modules compile for the other processor, too.  What
+moves references makes all its calls twenty times over once more, beside a
+collector that begins a cycle at every kilobyte; and where `make jit` has
+made it, a third of the modules go through the JIT's runner.
 
 The specification leaves a NaN's sign and payload open.  Memory that holds
 floats is therefore never read as whole numbers, and `state` takes every NaN
@@ -151,6 +157,9 @@ class Module:
                 if a not in f["init"]:
                     f["init"][a] = "(local.set $%s %s)" % (a, self.held(a))
                     f["locals"][a] = "(ref null $%s)" % a[0]
+                    if self.p(f["sure"]):       # never none: the function ends here where it is
+                        f["init"][a] = "(local.set $%s (ref.as_non_null %s))" % (a, self.held(a))
+                        f["locals"][a] = "(ref $%s)" % a[0]
             elif how < .92:
                 v = "(struct.get $list $%s %s)" % (a, self.list(f))
             return {"e": e, "arr": a, "v": v}
@@ -220,6 +229,9 @@ class Module:
         i = f["i"]
         if f["beside"] and wild and self.p(.4):
             i = f["beside"]
+        if i == LONG and wild and self.p(.12):
+            i = "(i32.wrap_i64 (i64.add (local.get $i) (i64.extend_i32_%s (i32.and (local.get $k) (i32.const 15)))))" % (
+                r.choice("su"))
         if f["plain"]:
             return i, r.choice((0,) * 14 + (1, 2, -1, 4)) if wild else 0
         c = r.choice((0, 0, 0, 0, 0, 1, 1, 2, 3, 4, 7, -1, -1, -2)) if wild else 0
@@ -232,8 +244,10 @@ class Module:
             s = r.choice((2, 3, 4))
             return ("(i32.shl %s (i32.const %d))" % (i, s // 2) if s != 3 else "(i32.mul %s (i32.const 3))" % i,
                     r.randrange(s))
-        if w < .96:
+        if w < .95:
             return "(i32.and %s (i32.const %d))" % (i, r.choice((1, 3, 7, 15))), 0
+        if w < .96:
+            return "(i32.mul %s (i32.const %d))" % (i, r.choice((1 << 28, 1 << 30, (1 << 28) + 1, -1 << 31, 0xffffffff))), c
         return "(i32.and (local.get $k) (i32.const 15))", c
 
     def where(self, m, ix):
@@ -488,9 +502,17 @@ class Module:
             y = r.choice(("(i32.const %d)" % r.choice((0, 2, 3, 4, 15, 16, 17, 40, 60, 100)), "(local.get $k)",
                           "(i32.and (local.get $k) (i32.const 127))", "(i32.shr_u (local.get $n) (i32.const 1))"))
         op = r.choice(("ge_s", "ge_u", "ge_u", "gt_s", "gt_u", "eq") * 2 + ("lt_s", "lt_u", "le_s", "ne"))
-        c = "(i32.%s %s %s)" % (op, x, y)
+        w = "i32"
+        if self.p(.5 if i == LONG else .08):    # in 64 bits, of the counter itself where it has them
+            w, su = "i64", r.choice("su")
+            x = "(i64.extend_i32_%s %s)" % (su, x)
+            if i == LONG:
+                x = "(local.get $i)" if self.p(.7) else "(i64.%s (local.get $i) (i64.const %d))" % (
+                    r.choice(("add", "add", "sub", "shl")), r.choice((1, 2, 3)))
+            y = "(i64.extend_i32_%s %s)" % (su, y) if self.p(.8) else "(i64.const %d)" % r.choice((-1, 5, 33, 90, 1 << 33))
+        c = "(%s.%s %s %s)" % (w, op, x, y)
         if self.p(.3):                          # the other side first
-            c = "(i32.%s %s %s)" % ({"g": "l", "l": "g"}.get(op[0], op[0]) + op[1:], y, x)
+            c = "(%s.%s %s %s)" % (w, {"g": "l", "l": "g"}.get(op[0], op[0]) + op[1:], y, x)
         if self.p(.2):
             c = "(i32.or (i32.lt_s %s (i32.const 0)) %s)" % (i, c)
         if f["handled"] and self.p(.4):
@@ -507,8 +529,15 @@ class Module:
         a = d if self.p(.6) else self.place(f, True, "ref")
         v = "(array.get $r %s)" % self.where(a, (f["i"], r.choice((0, 1, 1, 1, -1, 2, 5, 30, -30))))
         w = r.random()
-        if w < .15:
+        if w < .08:
             v = "(ref.null $box)"
+        elif w < .2:                            # one box, none for some k
+            b = "b%d" % len(f["locals"])
+            f["locals"][b] = "(ref null $box)"
+            f["init"][b] = "(local.set $%s (struct.new $box (local.get $k)))" % b
+            if self.p(.3):
+                f["init"][b] += " (if (i32.and (local.get $k) (i32.const 1)) (then (local.set $%s (ref.null $box))))" % b
+            v = "(local.get $%s)" % b
         elif w < .3:
             v = "(ref.cast (ref null $box) %s)" % v
         elif w < .35:
@@ -561,10 +590,10 @@ class Module:
         ea = lambda ix=i, u=t: self.conv(self.elem(a, ix), self.vt(a), u)
         eb = lambda ix=i, u=t: self.conv(self.elem(b, ix), self.vt(b), u)
         same = lambda c: self.conv(self.elem(d, (f["i"], c)), t, t)
-        which = r.choice(("copy", "sad", "widen", "inter", "deinter", "blend", "sat", "axpy", "ways", "ways", "satmul")
-                         if f["plain"] else
+        which = r.choice(("copy", "sad", "widen", "inter", "deinter", "blend", "sat", "axpy", "ways", "ways", "satmul",
+                          "record", "record", "mask", "mask") if f["plain"] else
                          ("shift", "shift", "prefix", "copy", "lookup", "sad", "widen", "inter", "deinter", "blend",
-                          "sat", "search", "swap", "stencil", "histogram", "axpy", "ways", "satmul"))
+                          "sat", "search", "swap", "stencil", "histogram", "axpy", "ways", "satmul", "record", "mask"))
         if which == "shift":                    # the neighbour's value, up or down: a move, or a fill
             c = r.choice((1, 1, -1, 2, -2, 5))
             return [self.put(d, i, same(c))]
@@ -593,6 +622,31 @@ class Module:
             if which == "inter":
                 return [self.put(d, (two, 0), ea(i, t)), self.put(d, (two, 1), eb(i, t))]
             return [self.put(d, i, "(%s.add %s %s)" % (t, ea((two, 0), t), ea((two, 1), t)))]
+        if which == "record":                   # two to four fields side by side, most of them read
+            n = r.choice((2, 3, 3, 3, 4, 4))
+            at = "(i32.mul %s (i32.const %d))" % (f["i"], n) if n == 3 or self.p(.3) else \
+                "(i32.shl %s (i32.const %d))" % (f["i"], n // 2)
+            part = [x for x in range(n) if self.p(.9)] or [0]
+            r.shuffle(part)
+            if self.p(.4):                      # a sum of each, or of all
+                u = "i32" if t == "i32" else self.vt(a)
+                vs = [self.acc(f, u)] * n if self.p(.5) else [self.acc(f, u) for _ in range(n)]
+                return ["(local.set $%s (%s.add (local.get $%s) %s))" % (vs[x], u, vs[x], ea((at, x), u)) for x in part]
+            v = ea((at, part[0]), t)
+            for x in part[1:]:
+                y = ea((at, x), t)
+                if self.p(.5):
+                    y = "(%s.mul %s %s)" % (t, y, self.lit(t, r.choice((2, 3, 5, 77, 150))))
+                v = "(%s.%s %s %s)" % (t, r.choice(("add", "add", "sub") + (("xor", "or") if t[0] == "i" else ())), v, y)
+            if t[0] == "i" and self.p(.4):
+                v = "(%s.shr_%s %s %s)" % (t, r.choice("su"), v, self.lit(t, r.choice((1, 2, 8))))
+            return [self.put(d, i, v)]
+        if which == "mask":                     # written where a test says so, or read there
+            u = self.vt(a)
+            c = "(%s %s %s)" % (self.cmp(u), ea(i, u), self.lit(u) if self.p(.7) else eb(i, u))
+            v = r.choice((eb(), self.lit(t), "(%s.add %s %s)" % (t, same(0), eb()), "(%s.sub %s %s)" % (t, eb(), ea())))
+            other = "(else %s)" % self.put(d, i, r.choice((ea(), self.lit(t)))) if self.p(.2) else ""
+            return ["(if %s (then %s) %s)" % (c, self.put(d, i, v), other)]
         if which == "blend":
             k = "(i32.and (local.get $k) (i32.const 255))"
             v = "(i32.shr_u (i32.add (i32.mul %s %s) (i32.mul %s (i32.sub (i32.const 255) %s))) (i32.const 8))" % (
@@ -674,6 +728,7 @@ class Module:
         return s + ["(local.set $%s %s)" % (v, w), "(v128.store %s (local.get $%s))" % (self.where(d, (f["i"], 0)), v)]
 
     def body(self, f):
+        r = self.r
         if self.gc and self.p(.2):
             return self.moves(f)
         s = []
@@ -683,6 +738,8 @@ class Module:
             s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
                                  self.st_exit, self.st_global, self.st_call, self.st_sixteen),
                                 (6, 5, 5, 2) + ((0,) * 5 if f["plain"] else (1.5, .8, .5, 2, self.kind == "int")))[0](f)
+        while self.p(.1):                       # behind what the round has done already
+            s[r.randrange(len(s) + 1):0] = self.st_limit(f)
         if self.p(.25 if f["handled"] else .04):
             s += self.st_call(f)
         return s
@@ -729,7 +786,7 @@ class Module:
             n = "(i64.extend_i32_%s %s)" % (su, n)
         b = "\n      ".join(body)
         inc = "(local.set %s (%s.add %s (%s.const %d)))" % (i, t, g, t, step)
-        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "ne") + (() if by else ("down",)))
+        form = r.choice(("top", "top", "bottom", "bottom", "bottom", "once", "ne") + (() if by else ("down",) * (2 if f["plain"] else 1)))
         init = "(local.set %s (%s.const %d))" % (i, t, start)
         if form == "top":
             return "%s (block %s (loop %s (br_if %s (%s.ge_%s %s %s))\n      %s\n      %s (br %s)))" % (
@@ -790,6 +847,7 @@ class Module:
         f = {"types": [], "bases": [], "locals": {}, "init": {}, "src": [], "carry": [], "out": [],
              "i": "(local.get $i)", "exit": "d_i", "beside": None,
              "handled": self.p(.15),            # a handler around it all
+             "sure": r.choice((0, 0, .9)),      # how many of its arrays it knows to be some
              # elements of one type, and nothing that keeps a loop scalar
              "plain": (self.kind == "int" and self.p(.5) and r.choice(INTS)) or
                       (self.gc and self.p(.7) and r.choice(ARRS))}
@@ -858,13 +916,12 @@ class Module:
         name, tail = '(export "e%d")' % idx, ""
         if own and self.p(.2):                  # the arrays are handed to it, now and then twice over
             name, args = "$f%d" % idx, [f["init"].pop(a).split(" ", 2)[2][:-1] for a in own]
-            for a in own:
-                f["locals"].pop(a)
+            types = {a: f["locals"].pop(a) for a in own}
             call = "(call $f%d (local.get $n) (local.get $k) %%s)" % idx
             tail = '\n  (func (export "e%d") (param $n i32) (param $k i32) (result i64)\n    %s)' % (
                 idx, call % " ".join(args) if self.p(.7) else
                 "(i64.add %s %s)" % (call % " ".join(args), call % " ".join(args)))
-        own = " ".join("(param $%s (ref null $%s))" % (a, a[0]) for a in own) if tail else ""
+        own = " ".join("(param $%s %s)" % (a, types[a]) for a in own) if tail else ""
         return "  (func %s (param $n i32) (param $k i32) %s (result i64)\n    %s\n    %s\n    %s\n    %s)%s" % (
             name, own, " ".join("(local $%s %s)" % x for x in f["locals"].items()), "\n    ".join(f["init"].values()),
             text, out, tail)
@@ -985,6 +1042,15 @@ class Module:
         if self.gc:
             out.append("""  (func $hr (param $b (ref null $box)) (result i64)
     (if (result i64) (ref.is_null (local.get $b)) (then (i64.const -1)) (else (i64.extend_i32_u (struct.get $box $v (local.get $b))))))""")
+            if any(a[0] == "r" for a in self.arrs):
+                out.append("""  ;; some boxes of an array replaced by new ones like them: garbage, and boxes that
+  ;; nothing but the loops' moves has told a running collector about
+  (func $renew (param $a (ref null $r)) (local $i i32) (local $b (ref null $box))
+    (local.set $i (i32.and (call $rand) (i32.const 7)))
+    (block $d (loop $l (br_if $d (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (if (i32.eqz (ref.is_null (local.tee $b (array.get $r (local.get $a) (local.get $i)))))
+        (then (array.set $r (local.get $a) (local.get $i) (struct.new $box (struct.get $box $v (local.get $b))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 7))) (br $l))))""")
         init, hash_ = [], []
         if self.gc:
             for a in sorted(self.arrs):
@@ -1004,7 +1070,8 @@ class Module:
                 hash_.append("(local.set $i (i32.const 0))\n"
                              "    (block $d (loop $l (br_if $d (i32.ge_u (local.get $i) (array.len (global.get $%s))))\n"
                              "      (local.set $h (call $mix (local.get $h) %s))\n"
-                             "      (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l)))" % (a, g))
+                             "      (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l)))" % (a, g) +
+                             "\n    (call $renew (global.get $%s))" % a * (t == "r"))
         else:
             at = "(i64.extend_i32_u (local.get $i))" if self.mem64 else "(local.get $i)"
             size = 8 if self.kind != "f32" else 4
@@ -1075,13 +1142,14 @@ class Loops(fuzzrun.Runner):
     def text(cls, seed, family):
         return cls.make(seed, family)[0]
 
+    @staticmethod
+    def argv(calls):
+        return [x for e, n, k in calls for x in ("e%d" % e, str(n), str(k), "--", "state", "--")][:-1]
+
     def answers(self, exe, calls, gc={}):
         """what each call of a run answers, and `state` after it; a call that
         traps, the trap"""
-        argv = [exe, "--catch"]
-        for e, n, k in calls:
-            argv += ["e%d" % e, str(n), str(k), "--", "state", "--"]
-        q = self.run(argv[:-1], gc, stderr=subprocess.STDOUT)
+        q = self.run([exe, "--catch"] + self.argv(calls), gc, stderr=subprocess.STDOUT)
         if not q:
             return ["no end"]
         out = [l for l in q.stdout.split("\n") if l]
@@ -1109,6 +1177,9 @@ class Loops(fuzzrun.Runner):
         runs = self.make(seed, self.a.family)[1]
         self.compile(wat, exe, REFERENCE)
         want = [self.answers(exe, c) for c in runs]
+        # what moves references once more, for as long as some cycles take
+        long = [c for run in runs for c in run] * 20 if "(call $renew " in text else []
+        lasting = self.answers(exe, long) if long else []
         for c, ws in zip(runs, want):
             if len(ws) != 2 * len(c):
                 raise Wrong(REFERENCE + " does not answer", "%s\n%s" % (c, "\n".join(ws[-3:])))
@@ -1132,7 +1203,36 @@ class Loops(fuzzrun.Runner):
                                     "the state after" if i % 2 else "the answer of", e, n, k, i // 2,
                                     " ".join("e%d(%d,%d)" % x for x in c),
                                     got[i] if i < len(got) else "nothing", ws[i] if i < len(ws) else "nothing"))
+            if long and "-fexact-trap" in flags:
+                gc = fuzzrun.beside(seed)
+                got = self.answers(exe, long, gc)
+                if got != lasting:
+                    i = next((i for i, (x, y) in enumerate(zip(got, lasting)) if x != y), min(len(got), len(lasting)))
+                    raise Wrong("wrong at " + " ".join([flags] + ["WARMC_CHECK_TYPES=1"] * check + ["%s=%s" % kv for kv in gc.items()]),
+                                "answer %d of the calls twenty times over: %s, -O0 %s" % (
+                                    i, got[i] if i < len(got) else "nothing", lasting[i] if i < len(lasting) else "nothing"))
+        if self.warmrun and seed % 3 == 0:
+            self.through_jit(seed, wat, runs, want)
         return sum(len(c) for c in runs), sum(w.startswith("trap") for ws in want for w in ws)
+
+    def through_jit(self, seed, wat, runs, want):
+        """two of the runs in the JIT, whose code lies elsewhere, among the
+        host's, and traps another way"""
+        r = random.Random(seed ^ 0x3c3c)
+        flags = r.choice(("-O2", "-O2", "-O2 -fexact-trap", "-O2 -fno-guard-pages", EXACT_O3, "-O1", "-O0",
+                          "-O2 " + some_off(r, OFF)))
+        env = {"WARMC_GC_STRESS": "1", "WARMC_GC_VERIFY": "1"} if r.random() < .3 else {}
+        if r.random() < .3:
+            env["WARMC_JIT_VENEERS"] = "1"
+        for c, ws in r.sample(list(zip(runs, want)), 2):
+            q = self.jit(wat, flags, self.argv(c), env)
+            got = [l for l in q.stdout.split("\n") if l] if q else ["no end"]
+            ws = ws[:next((i + 1 for i, x in enumerate(ws) if x.startswith("trap")), len(ws))]
+            if got != ws:
+                i = next((i for i, (x, y) in enumerate(zip(got, ws)) if x != y), min(len(got), len(ws)))
+                raise Wrong("wrong in the JIT at " + " ".join([flags] + ["%s=%s" % kv for kv in env.items()]),
+                            "answer %d of %s: %s, -O0 %s" % (i, " ".join("e%d(%d,%d)" % x for x in c),
+                                got[i] if i < len(got) else "nothing", ws[i] if i < len(ws) else "nothing"))
 
 
 if __name__ == "__main__":

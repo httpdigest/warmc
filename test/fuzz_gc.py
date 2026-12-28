@@ -38,8 +38,9 @@ assumption fails though no answer changes; and one program runs again with a
 collection at every allocation, dead objects poisoned and in most of the
 programs every other one moved, where a reference the code did not tell the
 collector about is a wrong answer.  The compiler checks its own work
-throughout (fuzzrun.py's VERIFY), and half of the modules compile for the
-other processor, too.  With --wasmtime each -O0 answer is held against
+throughout (fuzzrun.py's VERIFY), half of the modules compile for the other
+processor, too, and a third go through the JIT's runner where `make jit` has
+made it.  With --wasmtime each -O0 answer is held against
 wasmtime's.
 
 A failure prints its seed and leaves the module in --out; the same seed makes
@@ -1003,6 +1004,7 @@ class Gc(fuzzrun.Runner):
             raise Wrong("no end at -O0", " ".join("%s(%d, %d)" % (e, *a) for (e, a), w in zip(CALLS, want) if w == "no end"))
         if self.a.wasmtime:
             self.against_wasmtime(wat, want)
+        stress = {"WARMC_GC_STRESS": "1", "WARMC_GC_VERIFY": "1"}
         for flags, check, gc in levels(seed):
             self.compile(wat, exe, flags, check)
             if seed % 2:
@@ -1014,6 +1016,15 @@ class Gc(fuzzrun.Runner):
                                                        ["%s=%s" % kv for kv in env.items()]),
                                 "\n".join("%s(%d, %d): %s, -O0 %s" % (e, *a, g, w)
                                           for (e, a), g, w in zip(CALLS, got, want) if g != w))
+        if self.warmrun and seed % 3 == 0:      # two of the calls in the JIT
+            r = random.Random(seed ^ 0x3c3c)
+            flags, env = r.choice(("-O2", "-O2", "-O3", "-O1", "-O0", "-O2 " + some_off(r, OFF))), r.choice(({}, stress))
+            for (e, a), w in r.sample(list(zip(CALLS, want)), 2):
+                q = self.jit(wat, flags, [e, str(a[0]), str(a[1])], env)
+                got = q.stdout.strip() if q else "no end"
+                if got != w:
+                    raise Wrong("wrong in the JIT at " + " ".join([flags] + ["%s=%s" % kv for kv in env.items()]),
+                                "%s(%d, %d): %s, -O0 %s" % (e, *a, got, w))
         return len(want), sum(w.startswith("trap") for w in want)
 
 
