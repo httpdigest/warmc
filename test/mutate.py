@@ -84,7 +84,11 @@ CFLAGS = ("-std=c11 -O2 -fvisibility=hidden -fno-exceptions -g0 "
 WOVEN = "-std=c11 -O1 -fvisibility=hidden -fno-exceptions -g0 -w -ferror-limit=0"
 ERROR = re.compile(r"^(src/[^:\n]+):(\d+):\d+: (?:fatal )?(error: .*)$", re.M)
 TRIM_PID = os.path.join(ROOT, "build", ".cache-trim.pid")
-OWN = {"obj", "warmc", "testrun", "checklogs", "obj-asan", "obj-tsan", "warmc.dSYM", "mut",
+# What a worker's build/ holds for itself; the rest are links to the tree's.
+# Make's stamp of the compilers and their flags too: a worker's flags are
+# others, and written through a link its stamp made everything in the tree
+# older than its compiler, in the middle of a `make check` there.
+OWN = {".toolchain", "obj", "warmc", "testrun", "checklogs", "obj-asan", "obj-tsan", "warmc.dSYM", "mut",
        "gobench", "rsbench", "cbench", "zigbench", "hsbench", "asbench", "cppbench",
        "vecbench", "stdgo", "ktbench", "javabench",
        # the JIT's (make jit), which a worker builds of its own src/
