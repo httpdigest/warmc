@@ -571,8 +571,15 @@ static void reload_size(Isel *s) {
   s->mem_valid = true;
 }
 
+/* A conversion's is taken on the flags of a compare with one end of the
+   range: V says that they were not ordered, a NaN, and any other number is
+   too large or too small, which wasm calls an overflow. */
 static void emit_trap(Isel *s, int code) {
   a64_load_imm(B, SF32, R0, (uint64_t)code);
+  if (code == TRAP_BAD_CONVERSION) {
+    a64_load_imm(B, SF32, TMP0, TRAP_DIV_OVERFLOW);
+    a64_csel(B, SF32, R0, R0, TMP0, CC_VS);
+  }
   uint32_t sym = obj_intern_sym(s->o, "warmc_trap", SYM_UNDEF_FUNC, -1, 0);
   isel_reloc(s, REL_CALL26, B->len, sym, 0);
   a64_bl(B, 0);

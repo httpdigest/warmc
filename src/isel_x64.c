@@ -221,8 +221,15 @@ static size_t br_cc(Isel *s, int kind, int cc, int zw, int zreg) {
   return B->len;
 }
 
+/* A conversion's is taken on the flags of a ucomis with one end of the
+   range: PF says that they were not ordered, a NaN, and any other number is
+   too large or too small, which wasm calls an overflow. */
 static void emit_trap(Isel *s, int code) {
   x64_mov_ri(B, 0, X_RCX, (uint64_t)(uint32_t)code);
+  if (code == TRAP_BAD_CONVERSION) {
+    x64_mov_ri(B, 0, TMP1, TRAP_DIV_OVERFLOW);
+    x64_cmovcc(B, 0, XCC_NP, X_RCX, TMP1);
+  }
   emit_call_sym(s, "warmc_trap");
   x64_int3(B);
 }
