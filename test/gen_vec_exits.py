@@ -2,7 +2,7 @@
 (opt.c vectorize_one: v_exit_tests, v_test_rounds, v_past).  The module's
 header says what each function is; wateval.py works out every answer.
 
-  python3 test/gen_vec_exits.py test/cases_opt/vec_exits.wat VECTORISED
+  python3 test/gen_vec_exits.py test/cases_opt/vec_exits.wat VECTORISED AT_O3
 """
 import sys
 
@@ -544,7 +544,131 @@ OWN = """  ;; a way out that goes on with the next row, one that ends it all, an
         (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
       (local.set $w (i32.const 2)))
     (call $two (i32.mul (local.get $s) (local.get $w)) (i64.extend_i32_u (local.get $w))))
+  ;; a call that may throw ahead of the loop, and one behind both ways out of
+  ;; it, to a handler that reads what the loop's values have come to
+  (func $may (param $x i32) (param $k i32)
+    (if (i32.eq (local.get $x) (local.get $k)) (then (throw $out (i64.extend_i32_u (i32.add (local.get $x) (i32.const 1000)))))))
+  (func (export "caught") (param $n i32) (param $y i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $reset)
+    (call $mix
+      (block $h (result i64)
+        (try_table (catch $out $h)
+          (call $may (local.get $n) (local.get $k))
+          (block $side
+            (loop $l
+              (br_if $side (i32.ge_u (local.get $i) (local.get $y)))
+              (local.set $s (i32.add (local.get $s) (i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))
+              (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+            (local.set $s (i32.mul (local.get $s) (i32.const 3))))
+          (call $may (i32.add (local.get $i) (i32.const 7)) (local.get $k)))
+        (i64.const 8))
+      (call $two (local.get $s) (i64.extend_i32_u (local.get $i)))))
+  ;; and to one that only the call behind the loop's end leads to, which reads
+  ;; them as that call could
+  (func (export "caught_end") (param $n i32) (param $y i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $reset)
+    (block $side
+      (return (call $mix
+        (block $h (result i64)
+          (try_table (catch $out $h)
+            (loop $l
+              (br_if $side (i32.ge_u (local.get $i) (local.get $y)))
+              (local.set $s (i32.add (local.get $s) (i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))
+              (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+            (call $may (local.get $n) (local.get $k)))
+          (return (i64.const 4)))
+        (call $two (local.get $s) (i64.extend_i32_u (local.get $i))))))
+    (i64.const 12345))
+  ;; the blocks past the loop are led to from ahead of it as well, where the
+  ;; same names are other numbers: both that meet, and the end's alone
+  (func (export "led") (param $n i32) (param $y i32) (param $w i32) (result i64) (local $i i32) (local $s i32)
+    (call $reset)
+    (block $end
+      (block $side
+        (local.set $s (i32.const 17))
+        (br_if $side (i32.eq (local.get $w) (i32.const 1)))
+        (local.set $i (i32.const 2))
+        (br_if $end (i32.eq (local.get $w) (i32.const 2)))
+        (loop $l
+          (br_if $side (i32.ge_u (local.get $i) (local.get $y)))
+          (local.set $s (i32.add (local.get $s) (i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))
+          (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+        (br $end))
+      (local.set $s (i32.xor (local.get $s) (i32.const 21845))))
+    (call $two (local.get $s) (i64.extend_i32_u (local.get $i))))
+  (func (export "led_end") (param $n i32) (param $y i32) (param $w i32) (result i64) (local $i i32) (local $s i32)
+    (call $reset)
+    (block $side
+      (block $done
+        (local.set $s (i32.const 17))
+        (br_if $done (i32.eq (local.get $w) (i32.const 1)))
+        (loop $l
+          (br_if $side (i32.ge_u (local.get $i) (local.get $y)))
+          (local.set $s (i32.add (local.get $s) (i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))
+          (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+      (return (call $two (local.get $s) (i64.extend_i32_u (local.get $i)))))
+    (i64.const 12345))
+  ;; one loop after another, the second on from where the first came to by
+  ;; either way
+  (func (export "chain") (param $n i32) (param $y i32) (param $z i32) (result i64) (local $i i32) (local $s i32)
+    (call $reset)
+    (block $side
+      (block $first
+        (loop $l
+          (br_if $first (i32.ge_u (local.get $i) (local.get $y)))
+          (local.set $s (i32.add (local.get $s) (i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))
+          (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+      (loop $k
+        (br_if $side (i32.ge_s (local.get $i) (local.get $z)))
+        (i32.store offset=4096 (i32.shl (local.get $i) (i32.const 2)) (local.get $s))
+        (br_if $k (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 100))))
+      (return (call $written (call $two (local.get $s) (i64.extend_i32_u (local.get $i))))))
+    (call $written (call $two (local.get $s) (i64.extend_i32_s (local.get $i)))))
 """
+# What a loop with a test makes of the elements: (name, locals, a round, what it
+# comes to).
+P32 = "(i32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))"
+P8 = "(i32.load8_%s offset=1024 (local.get $i))"
+P16 = "(i32.load16_s offset=%d (i32.shl (local.get $i) (i32.const 1)))"
+
+
+def best(rel):
+    return "(local.set $s (select (local.tee $x %s) (local.get $s) (i32.%s (local.get $x) (local.get $s))))" % (P32, rel)
+
+
+MADE = [("made_" + op, "", "(local.set $s (i32.%s (local.get $s) %s))" % (op, P32), None) for op in ("and", "or", "xor")]
+MADE += [("made_" + rel, "", best(rel), None) for rel in ("lt_s", "gt_s", "lt_u", "gt_u")]
+MADE += [
+    ("made_wide_s", "(local $w i64)", "(local.set $w (i64.add (local.get $w) (i64.extend_i32_s %s)))" % P32, "(local.get $w)"),
+    ("made_wide_u", "(local $w i64)", "(local.set $w (i64.add (local.get $w) (i64.extend_i32_u %s)))" % P32, "(local.get $w)"),
+    ("made_bytes", "", "(local.set $s (i32.add (local.get $s) %s))" % (P8 % "u"), None),
+    ("made_bytes_s", "", "(local.set $s (i32.add (local.get $s) %s))" % (P8 % "s"), None),
+    ("made_dot", "", "(local.set $s (i32.add (local.get $s) (i32.mul %s %s)))" % (P16 % 1024, P16 % 1324), None),
+    # the least and where it stands
+    ("made_place", "(local $w i32) (local $c i32)",
+     "(local.set $c (i32.lt_s (local.tee $x %s) (local.get $s)))\n"
+     "        (local.set $s (select (local.get $x) (local.get $s) (local.get $c)))\n"
+     "        (local.set $w (select (local.get $i) (local.get $w) (local.get $c)))" % P32, "(i64.extend_i32_u (local.get $w))"),
+    # a sum of floats that are whole numbers: the same in any order
+    ("made_f32", "(local $w f32)", "(local.set $w (f32.add (local.get $w) (f32.load offset=1024 (i32.shl (local.get $i) (i32.const 2)))))",
+     "(i64.extend_i32_u (i32.reinterpret_f32 (local.get $w)))"),
+]
+OWN += """  (func $floats (local $i i32)
+    (call $reset)
+    (loop $l
+      (f32.store offset=1024 (i32.shl (local.get $i) (i32.const 2)) (f32.convert_i32_s (i32.sub (i32.mul (local.get $i) (i32.const 37)) (i32.const 999))))
+      (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 100)))))
+"""
+OWN += "".join("""  (func (export "%s") (param $n i32) (param $y i32) (result i64) (local $i i32) (local $s i32) (local $x i32) %s
+    (call $%s)
+    (block $side
+      (loop $l
+        (br_if $side (i32.ge_u (local.get $i) (local.get $y)))
+        %s
+        (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+      (return (call $mix (call $two (local.get $s) (i64.extend_i32_u (local.get $i))) %s)))
+    (call $mix (call $two (local.get $s) (i64.extend_i32_s (local.get $i))) %s))
+""" % (nm, more, "floats" if nm == "made_f32" else "reset", work, end or "(i64.const 1)", end or "(i64.const 2)") for nm, more, work, end in MADE)
 OWN_RUNS = ([("rows", 70, y, z) for y, z in ((90, 90), (70, 90), (90, 60), (40, 45), (0, 9))]
             + [("sums", 70, y, z) for y, z in ((90, 90), (70, 90), (81, 90), (90, 60), (90, 81), (40, 45), (0, 9), (77, 77))]
             + [(nm, n, y) for nm in ("asym", "asym_side", "which") for n, y in ((70, 90), (70, 70), (70, 69), (64, 64), (70, 33), (70, 0), (1, 1))]
@@ -553,7 +677,12 @@ OWN_RUNS = ([("rows", 70, y, z) for y, z in ((90, 90), (70, 90), (90, 60), (40, 
             + [("from0_stay", n, 0) for n in (1, 16, 70)] + [("down_len", n, la, y) for n in (1, 40, 70) for la in (0, 1, 9) for y in (-90, -33)]
             + [("three", 70, *l) for l in ((70, 70, 70), (0, -1, 70), (70, 0, -1), (0, 70, -1), (33, 32, 31), (33, 64, 90), (-1, 70, 70), (70, -1, 70), (70, 70, -1))]
             + [("turns", 70, *l) for l in ((70, 70), (40, 70), (70, 33), (0, 5), (5, 0))]
-            + [(nm, n, y) for nm in ("meet", "far") for n, y in ((70, 90), (71, 71), (66, 65), (64, 64), (67, 33), (70, 0), (1, 1))])
+            + [(nm, n, y) for nm in ("meet", "far") for n, y in ((70, 90), (71, 71), (66, 65), (64, 64), (67, 33), (70, 0), (1, 1))]
+            + [("caught", n, y, k) for n, y in ((70, 90), (70, 41), (70, 0)) for k in (n, min(n, y) + 7, -1)]
+            + [("caught_end", n, y, k) for n, y in ((70, 90), (64, 90), (64, 64), (70, 41)) for k in (n, -1)]
+            + [(nm, n, y, w) for nm, ws in (("led", (0, 1, 2)), ("led_end", (0, 1))) for n, y in ((70, 90), (70, 39), (70, 0)) for w in ws]
+            + [("chain", n, y, z) for n, y in ((40, 90), (32, 9), (50, 50)) for z in (200, 71, 0)]
+            + [(nm, n, y) for nm, *_ in MADE for n, y in ((70, 90), (64, 64), (70, 37), (70, 0))])
 
 HEAD = """;; Vectorised loops that tests in the body leave (opt.c vectorize_one:
 ;; v_exit_tests, v_test_rounds, v_past): as many rounds of vectors as every
@@ -590,8 +719,14 @@ HEAD = """;; Vectorised loops that tests in the body leave (opt.c vectorize_one:
 ;;   three turns meet far
 ;;               arrays that may be null behind others, one of two arrays each
 ;;               round, and values read far past the loop
+;;   caught*     calls that throw beside the loop, to a handler that reads its values
+;;   led*        the blocks past the loop, led to from ahead of it as well
+;;   chain       a loop that goes on from where another came to
+;;   made_*      what is made of the elements: sums, wider ones and of floats
+;;               (-O3), a dot product, the least, and where it stands
 ;;
 ;; stats -O2 a64: vectorised=%s
+;; stats -O3 -fno-fma a64: vectorised=%s
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-bce -fno-unroll
 ;; flags: -O3 -fno-fma
@@ -605,7 +740,7 @@ def main(path):
     m = wateval.Module(text)
     lines = [";; run: %s => %s" % (" ".join(map(str, r)), m.answer(*r)) for r in F.runs + OWN_RUNS]
     with open(path, "w") as fh:
-        fh.write(HEAD % (sys.argv[2] if len(sys.argv) > 2 else "0") + "\n".join(lines) + "\n" + text)
+        fh.write(HEAD % tuple((sys.argv[2:] + ["0", "0"])[:2]) + "\n".join(lines) + "\n" + text)
 
 
 if __name__ == "__main__":
