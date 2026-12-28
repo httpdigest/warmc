@@ -1112,18 +1112,22 @@ void warmc_memory_fill(WarmInstance *v, u64 dst, u64 val, u64 n, u32 mem) {
   mem_set(M->base + dst, (u8)val, n);
 }
 
+/* Data segment seg's bytes from src on, of which it has to have n: a dropped
+   one has none, nor has one that is no use to anything (DataSegDesc). */
+static const u8 *data_slice(Instance *in, u32 seg, u64 src, u64 n) {
+  if (seg >= in->md->ndata) warmc_trap(TRAP_MEM_OOB);
+  const DataSegDesc *d = in->md->data ? &in->md->data[seg] : 0;
+  bounds(src, n, !d || in->data_dropped[seg] ? 0 : d->len, TRAP_MEM_OOB);
+  return d ? in->md->data_blob + d->blob_off + src : 0;
+}
+
 void warmc_memory_init(WarmInstance *v, u64 dst, u64 src, u64 n, u32 seg,
                        u32 mem) {
   Instance *in = INST_OF(v);
   WarmMemory *M = memory_of(in, mem);
-  if (seg >= in->md->ndata) warmc_trap(TRAP_MEM_OOB);
-  const DataSegDesc *d = in->md->data ? &in->md->data[seg] : 0;
-  u64 avail = !d || in->data_dropped[seg] ? 0 : d->len;
-  bounds(src, n, avail, TRAP_MEM_OOB);
+  const u8 *from = data_slice(in, seg, src, n);
   bounds(dst, n, M ? M->size : 0, TRAP_MEM_OOB);
-  if (!n) return;
-
-  mem_move(M->base + dst, in->md->data_blob + d->blob_off + src, n);
+  if (n) mem_move(M->base + dst, from, n);
 }
 
 void warmc_data_drop(WarmInstance *v, u32 seg) {
@@ -1189,16 +1193,21 @@ static void *elem_item(Instance *in, u32 k) {
   return k < in->nelem_values ? in->elem_values[k] : 0;
 }
 
+/* Which elem_item is element segment seg's src, from where on it has to have
+   n: a dropped one has none. */
+static u32 elem_slice(Instance *in, u32 seg, u64 src, u64 n) {
+  if (seg >= in->md->nelem) warmc_trap(TRAP_TABLE_OOB);
+  const ElemSegDesc *e = &in->md->elem[seg];
+  bounds(src, n, in->elem_dropped[seg] ? 0 : e->n, TRAP_TABLE_OOB);
+  return (u32)(e->first + src);
+}
+
 void warmc_table_init(WarmInstance *v, u64 dst, u64 src, u64 n, u32 seg, u32 tab) {
   Instance *in = INST_OF(v);
   WarmTable *T = table_of(in, tab);
-  if (seg >= in->md->nelem) warmc_trap(TRAP_TABLE_OOB);
-  const ElemSegDesc *e = &in->md->elem[seg];
-  u64 avail = in->elem_dropped[seg] ? 0 : e->n;
-  bounds(src, n, avail, TRAP_TABLE_OOB);
+  u32 from = elem_slice(in, seg, src, n);
   bounds(dst, n, T ? T->len : 0, TRAP_TABLE_OOB);
-  if (n)
-  for (u64 i = 0; i < n; i++) T->entries[dst + i] = elem_item(in, (u32)(e->first + src + i));
+  for (u64 i = 0; i < n; i++) T->entries[dst + i] = elem_item(in, (u32)(from + i));
 }
 
 void warmc_elem_drop(WarmInstance *v, u32 seg) {
@@ -4623,37 +4632,21 @@ void warmc_array_copy(WarmInstance *vm, u32 type_index, void *d, u32 di,
   mem_move(dp + (u64)di * w, sp + (u64)si * w, (u64)n * w);
 }
 
-static void arr_init_data(Instance *in, const GcTypeInfo *ti, void *a,
-                          u32 seg, u32 di, u32 so, u32 n) {
-  if (seg >= in->md->ndata) warmc_trap(TRAP_MEM_OOB);
-  const DataSegDesc *d = in->md->data ? &in->md->data[seg] : 0;
-  u64 avail = !d || in->data_dropped[seg] ? 0 : d->len;
-  u64 w = ti->body_size;
-
-  if ((u64)so + (u64)n * w > avail) warmc_trap(TRAP_MEM_OOB);
-  if (!n || !w) return;
-  const u8 *src = in->md->data_blob + d->blob_off + so;
-  u8 *dst = arr_data(ti, a);
-  for (u64 i = 0; i < (u64)n * w; i++) dst[(u64)di * w + i] = src[i];
-}
-
-static void arr_init_elem(Instance *in, const GcTypeInfo *ti, void *a,
-                          u32 seg, u32 di, u32 so, u32 n) {
-  if (seg >= in->md->nelem) warmc_trap(TRAP_TABLE_OOB);
-  const ElemSegDesc *e = &in->md->elem[seg];
-  u64 avail = in->elem_dropped[seg] ? 0 : e->n;
-  if ((u64)so + (u64)n > avail) warmc_trap(TRAP_TABLE_OOB);
-
-  for (u32 i = 0; i < n; i++)
-    ((void **)arr_data(ti, a))[di + i] = elem_item(in, (u32)(e->first + so + i));
+/* Elements di to di + n of a, one of whose type ti is, become n of element
+   segment's items from item `from` on (elem_slice). */
+static void arr_put_elems(Instance *in, const GcTypeInfo *ti, void *a, u32 di, u32 from, u32 n) {
+  void **to = (void **)arr_data(ti, a) + di;
+  for (u32 i = 0; i < n; i++) to[i] = elem_item(in, from + i);
 }
 
 void warmc_array_init_data(WarmInstance *vm, u32 type_index, u32 seg, void *a,
                            u32 di, u32 so, u32 n) {
   u32 id;
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
+  u64 w = ti->body_size;
   arr_range(a, di, n);
-  arr_init_data(INST_OF(vm), ti, a, seg, di, so, n);
+  const u8 *from = data_slice(INST_OF(vm), seg, so, n * w);
+  if (n) mem_move(arr_data(ti, a) + di * w, from, n * w);
 }
 
 void warmc_array_init_elem(WarmInstance *vm, u32 type_index, u32 seg, void *a,
@@ -4661,16 +4654,21 @@ void warmc_array_init_elem(WarmInstance *vm, u32 type_index, u32 seg, void *a,
   u32 id;
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
   arr_range(a, di, n);
-  arr_init_elem(INST_OF(vm), ti, a, seg, di, so, n);
+  arr_put_elems(INST_OF(vm), ti, a, di, elem_slice(INST_OF(vm), seg, so, n), n);
 }
 
+/* (what the segment has is looked at first: an array of a length it has not
+   is out of its bounds, not one too large for the heap, nor worth a
+   collection to find room for) */
 void *warmc_array_new_data_w(WarmInstance *vm, u32 type_index, u32 seg,
                              u32 so, u32 n) {
   u32 id, saved = ST->gc_from_wasm;
   ST->gc_from_wasm = 1;
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
-  void *a = gc_alloc(id, ti, (u64)n * ti->body_size, n);
-  arr_init_data(INST_OF(vm), ti, a, seg, 0, so, n);
+  u64 bytes = (u64)n * ti->body_size;
+  const u8 *from = data_slice(INST_OF(vm), seg, so, bytes);
+  void *a = gc_alloc(id, ti, bytes, n);
+  if (n) mem_move(arr_data(ti, a), from, bytes);
   ST->gc_from_wasm = saved;
   return a;
 }
@@ -4680,8 +4678,9 @@ void *warmc_array_new_elem_w(WarmInstance *vm, u32 type_index, u32 seg,
   u32 id, saved = ST->gc_from_wasm;
   ST->gc_from_wasm = 1;
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
+  u32 from = elem_slice(INST_OF(vm), seg, so, n);
   void *a = gc_alloc(id, ti, (u64)n * ti->body_size, n);
-  arr_init_elem(INST_OF(vm), ti, a, seg, 0, so, n);
+  arr_put_elems(INST_OF(vm), ti, a, 0, from, n);
   ST->gc_from_wasm = saved;
   return a;
 }
