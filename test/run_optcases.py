@@ -323,7 +323,9 @@ def check_all(cases, build, warmc, target, run, tmp):
     of each case at each level was a hundred and sixty that macOS checks on
     their first run.  A case's --stats come from compiling it alone, to an
     program of its own that never runs, and its shapes from the -O2 program,
-    where its functions are CASE.FUNCTION."""
+    where its functions are CASE.FUNCTION.  A mutant's (test/mutate.py) is
+    done with at the first failure, which is why what is soonest done and what
+    says most come first."""
     wt = os.path.join(build, "tools", "bin", "wasm-tools")
     fails, names, wasms, components = [], [], [], []
     for c in cases:
@@ -406,8 +408,13 @@ def check_all(cases, build, warmc, target, run, tmp):
         except subprocess.TimeoutExpired:
             return None, "", ""
 
+    def done():
+        return testcache.REFS_ONLY and fails
+
     def ran(job):
         exe, level, name, export, args, expect, alone, own = job
+        if done():
+            return []
         # a program of one module is asked for its export alone
         argv = ([] if alone else [name]) + [export] + args
         # kept under the program's bytes (test/testcache.py): a program warmc
@@ -429,7 +436,21 @@ def check_all(cases, build, warmc, target, run, tmp):
 
     width = os.cpu_count() or 4
     with concurrent.futures.ThreadPoolExecutor(width) as ex:
-        progs = dict(zip(LEVELS + [CHECKED], ex.map(program, LEVELS + [CHECKED])))
+        progs = {}
+
+        def make(levels):
+            for level, (exe, f) in zip(levels, ex.map(program, levels)):
+                progs[level] = exe
+                fails.extend(f)
+
+        def ask(runs):
+            for f in ex.map(ran, runs):
+                fails.extend(f)
+
+        others = [level for level in LEVELS + [CHECKED] if level != "-O2"]
+        make(["-O2"] if testcache.REFS_ONLY else ["-O2"] + others)
+        if done():
+            return fails
         cores = list(zip(names, wasms))
         jobs = [(nc, w, lv, want) for nc, w in cores + components
                 for lv, want in stats(nc[1]).items()]
@@ -438,21 +459,35 @@ def check_all(cases, build, warmc, target, run, tmp):
         if OBJDUMP:
             for f in ex.map(x64_shaped, zip(names, wasms)):
                 fails += f
-        runs = []
-        for level in LEVELS + [CHECKED]:
-            exe, f = progs[level]
-            fails += f
-            if exe is None:
-                continue
+        exe = progs["-O2"]
+        if exe and AARCH64 and OBJDUMP:
+            dump = functions(subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn"] + OBJDUMP_SYNTAX + [exe],
+                                            capture_output=True, text=True).stdout)
             for name, c in names:
-                runs += [(exe, level, name, e, a, x, len(names) == 1, {})
-                         for e, a, x in calls(c, level.split()[0])]
+                want = shapes(c)
+                if want:
+                    fails += shape_fails(name, dump, want, len(names) == 1)
+
+        def at(level):
+            """the programs of all the modules at a level, asked every call"""
+            exe = progs[level]
+            if exe is None:
+                return []
+            return [(exe, level, name, e, a, x, len(names) == 1, {})
+                    for name, c in names for e, a, x in calls(c, level.split()[0])]
+
+        runs = at("-O2")
         # a module's own flag sets, each a program of the module alone, and a
         # component's levels
         for (name, c), wasm in cores + components:
             own = [(" ".join(flags), flags) for flags in flag_sets(c)]
             if (name, c) not in names:
                 own += [(level, level.split()[:1]) for level in LEVELS + [CHECKED]]
+            if testcache.REFS_ONLY:
+                ask(runs)
+                if done():
+                    return fails
+                runs = []
             for n, (label, flags) in enumerate(own):
                 exe = hostbuild.exe(os.path.join(tmp, "%s.flags%d" % (name, n)))
                 env, opts, sets = (env_of(label), flags, {}) if label == CHECKED else settings(flags)
@@ -463,16 +498,15 @@ def check_all(cases, build, warmc, target, run, tmp):
                     continue
                 runs += [(exe, label, name, e, a, x, True, sets)
                          for e, a, x in calls(c, level_of(flags))]
-        for f in ex.map(ran, runs):
-            fails += f
-    exe = progs["-O2"][0]
-    if exe and AARCH64 and OBJDUMP:
-        dump = functions(subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn"] + OBJDUMP_SYNTAX + [exe],
-                                        capture_output=True, text=True).stdout)
-        for name, c in names:
-            want = shapes(c)
-            if want:
-                fails += shape_fails(name, dump, want, len(names) == 1)
+        if testcache.REFS_ONLY:
+            ask(runs)
+            if done():
+                return fails
+            runs = []
+            make(others)
+        for level in others:
+            runs += at(level)
+        ask(runs)
     return fails
 
 
