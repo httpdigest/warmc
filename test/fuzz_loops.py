@@ -21,12 +21,14 @@ instruction.  A module is made of
     beside it, a counter of 64 bits whose addresses are wrapped, one loop in
     another -- a search and nothing else, or a run of neighbouring stores.
     What a loop does is a few of: a store of a random expression, a
-    reduction, a value carried to the next round, a store or an exit on a
-    condition, or one of the shapes compilers know by name: copies up and
-    down with overlap, saturating and widening arithmetic, sums of
-    differences, searches, table lookups, interleaving, records of two to
-    four fields, pairs read and written in any order, prefix sums, stores
-    under a mask, constants of sixteen bytes picked by a test and stored.
+    reduction, a value that ifs change -- the best so far and its place, a
+    count, a sum of what they pick, one if in another -- a value carried to
+    the next round, a store or an exit on a condition, or one of the shapes
+    compilers know by name: copies up and down with overlap, saturating and
+    widening arithmetic, sums of differences, searches, table lookups,
+    interleaving, records of two to four fields, pairs read and written in any
+    order, prefix sums, stores under a mask, constants of sixteen bytes picked
+    by a test and stored.
     Half of the functions on whole numbers are plain: one element type, and
     only what vectors can do.  Some leave early by their counter, as a
     bounds check does, at the top of the round or behind some of its work,
@@ -505,6 +507,67 @@ class Module:
             return ["(block $skip (br_if $skip %s) %s)" % (c, " ".join(then))]
         return ["(if %s (then %s))" % (c, " ".join(then))]
 
+    def when(self, f):
+        """a condition: a compare, two of them, its opposite, some bits"""
+        r = self.r
+        c = self.cond(f, r.choice((0, 0, 1)))
+        if self.p(.2):
+            c = "(i32.%s %s %s)" % (r.choice(("and", "or")), c, self.cond(f, 0))
+        elif self.p(.2):                        # a range, asked for in one compare
+            t = "i32" if self.home(f)[0] == "f" else self.home(f)
+            lo, n = r.choice(((97, 26), (48, 10), (0, 128), (1, 255), (200, 56), (200, 57), (-128, 60), (-100, 128), (-1, 40),
+                              (1000, 60000), (32768, 32768), (5, 65531), (5, 65532), (-20, 40)))
+            c = "(%s.%s (%s.sub %s %s) %s)" % (t, r.choice(("lt_u", "lt_u", "ge_u", "le_u", "gt_u", "lt_s")), t, self.read(f, t),
+                                               self.lit(t, lo), self.lit(t, n))
+        elif self.p(.1):
+            t = "i32" if self.home(f)[0] == "f" else self.home(f)
+            c = self.conv("(%s.and %s %s)" % (t, self.read(f, t), self.lit(t, r.choice((1, 4, 128, 255)))), t, "i32")
+        return "(i32.eqz %s)" % c if self.p(.15) else c
+
+    def st_keep(self, f):
+        """a value that ifs change: the best so far, a count, a sum of what
+        they pick, one if in another or after it"""
+        r = self.r
+        t = self.home(f) if f["plain"] and self.p(.6) or self.p(.3) else r.choice(("i32", "i32", "i64", self.home(f)))
+        v = self.acc(f, t)
+        g = "(local.get $%s)" % v
+        if self.p(.6):
+            f["init"][v] = "(local.set $%s %s)" % (v, self.lit(t))
+        def branch(c, a, b=()):
+            if not b and self.p(.3):
+                return ["(block $skip (br_if $skip %s) %s)" % (c, " ".join(a))]
+            if not b and self.p(.1):
+                a, b = (), a
+            return ["(if %s (then %s) (else %s))" % (c, " ".join(a), " ".join(b))]
+        if self.p(.35):
+            x = f["tmp"](t)
+            gx = "(local.get $%s)" % x
+            keep = ["(local.set $%s %s)" % (v, gx)]
+            if self.p(.25):                     # and where it was
+                at = self.acc(f, "i32")
+                keep.append("(local.set $%s %s)" % (at, f["i"]))
+            c = "(%s %s %s)" % ((self.cmp(t),) + ((gx, g) if self.p(.5) else (g, gx)))
+            return ["(local.set $%s %s)" % (x, self.expr(f, t, r.choice((0, 0, 0, 1))))] + branch(c, keep)
+        ops = r.choice((("add",), ("add",), ("add", "sub"), ("sub",), ("mul",)) if t[0] == "f" else
+                       (("add",), ("add",), ("add",), ("add", "sub"), ("sub",), ("and",), ("or",), ("xor",)))
+        def way(depth):
+            if self.p(.15):
+                return []
+            if depth and self.p(.4):
+                return test(depth - 1)
+            s = []
+            for _ in range(r.choice((1, 1, 1, 1, 2, 3, 5))):
+                x = self.lit(t, r.choice((1, 1, 1, 2, 3, 100))) if self.p(.35) else self.expr(f, t, r.choice((0, 0, 1)))
+                a = (g, x) if self.p(.8) or ops == ("sub",) else (x, g)
+                s.append("(local.set $%s (%s.%s %s %s))" % (v, t, r.choice(ops), *a))
+            return s
+        def test(depth):
+            return branch(self.when(f), way(depth), way(depth) if self.p(.45) else ())
+        s = []
+        for _ in range(r.choice((1, 1, 1, 1, 2, 3))):
+            s += test(r.choice((0, 0, 0, 1, 2)))
+        return s
+
     def st_exit(self, f):
         return ["(br_if $%s %s)" % (f["exit"], self.cond(f, 1))]
 
@@ -555,7 +618,7 @@ class Module:
         if w < .08:
             v = "(ref.null $box)"
         elif w < .2:                            # one box, none for some k
-            b = "b%d" % len(f["locals"])
+            b = "box%d" % len(f["locals"])
             f["locals"][b] = "(ref null $box)"
             f["init"][b] = "(local.set $%s (struct.new $box (local.get $k)))" % b
             if self.p(.3):
@@ -761,9 +824,9 @@ class Module:
         while self.p(.15):
             s += self.st_limit(f)
         for _ in range(self.r.choice((1, 1, 1, 2, 2, 3, 4))):
-            s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
+            s += self.r.choices((self.st_keep, self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
                                  self.st_exit, self.st_global, self.st_call, self.st_sixteen),
-                                (6, 5, 5, 2) + ((0,) * 5 if f["plain"] else (1.5, .8, .5, 2, self.kind == "int")))[0](f)
+                                (4, 6, 5, 5, 2) + ((0,) * 5 if f["plain"] else (1.5, .8, .5, 2, self.kind == "int")))[0](f)
         while self.p(.1):                       # behind what the round has done already
             s[r.randrange(len(s) + 1):0] = self.st_limit(f)
         if self.p(.25 if f["handled"] else .04):
@@ -1038,6 +1101,8 @@ class Module:
             v = x if self.kind == "int" else "(%s.convert_i32_s %s)" % (self.kind, x)
             return "(%s.store %s %s)" % ("i32" if self.kind == "int" else self.kind,
                                          "(i64.extend_i32_u %s)" % at if self.mem64 else at, v)
+        if not self.arrs:                       # loops over nothing but counters
+            return "(nop)"
         a = self.r.choice(sorted(self.arrs))
         t, b = a[0], a[0] + "10"[int(a[1])]
         v = {"l": "(i64.extend_i32_s %s)", "f": "(f32.convert_i32_s %s)", "d": "(f64.convert_i32_s %s)",
