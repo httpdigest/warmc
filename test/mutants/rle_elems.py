@@ -17,6 +17,10 @@ M = {
  'kind_ref': m('  return (size & 7u) | (vt_is_ref(ty) ? 8u : 0u);', '  return (size & 7u);'),
  'kind_size': m('  return (size & 7u) | (vt_is_ref(ty) ? 8u : 0u);', '  return (vt_is_ref(ty) ? 8u : 0u);'),
  'array_op': m('        rle_kill_elems(&cur, 0, true);', '        ;'),
+ # a loop that has become vectors, seen again once a loop beside it or it
+ # itself has been found to run once
+ 'vectors': m('  return in->op == I_ARRAY_OP || (in->op == I_VSTORE && (in->imm2 & VMEM_ELEMS));\n',
+              '  return in->op == I_ARRAY_OP;\n'),
  'kill_all': m('        (!all && rle_elem_kind(st->e[j].size, st->e[j].ty) != kind))',
                '        (rle_elem_kind(st->e[j].size, st->e[j].ty) != kind))'),
  'kill_fields': m('    if (!RLE_IS_ELEM(st->e[j].off) ||\n', '    if (0 ||\n'),

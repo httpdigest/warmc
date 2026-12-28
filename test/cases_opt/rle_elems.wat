@@ -40,11 +40,15 @@
 ;;             rare, a[i] read where the ways meet, of the array read
 ;;             before: read again there (a field's read would be made on
 ;;             the rare way and merged; an element's is not)
+;;   vectored  a[3] read, all sixteen elements of the array added to in a
+;;             loop, which vectors do in one round, and no loop is left: read
+;;             again
+;;   vecloop   the same behind a loop over 1024 of them, which stays one
 ;;
 ;; The arrays: a = 10, 20, 30, 40; b = 1, 2, 3, 4; the references null,
 ;; i31 7, a struct, i31 9.  Answers worked out by hand.
 ;;
-;; stats -O2: gc_elems_reused=11 gc_loads_reused=1
+;; stats -O2: gc_elems_reused=11 gc_loads_reused=1 vectorised=3
 ;;
 ;; shape: twice uxtw #2=1
 ;; shape: setget uxtw #2=1
@@ -86,6 +90,8 @@
 ;; run: fieldkeep 1 5 => i32:145
 ;; run: coldway 1 0 => i32:20020
 ;; run: coldway 1 1 => i32:20021
+;; run: vectored 7 => i32:7010
+;; run: vecloop 7 => i32:7013
 (module
   (type $ints (array (mut i32)))
   (type $longs (array (mut i64)))
@@ -260,4 +266,33 @@
     (@metadata.code.branch_hint "\00") (if (local.get $c)
       (then (call $bump (local.get $i) (i32.const 2))))
     (i32.add (i32.mul (local.get $x) (i32.const 1000))
-             (array.get $ints (local.get $a) (local.get $i)))))
+             (array.get $ints (local.get $a) (local.get $i))))
+  (func $vectored (export "vectored") (param $k i32) (result i32)
+    (local $a (ref $ints)) (local $x i32) (local $i i32)
+    (local.set $a (array.new $ints (local.get $k) (i32.const 16)))
+    (global.set $gb (local.get $a))
+    (call $bump (i32.const 1) (i32.const 2))
+    (local.set $x (array.get $ints (local.get $a) (i32.const 3)))
+    (loop $l
+      (array.set $ints (local.get $a) (local.get $i)
+        (i32.add (array.get $ints (local.get $a) (local.get $i)) (local.get $i)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
+    (i32.add (i32.mul (local.get $x) (i32.const 1000))
+             (array.get $ints (local.get $a) (i32.const 3))))
+  (func $vecloop (export "vecloop") (param $k i32) (result i32)
+    (local $a (ref $ints)) (local $x i32) (local $i i32)
+    (local.set $a (array.new $ints (local.get $k) (i32.const 1024)))
+    (global.set $gb (local.get $a))
+    (call $bump (i32.const 1) (i32.const 2))
+    (local.set $x (array.get $ints (local.get $a) (i32.const 3)))
+    (loop $l
+      (array.set $ints (local.get $a) (local.get $i)
+        (i32.add (array.get $ints (local.get $a) (local.get $i)) (local.get $i)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 1024))))
+    (local.set $i (i32.const 0))
+    (loop $l
+      (array.set $ints (local.get $a) (local.get $i)
+        (i32.add (array.get $ints (local.get $a) (local.get $i)) (local.get $i)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
+    (i32.add (i32.mul (local.get $x) (i32.const 1000))
+             (array.get $ints (local.get $a) (i32.const 3)))))
