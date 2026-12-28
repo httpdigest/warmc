@@ -29730,6 +29730,7 @@ static bool v_loop(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloop, uint
                    bool exact, bool fre, Readers *rd) {
   VShape S;
   bool shaped = v_shape(f, hb, inloop, reach, fre, &S);
+  g_stats.loops_shaped += shaped;
   for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);
   bool got = vectorize_one(f, hb, reach, inloop, want, exact, fre, rd);
   vsh_done(&S, shaped && !got);
