@@ -3325,8 +3325,8 @@ static bool carried_chain(IrFunc *f, Ref v, const uint32_t *uses, Ref *base, uin
   for (int d = 0; f->insts[x].op != I_PARAM; d++) {
     const Inst *xi = &f->insts[x];
     uint64_t k;
-    if (d == CHAIN_DEPTH || xi->op != in->op || xi->nargs != 2 ||
-        !is_const(f, ir_args(f, x)[1], &k) || !fold_int_binop(in->op, in->type, k, *c, c))
+    if (d == CHAIN_DEPTH || xi->op != in->op || !is_const(f, ir_args(f, x)[1], &k) ||
+        !fold_int_binop(in->op, in->type, k, *c, c))
       return false;
     x = ir_args(f, x)[0];
   }

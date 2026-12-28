@@ -21,10 +21,12 @@ survives.  Each runs once without a mutant first, and has to pass: one that
 fails as it is would kill them all.  EQUIVALENT names the mutants no test
 can kill because they change nothing a program can see -- each with the
 reason -- which are reported but do not fail the run.  The run fails where
-any other survives, where one does not build, which no suite then sees, or
-where an old no longer occurs once in the source as it is now.  The last is
-all that --check looks at, of every spec by default, in under a second (a
-row of make check).
+any other survives, where one does not build, which no suite then sees, where
+an old no longer occurs once in the source as it is now, or where its new is
+the same text -- a spec that makes the one of the other by a str.replace
+finds nothing to replace once the source's lines break elsewhere, and what
+survives then is no mutant.  The last two are all that --check looks at, of
+every spec by default, in a second or two (a row of make check).
 
 Without rebuilding the world: each of J workers (4 by default) is a
 directory under build/mut with a copy of src/ of its own beside symlinks to
@@ -242,18 +244,20 @@ def first_error(out):
 
 
 def misfits(M, names, orig):
-    """What of the named mutants' texts does not occur once; orig: the files
-    read, by path"""
+    """What of the named mutants' texts does not occur once, or stays as it is;
+    orig: the files read, by path"""
     stale = []
     for n in names:
         path, edits = M[n]
         if path not in orig:
             with open(os.path.join(ROOT, path)) as f:
                 orig[path] = f.read()
-        for a, _ in edits:
+        for a, b in edits:
             if orig[path].count(a) != 1:
                 stale.append("%s: %s occurs %d times in %s"
                              % (n, a.splitlines()[0].strip()[:60], orig[path].count(a), path))
+            elif a == b:
+                stale.append("%s: leaves %s as it is" % (n, a.splitlines()[0].strip()[:60]))
     return stale
 
 
@@ -267,7 +271,7 @@ def check(specs):
             print("mutants: %s no longer fits the source: %s" % (os.path.basename(spec), l))
             rc = 1
     if not rc:
-        print("mutants: the texts of %d mutants occur once each in the source" % n)
+        print("mutants: the texts of %d mutants occur once each in the source, which each changes" % n)
     return rc
 
 

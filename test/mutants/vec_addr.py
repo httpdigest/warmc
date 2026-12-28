@@ -16,7 +16,7 @@ SHIFT = '                 ? (1ull << (s & (vt_is_64((ValType)in->type) ? 63u : 3
 APART = 'bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;'
 M = {
  'member_store': (O, [(GOES, GOES.replace('a->store == G->store && ', ''))]),
- 'member_base': (O, [(GOES, GOES.replace('a->base == G->base && ', ''))]),
+ 'member_base': (O, [(GOES, GOES.replace(' && a->base == G->base', ''))]),
  'member_mem': (O, [(GOES, GOES.replace('a->mem == G->mem && ', ''))]),
  'member_counter': (O, [(GOES, GOES.replace('a->ivx == G->ivx && ', ''))]),
  'member_stride': (O, [(GOES, GOES.replace(' && a->coeff == G->coeff', ''))]),
