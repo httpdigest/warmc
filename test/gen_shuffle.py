@@ -1,6 +1,7 @@
 """test/cases_opt/shuffle.wat: i8x16.shuffle of every shape a64 has one
 instruction for, at every lane size and order of the operands, and of
-shapes that take two, lanes put in, and a table lookup (isel.c sh_plan).
+shapes that take two, lanes put in, and a table lookup (isel.c sh_plan);
+and which of them take x86-64 one instruction and two (isel_x64.c xs_plan).
 Each function shuffles two vectors of distinct bytes and returns a hash of
 the result, worked out here.
 
@@ -125,6 +126,10 @@ case('zipins', m, [NOTBL])
 case('rev4s', [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3], [NOTBL])
 case('rev16b', list(range(15, -1, -1)), [NOTBL])
 case('swaphalves_rev', [12, 13, 14, 15, 8, 9, 10, 11, 20, 21, 22, 23, 16, 17, 18, 19], [NOTBL])
+# the words zipped, and then the halves: the low half is all of it in the
+# first step's high one
+m = zip_('zip1', 1, 0, 1)
+case('zip_swap', m[8:] + m[:8], [NOTBL])
 # one vector shuffled with itself: x's indices and y's are one register
 case('same_zip', [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23], [NOTBL], same=True)
 case('same_mixed', [3, 19, 0, 30, 9, 1, 17, 14, 2, 2, 21, 8, 13, 11, 27, 5], same=True)
@@ -149,6 +154,26 @@ def twice():
     return m, want
 
 
+# x86-64's shuffles, but for pshufb.  How many a function has: one for the
+# shapes it has an instruction for -- punpck, palignr, a broadcast, shufps,
+# pshufd, insertps -- and two for others whose bytes stay in pairs, or in the
+# order they had
+SH64 = r'\sv(pshufd|pshuf[lh]w|pbroadcast[bwdq]|shufps|punpck[lh]\w+|palignr|pblend[wd]|insertps)\s'
+STEPS64 = {}
+for on, a, b in ORDERS:
+    for op in ('zip1', 'zip2', 'uzp1', 'uzp2', 'trn1', 'trn2'):
+        for e in range(4):
+            if op[:3] == 'zip' or e > 1 and (op[:3] == 'uzp' or a == b or e == 3):
+                STEPS64['%s_%d_%s' % (op, e, on)] = 1
+            elif op[:3] == 'trn' and e > 0:
+                STEPS64['%s_%d_%s' % (op, e, on)] = 2
+    STEPS64.update(('ext_%d_%s' % (k, on), 1) for k in range(1, 16))
+for a in (0, 1):
+    STEPS64.update({'dup_%d_%d_%d' % (e, l, a): 1 if e > 1 or not l else 2 for e in range(4) for l in range(16)})
+    STEPS64.update({'rev32_1_%d' % a: 2, 'rev64_1_%d' % a: 2, 'rev64_2_%d' % a: 1})
+STEPS64.update(ins1_1=2, ins1_2=1, ins2=2, ins_unaligned=2, zipins=2, rev4s=1, swaphalves_rev=1, zip_swap=2)
+
+
 def main():
     runs, shapes, funcs = [], [], []
     seen = {}
@@ -161,6 +186,9 @@ def main():
         runs.append(';; run: %s 0 => i32:%d' % (name, h32(want) - (1 << 32) if h32(want) >> 31 else h32(want)))
         for pat, n in sh:
             shapes.append(';; shape: %s %s=%d' % (name, pat, n))
+        if name in STEPS64:
+            shapes.append(';; x64: %s %s=%d' % (name, SH64, STEPS64[name]))
+            shapes.append(';; x64: %s \\svpshufb\\s=0' % name)
         y = '(local.get $x)' if same else '(v128.load offset=16 (local.get $p))'
         funcs.append('''  (func $%s (export "%s") (param $p i32) (result i32)
     (local $x v128)
@@ -190,7 +218,8 @@ def main():
 ;; are; lanes put in, at each size, two of them, and into a base made by
 ;; zip; shapes of two steps; one vector shuffled with itself; and random
 ;; shuffles of one vector or two, a table lookup each, and two lookups of
-;; one index vector, made once (isel.c sh_plan).
+;; one index vector, made once (isel.c sh_plan); and how many instructions
+;; x86-64 takes for each shape it needs no pshufb for (isel_x64.c xs_plan).
 ;; Each function shuffles two vectors of distinct bytes and returns a hash
 ;; of the result.  At -O2 -j1 too, its functions compiled in order.  Made by
 ;; test/gen_shuffle.py.

@@ -28,6 +28,7 @@
 #include "x64.h"
 #include "target.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1069,7 +1070,9 @@ static bool xs_lanes(const uint8_t *T, const uint8_t *P, uint32_t W, uint32_t lo
 }
 
 /* One step that makes T of the operands id[0..nid) (their bytes M[id]),
-   reading need where need >= 0 */
+   reading need where need >= 0.  Where the instruction leaves nothing to
+   choose, the byte its result starts with is looked at before the rest is
+   made: xs_plan asks after hundreds of first steps for one shuffle. */
 static bool xs_one(const uint8_t *T, const uint8_t (*M)[16], const uint8_t *id, uint32_t nid,
                    int need, XsStep *out) {
   uint8_t r[16];
@@ -1087,7 +1090,7 @@ static bool xs_one(const uint8_t *T, const uint8_t (*M)[16], const uint8_t *id, 
       if (!memcmp(T, P, 8) && xs_lanes(T, P, 2, 4, 4, &pick)) {
         XsStep s1 = { XS_PSHUFHW, 1, a, a, (uint8_t)pick }; *out = s1; return true;
       }
-      for (uint32_t e = 0; e < 4; e++) {
+      for (uint32_t e = 0; e < 4 && T[0] == P[0]; e++) {
         XsStep s1 = { XS_BCAST, (uint8_t)e, a, a, 0 };
         xs_apply(&s1, P, P, r);
         if (!memcmp(T, r, 16)) { *out = s1; return true; }
@@ -1104,11 +1107,13 @@ static bool xs_one(const uint8_t *T, const uint8_t (*M)[16], const uint8_t *id, 
       for (uint32_t e = 0; e < 4; e++)
         for (uint8_t op = XS_UNPCKL; op <= XS_UNPCKH; op++) {
           XsStep s1 = { op, (uint8_t)e, a, b, 0 };
+          if (T[0] != P[op == XS_UNPCKH ? 8 : 0]) continue;
           xs_apply(&s1, P, Q, r);
           if (!memcmp(T, r, 16)) { *out = s1; return true; }
         }
       for (uint32_t k = 1; k < 16; k++) {
         XsStep s1 = { XS_PALIGNR, 0, a, b, (uint8_t)k };
+        if (T[0] != Q[k]) continue;
         xs_apply(&s1, P, Q, r);
         if (!memcmp(T, r, 16)) { *out = s1; return true; }
       }
@@ -1123,7 +1128,7 @@ static bool xs_one(const uint8_t *T, const uint8_t (*M)[16], const uint8_t *id, 
             *out = s1;
             return true;
           }
-      for (uint32_t W = 4; W >= 2; W -= 2) {
+      for (uint32_t W = 4; W >= 2 && (T[0] == P[0] || T[0] == Q[0]); W -= 2) {
         uint32_t imm = 0;
         bool ok = true;
         for (uint32_t i = 0; i < 16 / W && ok; i++) {
@@ -1142,27 +1147,55 @@ static bool xs_one(const uint8_t *T, const uint8_t (*M)[16], const uint8_t *id, 
   return false;
 }
 
-/* The first steps a two-step plan may start from, of x and y */
-static uint32_t xs_firsts(const uint8_t (*M)[16], uint32_t nsrc, XsStep *out) {
-  uint32_t n = 0;
-  for (uint8_t a = 0; a < nsrc; a++) {
+/* which places the bytes m[0..16) are, a bit for each of the 32 */
+static uint32_t xs_places(const uint8_t *m) {
+  uint32_t set = 0;
+  for (uint32_t i = 0; i < 16; i++) set |= 1u << m[i];
+  return set;
+}
+
+/* a first step, and the places its result has the bytes of */
+typedef struct { XsStep st; uint32_t has; } XsFirst;
+
+/* The first steps a two-step plan may start from, of x and y, made once.
+   Those of x alone, XS_FIRSTS_X, come first. */
+#define XS_FIRSTS_X (3 * 256 + 4 + 256 + 8 + 15)
+#define XS_FIRSTS (2 * (XS_FIRSTS_X + 256 + 8 + 15 + 254 + 14))
+static XsFirst g_xs_first[XS_FIRSTS];
+static pthread_once_t g_xs_once = PTHREAD_ONCE_INIT;
+
+/* the bytes of x and of y, by their places */
+static void xs_operands(uint8_t (*M)[16]) {
+  for (uint32_t i = 0; i < 32; i++) M[i / 16][i % 16] = (uint8_t)i;
+}
+
+static void xs_firsts(void) {
+  uint8_t M[2][16];
+  xs_operands(M);
+  XsFirst *out = g_xs_first;
+#define XS_ADD(OP, E, A, B, IMM) do { \
+    XsStep st_ = { (OP), (uint8_t)(E), (A), (B), (uint8_t)(IMM) }; \
+    uint8_t r_[16]; \
+    xs_apply(&st_, M[A], M[B], r_); \
+    out->st = st_; out++->has = xs_places(r_); } while (0)
+  for (uint8_t a = 0; a < 2; a++) {
     for (uint32_t imm = 0; imm < 256; imm++) {
-      XsStep s1 = { XS_PSHUFD, 2, a, a, (uint8_t)imm }, s2 = { XS_PSHUFLW, 1, a, a, (uint8_t)imm },
-             s3 = { XS_PSHUFHW, 1, a, a, (uint8_t)imm };
-      out[n++] = s1; out[n++] = s2; out[n++] = s3;
+      XS_ADD(XS_PSHUFD, 2, a, a, imm);
+      XS_ADD(XS_PSHUFLW, 1, a, a, imm);
+      XS_ADD(XS_PSHUFHW, 1, a, a, imm);
     }
-    for (uint8_t e = 0; e < 4; e++) { XsStep s1 = { XS_BCAST, e, a, a, 0 }; out[n++] = s1; }
-    for (uint8_t b = 0; b < nsrc; b++) {
-      for (uint32_t imm = 0; imm < 256; imm++) { XsStep s1 = { XS_SHUFPS, 2, a, b, (uint8_t)imm }; out[n++] = s1; }
-      for (uint8_t e = 0; e < 4; e++)
-        for (uint8_t op = XS_UNPCKL; op <= XS_UNPCKH; op++) { XsStep s1 = { op, e, a, b, 0 }; out[n++] = s1; }
-      for (uint8_t k = 1; k < 16; k++) { XsStep s1 = { XS_PALIGNR, 0, a, b, k }; out[n++] = s1; }
+    for (uint32_t e = 0; e < 4; e++) XS_ADD(XS_BCAST, e, a, a, 0);
+    for (uint8_t b = 0; b < 2; b++) {
+      for (uint32_t imm = 0; imm < 256; imm++) XS_ADD(XS_SHUFPS, 2, a, b, imm);
+      for (uint32_t e = 0; e < 4; e++)
+        for (uint8_t op = XS_UNPCKL; op <= XS_UNPCKH; op++) XS_ADD(op, e, a, b, 0);
+      for (uint32_t k = 1; k < 16; k++) XS_ADD(XS_PALIGNR, 0, a, b, k);
       if (a == b) continue;
-      for (uint32_t imm = 1; imm < 255; imm++) { XsStep s1 = { XS_PBLENDW, 1, a, b, (uint8_t)imm }; out[n++] = s1; }
-      for (uint32_t imm = 1; imm < 15; imm++) { XsStep s1 = { XS_PBLENDD, 2, a, b, (uint8_t)imm }; out[n++] = s1; }
+      for (uint32_t imm = 1; imm < 255; imm++) XS_ADD(XS_PBLENDW, 1, a, b, imm);
+      for (uint32_t imm = 1; imm < 15; imm++) XS_ADD(XS_PBLENDD, 2, a, b, imm);
     }
   }
-  return n;
+#undef XS_ADD
 }
 
 /* The cheapest plan for want (one: x and y one value, places mod 16) */
@@ -1172,9 +1205,8 @@ static void xs_plan(const uint8_t *want0, bool one, XsPlan *best) {
   for (uint32_t i = 0; i < 16; i++) {
     want[i] = one ? want0[i] & 15 : want0[i];
     from |= want[i] < 16 ? 1u : 2u;
-    M[0][i] = (uint8_t)i;
-    M[1][i] = (uint8_t)(16 + i);
   }
+  xs_operands(M);
   memset(best, 0, sizeof *best);
   /* pshufb: of one (its places loaded), or of each and an or */
   best->kind = XSK_PSHUFB;
@@ -1187,14 +1219,20 @@ static void xs_plan(const uint8_t *want0, bool one, XsPlan *best) {
     best->kind = XSK_PERM; best->n = 1; best->cost = 2; best->st[0] = st;
     return;
   }
-  static _Thread_local XsStep first[2 * (3 * 256 + 4 + 2 * (256 + 8 + 15 + 254 + 14))];
-  uint32_t nf = xs_firsts((const uint8_t (*)[16])M, nsrc, first);
-  uint8_t ids[3] = { 2, 0, 1 };
-  for (uint32_t i = 0; i < nf; i++) {
-    xs_apply(&first[i], M[first[i].a], M[first[i].b], M[2]);
-    if (xs_one(want, (const uint8_t (*)[16])M, ids, nsrc + 1, 2, &st)) {
+  pthread_once(&g_xs_once, xs_firsts);
+  uint32_t all = xs_places(want);
+  for (uint32_t i = 0; i < (one ? XS_FIRSTS_X : XS_FIRSTS); i++) {
+    /* The second step reads this one's result and at most one of x and y:
+       the one that has all the bytes wanted which the result has not.  That
+       leaves few of the 3196 first steps to look into. */
+    const XsStep *s1 = &g_xs_first[i].st;
+    uint32_t other = all & ~g_xs_first[i].has;
+    if (other & 0xffff && other >> 16) continue;
+    uint8_t ids[3] = { 2, other >> 16 ? 1 : 0, 1 };
+    xs_apply(s1, M[s1->a], M[s1->b], M[2]);
+    if (xs_one(want, (const uint8_t (*)[16])M, ids, other ? 2 : nsrc + 1, 2, &st)) {
       best->kind = XSK_PERM; best->n = 2; best->cost = 4;
-      best->st[0] = first[i]; best->st[1] = st;
+      best->st[0] = *s1; best->st[1] = st;
       return;
     }
   }

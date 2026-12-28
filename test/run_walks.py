@@ -46,7 +46,8 @@ of them does:
            loop's (opt.c vs_loop), who reads what it makes (readers_of), and
            the order of the blocks after each (ir.c order_spliced)
   bytes    8000 byte shuffles, no two alike, that take two instructions
-           each or a table: which two (isel.c sh_plan)
+           each or a table: which two (isel.c sh_plan, and isel_x64.c
+           xs_plan, for which every host makes the x86-64 object too)
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -426,6 +427,8 @@ SHAPES = {
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
     "array": array, "arrays": arrays, "tests": tests, "loops": loops, "bytes": bytes_,
 }
+# what x86-64 selects instructions for by rules of its own
+X64 = {"bytes"}
 
 
 def compile_limited(args):
@@ -458,6 +461,10 @@ def main():
             wat = os.path.join(tmp, name + ".wat")
             with open(wat, "w") as f:
                 f.write(module(funcs))
+            if name in X64:
+                bad = compile_limited([WARMC, "-O2", "-c", "--target", "windows", "-o", os.path.join(tmp, "x64.obj"), wat])
+                if bad:
+                    fails.append("%s -O2 for x86-64: %s" % (name, bad))
             for level in ("-O1", "-O2", "-O3"):
                 exe = hostbuild.exe(os.path.join(tmp, name + level))
                 bad = compile_limited([WARMC, level] + flags + ["-o", exe, wat])
