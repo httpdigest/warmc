@@ -48,7 +48,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = hostbuild.exe(os.path.join(os.environ.get("BUILD", os.path.join(hostbuild.ROOT, "build")), "tools", "bin", "wasm-tools"))
 FILES = {os.path.basename(p)[:-4]: p for d in ("cases", "cases_opt") for p in glob.glob(os.path.join(HERE, d, "*.wat"))
          if os.path.getsize(p) < 600000}
-EXACT_O3 = "-O3 -fno-fma -fno-float-reassoc -fno-addr-nowrap"
+# (a stack that a changed number starts at 0 is left without the trap of its first store)
+EXACT_O3 = "-O3 -fno-fma -fno-float-reassoc -fno-addr-nowrap -fno-dead-frames"
 RUN_LINE = re.compile(r"^;; run(?: -O[0-3])?: (\S+)((?: \S+)*) => ", re.M)
 # a case that says it is of Go's compiler, whose ways an optimiser may rely on, and a changed one need not keep
 OF_GO = re.compile(r'^ *\(@custom "go:buildid"', re.M)
