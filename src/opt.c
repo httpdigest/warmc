@@ -24127,8 +24127,9 @@ typedef struct {
   bool failed;
   /* what the build asks to hold before the vector loop runs (v_guard) */
   Ref gok;
-  /* the values it asks a lane's range of already (v_guard_fits) */
-  struct { Ref v; bool sg; } fit[4];
+  /* the values it asks a lane's range of already (v_guard_fits): the halves
+     of a value and the narrow factors in them ask of different lanes */
+  struct { Ref v; uint32_t lane; bool sg; } fit[4];
   uint32_t nfit;
   /* the numbers there is a vector of already (v_number) */
   struct { uint64_t k; uint32_t lane; Ref v; } num[16];
@@ -24698,9 +24699,10 @@ static void v_guard_fits(VecCtx *c, Ref v, uint32_t lane, bool sg) {
   ValType t = (ValType)f->insts[v].type;
   uint32_t bits = 8u << (uint32_t)VLANE_SIZE(lane);
   for (uint32_t i = 0; i < c->nfit; i++)
-    if (c->fit[i].v == v && c->fit[i].sg == sg) return;
+    if (c->fit[i].v == v && c->fit[i].lane == lane && c->fit[i].sg == sg) return;
   if (c->nfit < sizeof c->fit / sizeof c->fit[0]) {
     c->fit[c->nfit].v = v;
+    c->fit[c->nfit].lane = lane;
     c->fit[c->nfit++].sg = sg;
   }
   if (sg)

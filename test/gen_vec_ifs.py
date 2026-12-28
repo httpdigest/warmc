@@ -399,6 +399,14 @@ def functions():
     F.loop("round_half", "b", ["(i32.store8 %s (i32.shr_u (i32.add (i32.mul (i32.load8_u %s) (i32.const 77)) (i32.const %d)) (i32.const 8)))"
                                % (at(32768, 3, j), at(1024, 3, j), 37 * j + 11) for j in range(8)], v=False)
 
+    # --- a limit asked of in lanes twice as wide by a term, and in the loop's own by a factor
+    for name, el, sh, st, other, ks in (("limit_bytes", "b", 0, "i32.store8", 1000, (100, 300, 255, 256, -1)),
+                                        ("limit_signed", "sb", 0, "i32.store8", 1000, (100, 300, -300, -128)),
+                                        ("limit_halves", "h", 1, "i32.store16", 100000, (30000, 70000, 65535, 65536))):
+        over = op("gt_s" if el == "sb" else "gt_u", V, K)
+        F.loop(name, el, "(%s %s (i32.shr_u (i32.add (i32.mul (select (i32.const 5) %s %s) (i32.const 77)) (select (i32.const %d) (i32.const 3) %s)) (i32.const %d)))"
+               % (st, at(32768, sh), V, over, other, over, 8 << sh), [(62, 71, 3, k, 0) for k in ks])
+
     # --- no ifs: several terms, and differences
     F.loop("less", "w", more("s", "sub", V))
     F.loop("less_wide", "b", more("s", "sub", V), [(0, 40, 0, 0, 5), (120, 140, 2, 0, 5)])
@@ -460,6 +468,7 @@ HEAD = r""";; Vectorised loops that keep a value with an if (opt.c v_shape, and
 ;;               that are no compare; store_* the same for what is written
 ;;   pair_*      two elements a round
 ;;   round_*     a round that fills a vector, or half of one
+;;   limit_*     a number of the loop's compared in lanes of two widths
 ;;   less* terms_*
 ;;               no ifs: differences, and several terms for each lane
 ;;   not_*       what is no reduction

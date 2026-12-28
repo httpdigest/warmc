@@ -57,10 +57,11 @@ M = {
  'limit_unasked': m('''              !(sg ? v_fits_lane_signed(f, lim[s], ml) : v_fits_lane(f, lim[s], ml)))
             v_guard_fits(''', '''              !(sg ? v_fits_lane_signed(f, lim[s], ml) : v_fits_lane(f, lim[s], ml)) && 0)
             v_guard_fits('''),
+ 'limit_lane': m('if (c->fit[i].v == v && c->fit[i].lane == lane && c->fit[i].sg == sg) return;', 'if (c->fit[i].v == v && c->fit[i].sg == sg) return;'),
  'limit_kind': m('        sg = sgg;\n', '        sg = !ug;\n'),
  'limit_changes': m('          if (o != all || c->inloop[f->insts[o].block] || f->insts[o].op == I_CONST) all = REF_NONE;\n',
                     '          if (o != all || f->insts[o].op == I_CONST) all = REF_NONE;\n'),
- 'limit_again': m('    if (c->fit[i].v == v && c->fit[i].sg == sg) return;\n', '    if (c->fit[i].sg == sg) return;\n'),
+ 'limit_again': m('    if (c->fit[i].v == v && c->fit[i].lane == lane && c->fit[i].sg == sg) return;\n', '    if (c->fit[i].sg == sg) return;\n'),
  'limit_signs': m('  if (sg)\n    v = vemit(f, c->vguard, I_ADD, t, v,', '  if (0)\n    v = vemit(f, c->vguard, I_ADD, t, v,'),
  'limit_top': m('ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 1ull << bits, 0), 0, 0));\n}', 'ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 2ull << bits, 0), 0, 0));\n}'),
  # ---- values that differ from lane to lane
