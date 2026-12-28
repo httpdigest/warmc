@@ -6,7 +6,10 @@
 ;; ranges, through the value less a constant, a br_table's case and its
 ;; default, i32 and i64, deciding a branch or a br_table's case; a parameter the edge hands a constant or a compare
 ;; the way decides; an edge through a block that only hands its parameters
-;; on.  And a parameter every edge hands one compare -- itself, or a
+;; on.  handed: such a block hands on, besides, what a merge above it was
+;; handed, which the edge's block reads from then on -- and that merge's own
+;; test, threaded after, has to find it among those that do (thread_note).
+;; And a parameter every edge hands one compare -- itself, or a
 ;; constant its way says it is -- is that compare (param_compares), not where
 ;; the edges hand two compares or a constant the way leaves open.  Not a
 ;; loop's header, which an edge past its test would enter in the middle,
@@ -18,9 +21,9 @@
 ;; blocks merge_blocks makes one is threaded by thread_eval, which works it
 ;; out along the way in, and not counted here.)
 ;;
-;; stats -O1: threaded_known=26 param_compares=1 thread_orders=16 thread_orders_whole=0
-;; stats -O2: threaded_known=26 param_compares=1 thread_orders=16 thread_orders_whole=0
-;; stats -O3: threaded_known=26 param_compares=1 thread_orders=16 thread_orders_whole=0
+;; stats -O1: threaded_known=27 param_compares=1 thread_orders=21 thread_orders_whole=0
+;; stats -O2: threaded_known=27 param_compares=1 thread_orders=21 thread_orders_whole=0
+;; stats -O3: threaded_known=27 param_compares=1 thread_orders=21 thread_orders_whole=0
 ;;
 ;; run: eqway 0 0 => i32:0
 ;; run: rangeway 0 0 => i32:0
@@ -779,9 +782,23 @@
 ;; run: swtest 9 1 => i32:0
 ;; run: swtest -1 0 => i32:0
 ;; run: swtest -1 1 => i32:0
+;; run: handed 3 0 => i32:400
+;; run: handed 3 1 => i32:400
+;; run: handed 3 2 => i32:400
+;; run: handed 3 4 => i32:444
+;; run: handed 4 2 => i32:0
+;; run: handed 5 0 => i32:300
+;; run: handed 5 1 => i32:300
+;; run: handed 5 2 => i32:300
+;; run: handed 5 4 => i32:344
+;; run: handed 9 0 => i32:700
+;; run: handed 9 1 => i32:740
+;; run: handed 9 2 => i32:740
+;; run: handed 9 4 => i32:744
 
 (module
   (memory 1)
+  (data (i32.const 32) "\04\00\00\00")
   (func $eqway (export "eqway") (param $n i32) (param $b i32) (result i32)
     (block $next
       (br_if $next (i32.ne (local.get $n) (i32.const 5)))
@@ -976,4 +993,21 @@
         (return (i32.const 11)))
       (return (i32.const 12)))
     (i32.const 0))
+  (func $handed (export "handed") (param $n i32) (param $b i32) (result i32)
+    (local $f i32) (local $c i32) (local $p i32) (local $r i32)
+    (local.set $f (if (result i32) (i32.eqz (local.get $b))
+      (then (i32.const 1)) (else (i32.load (i32.mul (local.get $b) (i32.const 8))))))
+    (if (local.get $f) (then (i32.store (i32.const 0) (local.get $b))))
+    (block $join
+      (local.set $c (i32.const 7))
+      (local.set $p (local.get $b))
+      (br_if $join (i32.eq (local.get $n) (i32.const 9)))
+      (local.set $c (if (result i32) (i32.eq (local.get $n) (i32.const 5))
+        (then (i32.const 3)) (else (i32.load (i32.add (local.get $n) (i32.const 29))))))
+      (if (i32.eq (local.get $c) (i32.const 3))
+        (then (local.set $r (i32.load (i32.const 0)))))
+      (local.set $p (if (result i32) (i32.eq (local.get $b) (i32.const 2))
+        (then (i32.const 0)) (else (i32.load (i32.const 0))))))
+    (if (local.get $p) (then (local.set $r (i32.add (i32.load (i32.const 0)) (i32.const 40)))))
+    (i32.add (i32.mul (local.get $c) (i32.const 100)) (local.get $r)))
 )
