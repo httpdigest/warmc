@@ -262,7 +262,8 @@ class Module:
                     "(i32.sub %s (i32.const %d))" % (i, -c)
             return "%s %s" % (m["v"], i)
         size = ELEMS[m["e"]][1]
-        long = self.long and i == LONG and self.p(.5)
+        whole = self.mem64 and i == LONG and self.p(.9)     # the counter is an address already
+        long = self.long and i == LONG and not self.mem64 and self.p(.5)
         w, ext = ("i64", "(i64.extend_i32_%s %%s)" % r.choice("su")) if self.mem64 else ("i32", "%s")
         off, base = 0, None
         if m["how"] in "pk":
@@ -276,6 +277,8 @@ class Module:
         elif c:
             if off + c * size >= 0 and off and self.p(.5):
                 off += c * size
+            elif whole:
+                i = "(i64.add (local.get $i) (i64.const %d))" % c
             elif not long:
                 i = "(i32.add %s (i32.const %d))" % (i, c)
         lg = {1: 0, 2: 1, 4: 2, 8: 3}[size]
@@ -283,7 +286,7 @@ class Module:
             i = "(i64.add (local.get $i) (i64.const %d))" % c if c else "(local.get $i)"
             i = "(i32.wrap_i64 (i64.shl %s (i64.const %d)))" % (i, lg + r.choice((0, 0, 0, 0, 0, 64, 32, 32)))
             lg = 0
-        i = ext % i
+        i = ext % i if not whole else "(local.get $i)" if i == LONG else i
         if lg:
             i = "(%s.shl %s (%s.const %d))" % (w, i, w, lg) if self.p(.7) else \
                 "(%s.mul %s (%s.const %d))" % (w, i, w, size)
@@ -645,6 +648,9 @@ class Module:
             u = self.vt(a)
             c = "(%s %s %s)" % (self.cmp(u), ea(i, u), self.lit(u) if self.p(.7) else eb(i, u))
             v = r.choice((eb(), self.lit(t), "(%s.add %s %s)" % (t, same(0), eb()), "(%s.sub %s %s)" % (t, eb(), ea())))
+            if self.p(.25):                     # both of a pair
+                two = "(i32.shl %s (i32.const 1))" % f["i"]
+                return ["(if %s (then %s %s))" % (c, self.put(d, (two, 0), v), self.put(d, (two, 1), eb()))]
             other = "(else %s)" % self.put(d, i, r.choice((ea(), self.lit(t)))) if self.p(.2) else ""
             return ["(if %s (then %s) %s)" % (c, self.put(d, i, v), other)]
         if which == "blend":
@@ -881,7 +887,7 @@ class Module:
         elif shape < .33 and self.kind == "int":
             text = self.search(f)
         else:
-            if not self.mem64 and self.p(.15):
+            if self.p(.6 if self.mem64 else .2):
                 self.long, f["i"], f["locals"]["i"] = True, LONG, "i64"
             text = self.loop(f, "i", self.counted(f))
             if self.p(.15):                     # a second loop behind it
