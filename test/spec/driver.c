@@ -174,6 +174,15 @@ static int str_eq(const char *a, const char *b) {
   return *a == *b;
 }
 
+/* the trap cmd wants, or another: one for the wrong reason is no pass */
+static void judge_trap(const SpecCmd *cmd, u32 trap) {
+  if (!cmd->trap || str_eq(cmd->trap, warmc_trap_name(trap))) { npass++; return; }
+  nfail++;
+  out("FAIL "); out(cur_file->name); out(":"); put_u(cmd->line);
+  out(": trapped with \""); out(warmc_trap_name(trap));
+  out("\", not \""); out(cmd->trap); out("\"\n");
+}
+
 static int run_one(const SpecFile *f) {
   const ModuleDesc *const *spec_modules = f->modules;
   const char *const *spec_module_names = f->module_names;
@@ -188,7 +197,7 @@ static int run_one(const SpecFile *f) {
         u32 err = 0;
         WarmInstance *v = warmc_instantiate_catching(spec_modules[cmd->module], &err);
         if (cmd->expect == EXPECT_FAIL_INSTANTIATE || cmd->expect == EXPECT_TRAP) {
-          if (err) npass++;
+          if (err) judge_trap(cmd, err);
           else fail_at(cmd->line, "module instantiated but should not have");
           /* Keep going either way; a failed instantiation defines nothing. */
           if (!err) { insts[cmd->module] = v; cur = v; }
@@ -291,7 +300,7 @@ static int run_one(const SpecFile *f) {
           break;
         }
         if (cmd->expect == EXPECT_TRAP || cmd->expect == EXPECT_EXHAUSTION) {
-          if (trap) npass++;
+          if (trap) judge_trap(cmd, trap);
           else fail_at(cmd->line, "expected a trap");
           break;
         }

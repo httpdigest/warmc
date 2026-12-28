@@ -12,6 +12,8 @@ the file's index: `spec_cmds_12`, and modules named `f12m1_module` to match the
 generated -- gathers them into the `spec_files[]` the driver walks.
 """
 
+import re
+
 SV = {
     "i32": 0, "i64": 1, "f32": 2, "f64": 3,
     "nullref": 4, "externref": 5, "ref_nonnull": 6,
@@ -62,6 +64,20 @@ LANE_BITS = {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "f32": 32, "f64": 64}
 CMD = {"module": 0, "register": 1, "invoke": 2, "get": 3}
 EXPECT = {"ok": 0, "trap": 1, "exhaustion": 2, "fail_instantiate": 3,
           "exception": 4, "suspension": 5}
+
+# What the runtime calls a trap that the files call something else
+TRAPS = {"unreachable": "unreachable executed",
+         "undefined element": "undefined element (index out of bounds)",
+         "descriptor cast failure": "cast failure",
+         "incompatible import type": "link failure, or an internal error above",
+         "unknown import": "link failure, or an internal error above"}
+NULL_REF = re.compile(r"null (array|descriptor|exception|function|i31|structure) reference")
+
+def trap_name(text):
+    """The runtime's name (rt.c trap_name) of the trap a file expects, whose
+    text is how an engine's own begins: `uninitialized element 2`."""
+    text = re.sub(r" \d+$", "", text or "")
+    return "null reference" if NULL_REF.fullmatch(text) else TRAPS.get(text, text) or None
 
 class Unsupported(Exception):
     pass
@@ -187,6 +203,7 @@ def generate(spec, module_files, stem, idx, paths=None):
     lines = []
     vals = []
     cmds = []
+    traps = {}      # by a command's place in cmds, the trap it wants
     skipped = []
     last_index = None
 
@@ -237,6 +254,8 @@ def generate(spec, module_files, stem, idx, paths=None):
     for cmd in spec["commands"]:
         kind = cmd["type"]
         line = cmd.get("line", 0)
+        if kind in ("assert_trap", "assert_exhaustion", "assert_uninstantiable", "assert_unlinkable"):
+            traps[len(cmds)] = trap_name(cmd.get("text"))
         try:
             if kind == "module":
                 fn = cmd.get("filename")
@@ -290,6 +309,7 @@ def generate(spec, module_files, stem, idx, paths=None):
             else:
                 continue
         except Unsupported as e:
+            traps.pop(len(cmds), None)
             skipped.append("line %s: %s" % (line, e))
 
     lines.append('/* Generated from %s -- do not edit. */' % stem)
@@ -324,19 +344,20 @@ def generate(spec, module_files, stem, idx, paths=None):
     lines.append("};")
     lines.append("")
 
-    body = ['  { %d, %d, 0, 0, 0, 0, 0, 0, 0, 0 },' % (CMD["module"], EXPECT["ok"]),
-            '  { %d, %d, 0, "spectest", 8, 0, 0, 0, 0, 0 },'
+    body = ['  { %d, %d, 0, 0, 0, 0, 0, 0, 0, 0, 0 },' % (CMD["module"], EXPECT["ok"]),
+            '  { %d, %d, 0, "spectest", 8, 0, 0, 0, 0, 0, 0 },'
             % (CMD["register"], EXPECT["ok"])]
-    for op, expect, mod, name, args, res, line, nres in cmds:
+    for n, (op, expect, mod, name, args, res, line, nres) in enumerate(cmds):
         a = val_array(args)
         r = val_array(res)
 
-        body.append("  { %d, %d, %d, %s, %d, %d, %d, %s, %s, %d }," %
+        body.append("  { %d, %d, %d, %s, %d, %d, %d, %s, %s, %d, %s }," %
                     (op, expect, mod,
                      c_string(name) if name is not None else "0",
                      len(name.encode("utf-8")) if name is not None else 0,
                      len(args), nres,
-                     a if a == "0" else a, r if r == "0" else r, line))
+                     a if a == "0" else a, r if r == "0" else r, line,
+                     c_string(traps[n]) if traps.get(n) else "0"))
 
     for label, items in vals:
         lines.append("static const SpecVal %s[] = { %s };" %
@@ -346,7 +367,7 @@ def generate(spec, module_files, stem, idx, paths=None):
     lines.append("")
     lines.append("const SpecCmd spec_cmds%s[] = {" % sfx)
     lines.extend(body)
-    lines.append("  { 0, 0, 0, 0, 0, 0, 0, 0, 0 }")
+    lines.append("  { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }")
     lines.append("};")
     lines.append("")
     return "\n".join(lines) + "\n", len(cmds), skipped

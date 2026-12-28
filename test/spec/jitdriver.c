@@ -186,8 +186,10 @@ static const wasm_extern_t *export_of(unsigned slot, const char *name, size_t le
 }
 
 /* Instantiates slot, its imports looked up among the registered instances;
- * 0 when it does not link or its start function traps */
-static int instantiate(unsigned slot) {
+ * 0 when it does not link or its start function traps, and then *why the
+ * trap, if there is one, the caller's to delete */
+static int instantiate(unsigned slot, wasm_trap_t **why) {
+  *why = NULL;
   wasm_module_t *m = module_of(slot);
   if (!m) return 0;
   wasm_importtype_vec_t imps;
@@ -207,9 +209,7 @@ static int instantiate(unsigned slot) {
   }
   wasm_importtype_vec_delete(&imps);
   if (ok) {
-    wasm_trap_t *trap = NULL;
-    wasm_instance_t *in = wasm_instance_new(store, m, &ex, &trap);
-    if (trap) wasm_trap_delete(trap);
+    wasm_instance_t *in = wasm_instance_new(store, m, &ex, why);
     if (in) {
       insts[slot] = in;
       wasm_instance_exports(in, &inst_ex[slot]);
@@ -237,6 +237,19 @@ static int is_vreg_kind(unsigned char k) {
          k == SV_F64_NAN_ARITH || k == SV_V128 || k == SV_V128_NAN;
 }
 
+/* the trap cmd wants, or another: one for the wrong reason is no pass */
+static void judge_trap(const SpecCmd *cmd, const wasm_trap_t *trap) {
+  wasm_message_t msg;
+  wasm_trap_message(trap, &msg);
+  if (!cmd->trap || !strcmp(cmd->trap, msg.data)) npass++;
+  else {
+    nfail++;
+    out("FAIL "); out(cur_file->name); out(":"); put_u(cmd->line);
+    out(": trapped with \""); out(msg.data); out("\", not \""); out(cmd->trap); out("\"\n");
+  }
+  wasm_byte_vec_delete(&msg);
+}
+
 static int run_one(const SpecFile *f) {
   const char *const *spec_module_names = f->module_names;
   unsigned cur = 0xffffu;
@@ -246,13 +259,18 @@ static int run_one(const SpecFile *f) {
     const SpecCmd *cmd = &f->cmds[c];
     switch (cmd->op) {
       case CMD_MODULE: {
-        int ok = instantiate(cmd->module);
+        wasm_trap_t *why;
+        int ok = instantiate(cmd->module, &why);
         if (cmd->expect == EXPECT_FAIL_INSTANTIATE || cmd->expect == EXPECT_TRAP) {
-          if (!ok) npass++;
+          /* (a module that does not link has no trap to give a reason) */
+          if (why) judge_trap(cmd, why);
+          else if (!ok) npass++;
           else fail_at(cmd->line, "module instantiated but should not have");
+          if (why) wasm_trap_delete(why);
           if (ok) cur = cmd->module;
           break;
         }
+        if (why) wasm_trap_delete(why);
         if (!ok) {
           fail_at(cmd->line, "instantiation failed");
           break;
@@ -322,7 +340,7 @@ static int run_one(const SpecFile *f) {
             wasm_byte_vec_delete(&msg);
           } else fail_at(cmd->line, "expected an unhandled suspension");
         } else if (cmd->expect == EXPECT_TRAP || cmd->expect == EXPECT_EXHAUSTION) {
-          if (trap) npass++;
+          if (trap) judge_trap(cmd, trap);
           else fail_at(cmd->line, "expected a trap");
         } else if (trap) {
           wasm_message_t msg;

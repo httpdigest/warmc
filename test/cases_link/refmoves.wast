@@ -65,13 +65,13 @@
 ;; what the rounds ahead of a trap moved is there after it
 (invoke "new")
 (assert_return (invoke "sum" (i32.const 60)) (i32.const 1770))
-(assert_trap (invoke "copy" (i32.const 40) (i32.const 55)) "out of bounds")   ;; past the end of $a: 40 to 89, then 50 to 59
+(assert_trap (invoke "copy" (i32.const 40) (i32.const 55)) "out of bounds array access")   ;; past the end of $a: 40 to 89, then 50 to 59
 (assert_return (invoke "sum" (i32.const 50)) (i32.const 3225))
 (assert_return (invoke "sum" (i32.const 60)) (i32.const 3770))
 (invoke "new")
-(assert_trap (invoke "copy" (i32.const 0) (i32.const 70)) "out of bounds")    ;; past the end of $b
+(assert_trap (invoke "copy" (i32.const 0) (i32.const 70)) "out of bounds array access")    ;; past the end of $b
 (assert_return (invoke "sum" (i32.const 60)) (i32.const 1770))
-(assert_trap (invoke "copy" (i32.const 20) (i32.const 61)) "out of bounds")
+(assert_trap (invoke "copy" (i32.const 20) (i32.const 61)) "out of bounds array access")
 (assert_return (invoke "sum" (i32.const 60)) (i32.const 2970))
-(assert_trap (invoke "copy" (i32.const -1) (i32.const 30)) "out of bounds")   ;; and none before the first
+(assert_trap (invoke "copy" (i32.const -1) (i32.const 30)) "out of bounds array access")   ;; and none before the first
 (assert_return (invoke "sum" (i32.const 60)) (i32.const 2970))

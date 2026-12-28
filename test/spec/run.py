@@ -621,7 +621,6 @@ def main():
     global WORK
     if all(is_jit(lv) for lv in levels):
         WORK = JIT_WORK
-    pattern = rest[0] if rest else None
 
     if not os.path.isdir(SUITE):
         print("spec: testsuite not found at %s (run `make testsuite`)" % SUITE)
@@ -649,8 +648,8 @@ def main():
 
     paths = corpus_files()
     files = sorted(paths)
-    if pattern:
-        files = [f for f in files if pattern in f]
+    if rest:
+        files = [f for f in files if any(p in f for p in rest)]
 
     global CONVERTER_VERSION
     CONVERTER_VERSION = _tool_version(WASM_TOOLS)

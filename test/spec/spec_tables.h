@@ -70,6 +70,9 @@ typedef struct {
   const SpecVal *args;
   const SpecVal *res;
   unsigned line;
+  /* what the runtime calls the trap that EXPECT_TRAP, EXPECT_EXHAUSTION and
+   * EXPECT_FAIL_INSTANTIATE want; 0 for any */
+  const char *trap;
 } SpecCmd;
 
 /* One .wast file: the modules it compiles to and the commands over them.
