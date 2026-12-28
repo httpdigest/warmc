@@ -2231,13 +2231,14 @@ uint64_t ir_value_max(IrFunc *f, Ref v, int depth) {
       uint64_t y = ir_value_max(f, a[1], depth - 1);
       return (x > y ? x : y) & all;
     }
-    case I_LOAD: {
-
+    /* (a field's and an element's size and sign are where a load's are) */
+    case I_LOAD: case I_FIELD_GET: case I_ARRAY_GET: {
       uint32_t size = (uint32_t)MEMF_SIZE(in->imm2);
       if (in->imm2 & MEMF_SIGNED) return all;
       if (size >= 3) return all;
       return ((1ull << (8u << size)) - 1) & all;
     }
+    case I_ARRAY_LEN: return ARRAY_MAX_LEN;
 
     case I_EXTENDU: return ir_value_max(f, a[0], depth - 1) & 0xffffffffu;
 
@@ -2317,11 +2318,12 @@ static uint64_t kb_compute(IrFunc *f, Ref v, int depth) {
       if (f->insts[a[1]].op != I_CONST) return all;
       return (kb_rec(f, a[0], depth - 1) & all)
                 >> (f->insts[a[1]].imm % (uint64_t)width);
-    case I_LOAD: {
+    case I_LOAD: case I_FIELD_GET: case I_ARRAY_GET: {
       uint32_t size = (uint32_t)MEMF_SIZE(in->imm2);
       if ((in->imm2 & MEMF_SIGNED) || size >= 3) return all;
       return ((1ull << (8u << size)) - 1) & all;
     }
+    case I_ARRAY_LEN: return ARRAY_MAX_LEN;
     case I_EXTENDU: case I_WRAP:
       return kb_rec(f, a[0], depth - 1) & all;
     case I_EQ: case I_NE: case I_LTS: case I_LTU: case I_GTS: case I_GTU:
@@ -2467,7 +2469,7 @@ static bool sign_ge(IrFunc *f, Ref x, uint32_t n, SgWalk *W) {
     case I_EXT8S: from = 8; break;
     case I_EXT16S: from = 16; break;
     case I_EXT32S: from = 32; break;
-    case I_LOAD: {
+    case I_LOAD: case I_FIELD_GET: case I_ARRAY_GET: {
       uint32_t bits = 8u << MEMF_SIZE(in->imm2);
       return (in->imm2 & MEMF_SIGNED) && n <= w - bits + 1;
     }

@@ -203,6 +203,10 @@ typedef enum {
   I_OP_COUNT
 } IrOp;
 
+/* No array has more elements than this (rt/rt.c gc_alloc). */
+#define ARRAY_MAX_LEN 0x7fffffffu
+
+/* (the size and the sign are where a load's are, MEMF_SIZE and MEMF_SIGNED) */
 #define GCF_SIZE(x)  ((x) & 7u)
 #define GCF_SIGNED   8u
 #define GCF_NULLCHK  16u
