@@ -147,10 +147,15 @@ if [ -n "$freed" ] && [ "$freed" -ge 2900 ]; then pass=$((pass+1)); else
 # than a cycle looks through on the program's thread, so that the first is
 # left to the collector's.  And they are as much alive as if they were in the
 # heap: where the program may make ten times that before the next cycle, it
-# makes its 100 MB of garbage in 3 cycles, not in 8.
-out=$(MODE="WARMC_GC_STATS=1 WARMC_GC_COST=2 WARMC_GC_GROWTH=1000" run_mode kept 1000 100 200000)
-cycles=$(printf '%s' "$out" | sed -n 's/^gc: \([0-9]*\) cycles.*/\1/p')
-left=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) left to the collector,.*/\1/p')
+# makes its 100 MB of garbage in 3 cycles, not in 8.  On a busy machine the
+# collector may be there before the program looks at a stack, and nothing is
+# left to it: then another run says.
+for try in 1 2 3 4 5; do
+  out=$(MODE="WARMC_GC_STATS=1 WARMC_GC_COST=2 WARMC_GC_GROWTH=1000" run_mode kept 1000 100 200000)
+  cycles=$(printf '%s' "$out" | sed -n 's/^gc: \([0-9]*\) cycles.*/\1/p')
+  left=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) left to the collector,.*/\1/p')
+  if [ "${cycles:-9}" -gt 5 ] || [ "${left:-0}" -ge 1 ]; then break; fi
+done
 if [ "${cycles:-9}" -le 5 ] && [ "${left:-0}" -ge 1 ]; then pass=$((pass+1)); else
   echo "FAIL[cont] stacks kept count for nothing: $out"; fail=$((fail+1)); fi
 
