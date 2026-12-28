@@ -9,7 +9,10 @@
 ;; near's way into its second scan, unrolled, has moves both ways, and the
 ;; way into the copy, as likely, falls into it, the other way's moves in a
 ;; stub out of line (isel_ops.inc; stubs_out), where the way in branched
-;; over the other's moves: four unconditional branches, not six.
+;; over the other's moves: four unconditional branches, not six.  The copy
+;; is entered for a node's sixth key and those after it, which the last leaf
+;; alone has: near 80, 85 and 90, whose second scan starts from its first
+;; key only by the moves that fall in.
 ;; twoexit: a scan whose second way out is a test in the loop, and twopred:
 ;; one whose second way out is a block two tests in the loop reach -- no
 ;; exit taken from either (the count of those taken, exit_defers, is
@@ -119,6 +122,22 @@
 ;; run: near 43 => i32:-1
 ;; run: near 44 => i32:-1
 ;; run: near 45 => i32:-1
+;; run: near 50 => i32:2
+;; run: find 50 => i32:2
+;; run: near 60 => i32:3
+;; run: find 60 => i32:3
+;; run: near 65 => i32:-1
+;; run: find 65 => i32:-1
+;; run: near 70 => i32:4
+;; run: find 70 => i32:4
+;; run: near 80 => i32:5
+;; run: find 80 => i32:5
+;; run: near 85 => i32:-1
+;; run: find 85 => i32:-1
+;; run: near 90 => i32:6
+;; run: find 90 => i32:6
+;; run: near 91 => i32:-1
+;; run: find 91 => i32:-1
 ;; run: twoexit 0 10 => i32:0
 ;; run: twopred 0 10 => i32:0
 ;; run: twoexit 0 20 => i32:0
@@ -206,7 +225,7 @@
   (data (i32.const 1152) "\03\00\00\00\01\00\00\00\03\00\00\00\05\00\00\00")
   (data (i32.const 1280) "\02\00\00\00\0c\00\00\00\0f\00\00\00")
   (data (i32.const 1408) "\03\00\00\00\16\00\00\00\19\00\00\00\1c\00\00\00")
-  (data (i32.const 1536) "\02\00\00\00\1f\00\00\00\28\00\00\00")
+  (data (i32.const 1536) "\07\00\00\00\1f\00\00\00\28\00\00\00\32\00\00\00\3c\00\00\00\46\00\00\00\50\00\00\00\5a\00\00\00")
   ;; the scan: exhausted, down with i = n; above the key, on; else found or down
   (func $find (export "find") (param $key i32) (result i32)
     (local $node i32) (local $n i32) (local $i i32) (local $k i32) (local $h i32)
