@@ -24668,14 +24668,16 @@ static bool v_range_test(IrFunc *f, Ref cmp, uint32_t lane) {
     return false;
   if (s->type == VT_I32) { m = (uint32_t)m; c = (uint64_t)(int64_t)(int32_t)(uint32_t)c; }
   if (s->op == I_SUB) c = 0 - c;
-  if (in->op == I_LEU || in->op == I_GTU) m++;
   const Ref x = ir_args(f, sum)[0];
   const int64_t all = (int64_t)1 << (8u << (uint32_t)VLANE_SIZE(lane)), by = (int64_t)c;
+  /* (the lane has to hold m, too: x + 128 <u 256, whether x is a signed
+     byte, is x + 128 <u 0 in lanes of bytes) */
+  if (m >= (uint64_t)all) return false;
+  if (in->op == I_LEU || in->op == I_GTU) m++;
   const bool u = v_fits_lane(f, x, lane);
   if (!u && !v_fits_lane_signed(f, x, lane)) return false;
   const int64_t lo = u ? 0 : -all / 2, hi = u ? all - 1 : all / 2 - 1;
-  return m && m <= (uint64_t)all && by > -2 * all && by < 2 * all &&
-         lo + by >= (int64_t)m - all && hi + by < all;
+  return by > -2 * all && by < 2 * all && lo + by >= (int64_t)m - all && hi + by < all;
 }
 
 /* x in the lanes the mask has, y in the others */

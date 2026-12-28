@@ -324,12 +324,15 @@ def functions():
     F.loop("range_halves", "h", when(span(1000, 60000, "gt_u"), more("s", "add", V)), full)
     F.loop("range_upper", "b", ["(i32.store8 %s %s)" % (at(32768, 0), "(select %s %s %s)" % (op("sub", V, c(32)), V, span(97, 26)))], full)
     # (x - lo <u n: for a byte while lo + n is 256 at most, for a signed one
-    # 128; and for a sum that goes past the top not at all)
+    # 128; for a sum that goes past the top not at all; nor for an n that is
+    # no byte itself, though every byte is less)
     for n, el, lo, k_, r in (("last", "b", 200, 56, "lt_u"), ("over", "b", 200, 57, "lt_u"), ("last_le", "b", 200, 55, "le_u"),
                              ("over_le", "b", 200, 56, "le_u"), ("last_s", "sb", 100, 28, "lt_u"), ("over_s", "sb", 100, 29, "lt_u"),
                              ("past", "b", -1, 40, "lt_u"), ("low_s", "sb", -128, 60, "lt_u"), ("lower_s", "sb", -129, 60, "lt_u"),
-                             ("all", "b", 1, 255, "lt_u")):
-        F.loop("range_" + n, el, when(span(lo, k_, r), more("s", "add", c(1))), full, stays=n in ("over", "over_le", "over_s", "past", "lower_s"))
+                             ("all", "b", 1, 255, "lt_u"), ("most_s", "sb", -128, 255, "lt_u"), ("whole_le", "sb", -128, 255, "le_u"),
+                             ("whole", "sb", -128, 256, "lt_u"), ("whole_ge", "sb", -128, 256, "ge_u"), ("whole_h", "sh", -32768, 65536, "lt_u")):
+        F.loop("range_" + n, el, when(span(lo, k_, r), more("s", "add", c(1))), full,
+               stays=n in ("over", "over_le", "over_s", "past", "lower_s", "whole", "whole_ge", "whole_h"))
     # what is no such range: a signed compare, and a number that is no byte
     F.loop("range_signed", "b", when(span(97, 26, "lt_s"), more("s", "add", c(1))), full, stays=True)
     F.loop("range_times", "b", when(span(97, 26, "lt_u", op("mul", V, c(3))), more("s", "add", c(1))), full, stays=True)

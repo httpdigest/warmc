@@ -10,9 +10,7 @@ What v_loop tells of the blocks changed is checked by WARMC_VERIFY_GATES
 (test/run_same.py), not here."""
 O = 'src/opt.c'
 def m(old, new): return (O, [(old, new)])
-RANGE = '''  return m && m <= (uint64_t)all && by > -2 * all && by < 2 * all &&
-         lo + by >= (int64_t)m - all && hi + by < all;
-'''
+RANGE = '  return by > -2 * all && by < 2 * all && lo + by >= (int64_t)m - all && hi + by < all;\n'
 SETS = 'while (s < sets && (got[s * k + (uint32_t)l] || (held[s] && redless[nred][s] != tless[t]))) s++;'
 LIVE = '  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, &rd, xneed);\n'
 M = {
@@ -52,6 +50,8 @@ M = {
  'range_low_near': m(RANGE, RANGE.replace('lo + by >= (int64_t)m - all', 'lo + by > (int64_t)m - all')),
  'range_high': m(RANGE, RANGE.replace(' && hi + by < all', '')),
  'range_high_near': m(RANGE, RANGE.replace('hi + by < all', 'hi + by < all - 1')),
+ 'range_whole': m('  if (m >= (uint64_t)all) return false;\n', '  if (m > (uint64_t)all) return false;\n'),
+ 'range_most': m('  if (m >= (uint64_t)all) return false;\n', '  if (m + 1 >= (uint64_t)all) return false;\n'),
  'range_from': m('  const int64_t lo = u ? 0 : -all / 2,', '  const int64_t lo = 0,'),
  'range_asked': m('      if (!range && !us && !sg) {\n', '      if (!us && !sg) {\n'),
  'limit_unasked': m('''              !(sg ? v_fits_lane_signed(f, lim[s], ml) : v_fits_lane(f, lim[s], ml)))
