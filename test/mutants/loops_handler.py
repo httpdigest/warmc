@@ -1,8 +1,9 @@
 """Loops in functions that have a handler, none in the loop (opt.c
 pass_bce_version, pass_unswitch, pass_unroll_nest): each of the three takes
-them as it does any other; and what one turned round (rotate_one) leaves to the
-handler.  Killed by test/cases_opt/loops_handler.wat's counts, shape and
-answers.
+them as it does any other; what one turned round (rotate_one) leaves to the
+handler; and a handler that reads what a loop's values have come to (v_past).
+Killed by test/cases_opt/loops_handler.wat's counts, shape and answers, and by
+its module not compiling.
 
 Not mutated: that a loop with a handler's way in it stays as it is, which is
 a choice."""
@@ -19,5 +20,6 @@ M = {
  'turned_unasked': m('        ROT_ESCAPE(b->succs[s].args[j], bi);\n', '        if (!b->succs[s].eh) ROT_ESCAPE(b->succs[s].args[j], bi);\n'),
  'turned_unread': m('          if (b->succs[s2].args[j] == esc[e]) b->succs[s2].args[j] = np;\n',
                     '          if (b->succs[s2].args[j] == esc[e] && !b->succs[s2].eh) b->succs[s2].args[j] = np;\n'),
+ 'past_eh': m('      if (inloop[t] || (past[t] & bit)) continue;\n', '      if (b->succs[s].eh || inloop[t] || (past[t] & bit)) continue;\n'),
 }
 SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'loops_handler'], {}),)
