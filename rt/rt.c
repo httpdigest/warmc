@@ -4624,6 +4624,9 @@ void warmc_array_copy(WarmInstance *vm, u32 type_index, void *d, u32 di,
   const GcTypeInfo *ti = gc_type_of(vm, type_index, &id);
   arr_range(d, di, n);
   arr_range(s, si, n);
+  /* Kotlin's lists make room for an element at their end as they do anywhere
+     else, by moving all those behind it, which are none. */
+  if (!n) return;
   u64 w = ti->body_size;
   u8 *dp = arr_data(ti, d), *sp = arr_data(ti, s);
 

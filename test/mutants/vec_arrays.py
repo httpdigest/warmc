@@ -15,8 +15,9 @@ memory's (VMEM_ELEMS), and has to have that.
 
 Not mutated: that I_ELEM_PTR takes a reference's colour off, which arm64 looks
 past in every access and two references of a loop have alike; and what only
-says from when something is worth it, a call for VEC_LEAST_REFS and sixteen
-bytes made of the elements for arr_fill."""
+says from when something is worth it or is shorter, a call for VEC_LEAST_REFS,
+sixteen bytes made of the elements for arr_fill, and warmc_array_copy's own way
+for no elements."""
 O, R, A = 'src/opt.c', 'rt/rt.c', 'src/isel_ops.inc'
 def m(old, new): return (O, [(old, new)])
 def r(old, new): return (R, [(old, new)])
