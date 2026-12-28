@@ -898,6 +898,11 @@ fuzz-ways: all
 fuzz-exits: all
 	@python3 test/fuzz_exits.py --seed $(FUZZ_SEED) --count $(FUZZ_COUNT) --build $(BUILD)
 
+# the case modules with a few instructions changed, likewise
+# (test/fuzz_cases.py)
+fuzz-cases: all wasm-tools
+	@python3 test/fuzz_cases.py --seed $(FUZZ_SEED) --count $(FUZZ_COUNT) --build $(BUILD)
+
 JITTER_SEEDS ?= 64
 JITTER_RATE  ?= 8
 
@@ -915,6 +920,6 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all jit libwarmc asan tsan check smoke check-tools check-linux check-encoder check-spec conformance testsuite wasm-tools \
-        kotlin-stdlib teavm temurin glfw lwjgl wasi-sdk fuzz fuzz-gc fuzz-loops fuzz-ways fuzz-exits check-combos clean engines bench-compare bench-record bench-record-o3 bench-record-warmc bench-record-engines bench-ab bench-llvm simde check-mutants gc-jitter gc-jitter-full
+        kotlin-stdlib teavm temurin glfw lwjgl wasi-sdk fuzz fuzz-gc fuzz-loops fuzz-ways fuzz-exits fuzz-cases check-combos clean engines bench-compare bench-record bench-record-o3 bench-record-warmc bench-record-engines bench-ab bench-llvm simde check-mutants gc-jitter gc-jitter-full
 
 -include $(WARMC_DEPS) $(wildcard $(BUILD)/obj-pic/*.d)

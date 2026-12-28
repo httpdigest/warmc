@@ -1695,6 +1695,7 @@ make fuzz-gc        # Compare optimisation levels on random GC modules
 make fuzz-loops     # Compare them on random loops over memory and arrays
 make fuzz-ways      # Compare them on random loops with exits, handlers and continuations
 make fuzz-exits     # Compare them on random loops that tests in the body leave
+make fuzz-cases     # Compare them on the test cases with random changes
 make check-combos   # Test combinations of optimisation passes
 make gc-jitter      # Vary collector scheduling
 make check-linux    # Run Linux binaries in an arm64 Debian container
