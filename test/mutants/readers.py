@@ -24,7 +24,6 @@ M = {
  'rotated': m('  for (uint32_t k = 0; k < rw.n; k++) readers_note(f, R, rw.v[k]);\n', ''),
  'rotated_other_way': m('      td_push(&rw, q);\n', ''),
  'vectorised': m('  for (uint32_t i = 0; i < rd.n; i++) readers_note(f, rx, rd.v[i]);\n', ''),
- 'ahead': m('  readers_note(f, rx, pre);\n', ''),
  'shaped': m('  for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);\n', ''),
  'shape_back': m('  for (uint32_t i = 0; i < S.nblk && !got; i++) readers_note(f, rd, S.blk[i].b);\n', ''),
  'unrolled': m('      readers_forget(&rd);\n', ''),
