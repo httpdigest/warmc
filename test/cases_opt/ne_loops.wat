@@ -21,6 +21,8 @@
 ;;                   the sum; b[k++] = a[i]; b[i + k] = a[i]
 ;;   both            it leaves by i == m, steps, and goes on while i is not 0,
 ;;                   which comes before m from 4 to -4
+;;   early           it leaves by the sum, steps, and goes on while i is not 0
+;;   either64        a[(int) (i + 1) + 1], in i64
 ;;   last over least zero
 ;;                   to the greatest number, on past it to the least, down to
 ;;                   the least, and from -3 to above 0
@@ -35,7 +37,7 @@
 ;; to_99 to_100 at_99 from_101 are loops of an array of 100 whose tests the
 ;; compiler decides: the shapes count the checks of the one loop that stays.
 ;; from_len goes down from the length of n, as the copy may, to m.
-;; stats -O2 -fno-inline: bce_versioned=32 vectorised=27 bce_version_sym=2
+;; stats -O2 -fno-inline: bce_versioned=34 vectorised=28 bce_version_sym=2
 ;; shape: to_99 b\.hs=0
 ;; shape: to_100 b\.hs=1
 ;; shape: at_99 b\.hs=0
@@ -160,6 +162,14 @@
 ;; run: both 9 1 2 => i64:5210452879295851660
 ;; run: both 9 5 1 => trap: out of bounds array access
 ;; run: both 9 0 3 => trap: out of bounds array access
+;; run: early 9 8 0 => i64:7978513364655223544
+;; run: early 9 9 0 => trap: out of bounds array access
+;; run: early 9 1 0 => i64:9133547863621609410
+;; run: early 9 0 0 => trap: out of bounds array access
+;; run: either64 9 0 6 => i64:-339722650789170142
+;; run: either64 9 0 7 => trap: out of bounds array access
+;; run: either64 9 3 3 => i64:-6421888087358601704
+;; run: either64 9 -3 3 => trap: out of bounds array access
 ;; run: last 9 2147483645 2147483647 => i64:-2534561183504627026
 ;; run: last 9 2147483645 2147483646 => i64:-281485046833182753
 ;; run: last 9 2147483647 2147483647 => i64:-152549425210534142
@@ -661,6 +671,31 @@
   (func (export "both") (param $n i32) (param $i i32) (param $m i32) (result i64) (local $b (ref null $i32)) (local $r i64)
     (local.set $b (call $ints (local.get $n) (i32.const 5000)))
     (local.set $r (call $both (call $ints (local.get $n) (i32.const 77)) (local.get $b) (local.get $i) (local.get $m)))
+    (call $held (local.get $b) (local.get $r)))
+  (func $early (param $a (ref null $i32)) (param $b (ref null $i32)) (param $i i32) (param $m i32) (result i64)
+    (local $s i32) (local $c i32) (local $k i32)
+    (block $x (loop $l
+      (local.set $s (i32.add (local.get $s) (array.get $i32 (local.get $a) (local.get $i))))
+      (br_if $x (i32.eqz (i32.ne (local.get $s) (i32.const 7))))
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (br_if $l (local.get $i)) (br $x)
+      (br $l)))
+    (i64.xor (i64.extend_i32_u (i32.add (local.get $s) (local.get $k))) (i64.mul (i64.extend_i32_s (local.get $i)) (i64.const 0x100000001B3))))
+  (func (export "early") (param $n i32) (param $i i32) (param $m i32) (result i64) (local $b (ref null $i32)) (local $r i64)
+    (local.set $b (call $ints (local.get $n) (i32.const 5000)))
+    (local.set $r (call $early (call $ints (local.get $n) (i32.const 77)) (local.get $b) (local.get $i) (local.get $m)))
+    (call $held (local.get $b) (local.get $r)))
+  (func $either64 (param $a (ref null $i32)) (param $b (ref null $i32)) (param $i i64) (param $m i64) (result i64)
+    (local $s i32) (local $c i64) (local $k i32)
+    (loop $l
+      (local.set $c (local.get $i))
+      (local.set $i (i64.add (local.get $i) (i64.const 1)))
+      (local.set $s (i32.add (local.get $s) (array.get $i32 (local.get $a) (i32.add (i32.wrap_i64 (local.get $i)) (i32.const 1)))))
+      (br_if $l (i64.ne (local.get $c) (local.get $m))))
+    (i64.xor (i64.extend_i32_u (i32.add (local.get $s) (local.get $k))) (i64.mul (local.get $i) (i64.const 0x100000001B3))))
+  (func (export "either64") (param $n i32) (param $i i64) (param $m i64) (result i64) (local $b (ref null $i32)) (local $r i64)
+    (local.set $b (call $ints (local.get $n) (i32.const 5000)))
+    (local.set $r (call $either64 (call $ints (local.get $n) (i32.const 77)) (local.get $b) (local.get $i) (local.get $m)))
     (call $held (local.get $b) (local.get $r)))
   (func $last (param $a (ref null $i32)) (param $b (ref null $i32)) (param $i i32) (param $m i32) (result i64)
     (local $s i32) (local $c i32) (local $k i32)

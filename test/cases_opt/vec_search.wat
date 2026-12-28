@@ -17,8 +17,12 @@
 ;;   sz1       from a constant 0
 ;;   sm1 sm1x4 the bound the test's first operand
 ;;   ne1 ne1x4 until the counter is the bound, all the way round if it must
+;;   rows      a search in every other row of 40 bytes from p up to end: under
+;;             an if in a loop that one value goes round as well, in which the
+;;             search's ways out stay (vs_unmark); a number made of the places
+;;             found
 ;;
-;; stats -O2: vectorised=17
+;; stats -O2: vectorised=18
 ;; flags: -O2 -fexact-trap
 ;;
 ;; run: s1 2032 0 -5 => i64:4294967297
@@ -173,6 +177,13 @@
 ;; run: ne1x4 2024 8 24 => i64:4294967320
 ;; run: ne1x4 2024 8 37 => i64:24
 ;; run: ne1x4 1996 32 0 => i64:52
+;; run: rows 2048 2048 => i32:0
+;; run: rows 2056 2048 => i32:40
+;; run: rows 2011 2049 => i32:37
+;; run: rows 2013 2049 => i32:35
+;; run: rows 1951 2088 => i32:1657
+;; run: rows 2008 2048 => i32:40
+;; run: rows 1872 1948 => i32:40
 (module
   (memory 1)
   (data (i32.const 2048) "\07")
@@ -330,4 +341,16 @@
       (if (i32.eq (i32.load8_u (i32.add (local.get $q) (i32.const 3))) (i32.const 7)) (then (return (i64.extend_i32_u (i32.add (local.get $i) (i32.const 3))))))
       (local.set $i (i32.add (local.get $i) (i32.const 4)))
       (br_if $l (i32.ne (local.get $i) (local.get $n))))
-    (i64.or (i64.extend_i32_u (local.get $i)) (i64.const 0x100000000))))
+    (i64.or (i64.extend_i32_u (local.get $i)) (i64.const 0x100000000)))
+  (func (export "rows") (param $p i32) (param $end i32) (result i32) (local $i i32)
+    (loop $o
+      (if (i32.and (local.get $p) (i32.const 8))
+        (then
+          (local.set $i (i32.const 0))
+          (block $hit
+            (loop $l
+              (br_if $hit (i32.eq (i32.load8_u (i32.add (local.get $p) (local.get $i))) (i32.const 7)))
+              (br_if $l (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 40)))))
+          (i32.store (i32.const 0) (i32.add (i32.mul (i32.load (i32.const 0)) (i32.const 41)) (local.get $i)))))
+      (br_if $o (i32.lt_u (local.tee $p (i32.add (local.get $p) (i32.const 40))) (local.get $end))))
+    (i32.load (i32.const 0))))

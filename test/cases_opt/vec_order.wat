@@ -20,17 +20,24 @@
 ;; store; what was made is taken back, or the loops after them would be
 ;; ordered anew.  first: such a loop with an if, the first of its function,
 ;; which has its own shape back when the next is asked for who reads what it
-;; makes (opt.c v_loop, test/mutants/readers.py).  Nine more loops are $fill's
-;; copies.  WARMC_VERIFY_GATES=1 compares every such ordering with a whole one
+;; makes (opt.c v_loop, test/mutants/readers.py).  threes: the second loop, of
+;; three words in each of twenty rounds, becomes vectors once it has been
+;; unrolled in its place: the block past it reads another value then for the
+;; counter's last.  More loops are $fill's copies.
+;; WARMC_VERIFY_GATES=1 compares every such ordering with a whole one
 ;; (test/run_same.py, test/mutants/vec_order.py).  Answers from
 ;; test/wateval.py.
 ;;
-;; stats -O2: vectorised=30 spliced_orders=28
-;; stats -O3: vectorised=30 spliced_orders=28
+;; stats -O2: vectorised=33 spliced_orders=31
+;; stats -O3: vectorised=33 spliced_orders=31
 ;;
 ;; run: row 1 => i32:171188
 ;; run: row 4 => i32:450937
 ;; run: row 37 => i32:52126932
+;; run: threes 1 => i32:1769111397
+;; run: threes 4 => i32:-47152132
+;; run: threes 5 => i32:-1934668605
+;; run: threes 20 => i32:1609946899
 ;; run: nested 40 3 => i32:1160
 ;; run: nested 5 2 => i32:75
 ;; run: nested 41 1 => trap: out of bounds array access
@@ -101,6 +108,27 @@
         (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
       (br_if $c (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
     (i32.add (local.get $s) (i32.load offset=508 (i32.shl (local.get $n) (i32.const 2)))))
+
+  (func (export "threes") (param $n i32) (result i32) (local $i i32) (local $s i32)
+    (call $fill (i32.const 64))
+    (loop $a
+      (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+      (br_if $a (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (local.set $i (i32.const 0))
+    (loop $b
+      (i32.store offset=512 (i32.mul (local.get $i) (i32.const 12))
+        (i32.add (local.get $s) (i32.load (i32.mul (local.get $i) (i32.const 12)))))
+      (i32.store offset=516 (i32.mul (local.get $i) (i32.const 12))
+        (i32.add (local.get $s) (i32.load offset=4 (i32.mul (local.get $i) (i32.const 12)))))
+      (i32.store offset=520 (i32.mul (local.get $i) (i32.const 12))
+        (i32.add (local.get $s) (i32.load offset=8 (i32.mul (local.get $i) (i32.const 12)))))
+      (br_if $b (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 20))))
+    (local.set $s (i32.add (local.get $s) (local.get $i)))
+    (local.set $i (i32.const 0))
+    (loop $c
+      (local.set $s (i32.add (i32.rotl (local.get $s) (i32.const 5)) (i32.load offset=512 (i32.shl (local.get $i) (i32.const 2)))))
+      (br_if $c (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 80))))
+    (local.get $s))
 
   (func (export "nested") (param $n i32) (param $k i32) (result i32) (local $i i32) (local $s i32) (local $a (ref null $A))
     (local.set $a (array.new $A (i32.const 5) (i32.const 40)))

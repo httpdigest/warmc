@@ -144,6 +144,7 @@ M = {
  'fill_from': r('  arr_fill(arr_data(ti, a) + (u64)idx * ti->body_size, ti->body_size, n, lo, hi);\n', '  arr_fill(arr_data(ti, a), ti->body_size, n, lo, hi);\n'),
 }
 EQUIVALENT = {
+ 'null_twice': "one array's test for none said twice is one again behind the vectoriser (pass_cse, x | x): the same code, in other registers at most",
  'effect_loop': 'only vectorize_one makes such a store, which runs behind both pass_licm, and a body is inlined as it was built',
  'seen_all': 'one in the colour of the mark has been shown to the collector or is to an object made since, which it takes for alive: the same work once more',
 }

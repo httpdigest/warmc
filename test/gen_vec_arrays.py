@@ -522,6 +522,12 @@ def functions():
     # have been to the same array
     ways["k_again"] = ("i32", [("set", "a", 2, 0, ("k", 9)), ("set", "a", 2, 1, ("k", 8)), ("set", "b", 2, 0, ("k", 5)), ("set", "b", 2, 1, ("k", 6)),
                                ("set", "c", 1, 0, ("sub", ("get", "a", 2, 1), ("get", "a", 2, 2)))], [(0, 44, 90, 88, 44), (0, 44, 90, SAME, 44)])
+    # of a pair's places those written that a number is below, or above: the
+    # others keep what the loop has read there
+    B = ("get", "b", 1, 0)
+    for st in ("i32", "i16", "f64"):
+        ways["k_ifs_" + st] = (st, [("if", ("lt", B, ("get", "a", 2, 0)), [("set", "a", 2, 0, B)]),
+                                    ("if", ("gt", B, ("get", "a", 2, 1)), [("set", "a", 2, 1, B)])], [(0, 45, 90, 45)])
     for name, (st, body, rs) in ways.items():
         by = 4 if name == "k_turn" else 1
         for j, r in enumerate(rs):

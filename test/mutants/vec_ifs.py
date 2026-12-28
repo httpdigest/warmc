@@ -145,7 +145,9 @@ M = {
  # ---- what it costs a function of many loops
  'limits_asked_once': m('  if (S->nmade + 6 * VSH_CHAIN > VSH_INSTS || S->nins == VSH_INSTS) return REF_NONE;\n  IrOp op = nx', '  IrOp op = nx'),
 }
+TWICE = 'what is made twice is one again behind the vectoriser (pass_cse): the same code, in more time'
 EQUIVALENT = {
+ 'made_mask': TWICE, 'made_low': TWICE, 'made_low_values': TWICE, 'made_many': TWICE,
  'limit_kind': 'where the other side is the lane\'s value signed and unsigned, a limit that is either does',
  'link_both': 'a sum of the carried value and itself is no reduction to vectorize_one, and the loop gets its own shape back',
 }

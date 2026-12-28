@@ -179,6 +179,10 @@ def cases():
            body="(array.set $i32 (local.get $b) (i32.add {c} (local.get $k)) (array.get $i32 (local.get $a) {c}))")
     F.loop("both", "leave", NE_C, [(9, 4, 1), (9, 4, 0), (9, 4, -4), (9, 1, 2), (9, 5, 1), (9, 0, 3)], down=True, off=4, grid=False,
            behind="(br_if $x (i32.eqz (local.get $i)))")
+    F.loop("early", "leave", "(i32.ne (local.get $s) (i32.const 7))", [(9, 8, 0), (9, 9, 0), (9, 1, 0), (9, 0, 0)], down=True, vec=False, grid=False,
+           behind="(br_if $l (local.get $i)) (br $x)")
+    F.loop("either64", "first", NE_C, [(9, 0, 6), (9, 0, 7), (9, 3, 3), (9, -3, 3)], t="i64", grid=False,
+           body=READ % "(i32.add (i32.wrap_i64 (local.get $i)) (i32.const 1))")
     # the ends of the numbers: the bound is one, or the rounds go past one
     F.loop("last", "first", NE_C, [(9, MAX - 2, MAX), (9, MAX - 2, MAX - 1), (9, MAX, MAX), (9, MAX - 2, MIN + 1), (9, MAX - 2, MIN + 6)],
            off=2 - MAX, grid=False, vec=False)
@@ -232,6 +236,8 @@ HEAD = """\
 ;;                   the sum; b[k++] = a[i]; b[i + k] = a[i]
 ;;   both            it leaves by i == m, steps, and goes on while i is not 0,
 ;;                   which comes before m from 4 to -4
+;;   early           it leaves by the sum, steps, and goes on while i is not 0
+;;   either64        a[(int) (i + 1) + 1], in i64
 ;;   last over least zero
 ;;                   to the greatest number, on past it to the least, down to
 ;;                   the least, and from -3 to above 0

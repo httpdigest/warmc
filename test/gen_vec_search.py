@@ -120,6 +120,10 @@ HEAD = """;; Searches for one element, sixteen bytes at a time (opt.c vs_match,
 ;;   sz1       from a constant 0
 ;;   sm1 sm1x4 the bound the test's first operand
 ;;   ne1 ne1x4 until the counter is the bound, all the way round if it must
+;;   rows      a search in every other row of 40 bytes from p up to end: under
+;;             an if in a loop that one value goes round as well, in which the
+;;             search's ways out stay (vs_unmark); a number made of the places
+;;             found
 ;;
 ;; stats -O2: vectorised=%d
 ;; flags: -O2 -fexact-trap
@@ -127,12 +131,38 @@ HEAD = """;; Searches for one element, sixteen bytes at a time (opt.c vs_match,
 """
 
 
+ROW = 40
+ROWS = """
+  (func (export "rows") (param $p i32) (param $end i32) (result i32) (local $i i32)
+    (loop $o
+      (if (i32.and (local.get $p) (i32.const 8))
+        (then
+          (local.set $i (i32.const 0))
+          (block $hit
+            (loop $l
+              (br_if $hit (i32.eq (i32.load8_u (i32.add (local.get $p) (local.get $i))) (i32.const %d)))
+              (br_if $l (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const %d)))))
+          (i32.store (i32.const 0) (i32.add (i32.mul (i32.load (i32.const 0)) (i32.const 41)) (local.get $i)))))
+      (br_if $o (i32.lt_u (local.tee $p (i32.add (local.get $p) (i32.const %d))) (local.get $end))))
+    (i32.load (i32.const 0)))""" % (KEY, ROW, ROW)
+
+
+def rows(p, end):
+    n = 0
+    for at in range(p, max(end, p + 1), ROW):
+        if at & 8:
+            n = n * 41 + (AT - at if at <= AT < at + ROW else ROW)
+    return "i32:%d" % s32(n)
+
+
 def main(path):
     fns = functions()
     lines = [";; run: %s %s => %s" % (f.name, " ".join(map(str, r)), f.answer(*r)) for f in fns for r in runs(f)]
+    lines += [";; run: rows %d %d => %s" % (p, end, rows(p, end))
+              for p, end in ((AT, AT), (AT + 8, AT), (AT - 37, AT + 1), (AT - 35, AT + 1), (AT - 97, AT + 40), (AT - 40, AT), (AT - 176, AT - 100))]
     with open(path, "w") as out:
-        out.write(HEAD % len(fns) + "\n".join(lines) + "\n(module\n  (memory 1)\n  (data (i32.const %d) \"\\%02x\")\n"
-                  % (AT, KEY) + "\n".join(f.wat() for f in fns) + ")\n")
+        out.write(HEAD % (len(fns) + 1) + "\n".join(lines) + "\n(module\n  (memory 1)\n  (data (i32.const %d) \"\\%02x\")\n"
+                  % (AT, KEY) + "\n".join(f.wat() for f in fns) + ROWS + ")\n")
 
 
 if __name__ == "__main__":
