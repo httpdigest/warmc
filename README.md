@@ -1777,6 +1777,7 @@ modules byte for byte like `wasm-tools`.
 | Setting | Effect |
 |---|---|
 | `CHECK_BENCH=0` | Skip benchmark corpora. |
+| `CHECK_ROWS=N` | Run at most `N` test groups at a time. All start at once by default. |
 | `CHECK_SKIP_CASES="vector ..."` | Skip named cases in the regular and sanitiser runs. |
 | `CHECK_TIMING=1` | Report wall and CPU time per test group. |
 | `WARMC_TIMEOUT`, `WARMC_RUN_TIMEOUT` | Set the CPU time limit per compile and per test program. The wall time limit is ten times as long. |

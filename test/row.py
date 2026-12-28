@@ -13,6 +13,9 @@ command and settings.  run_all.sh works out all but the last once, before
 the rows (base), and each row adds its own (run).  A row that fails is not
 kept; WARMC_NO_TESTCACHE=1 runs every row.
 
+CHECK_ROWS=N has at most N of the rows run at a time, where all start at once
+otherwise and take every core there is (not on Windows).
+
   python3 test/row.py base
   python3 test/row.py run LABEL CPUFILE -- COMMAND...
 """
@@ -21,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -81,11 +85,27 @@ def base():
     return h.hexdigest()
 
 
+def place(n):
+    """One of n places, once there is one free, this process's until it ends."""
+    import fcntl
+    d = os.path.join(ROOT, BUILD, "checklogs")
+    os.makedirs(d, exist_ok=True)
+    while True:
+        for i in range(n):
+            f = open(os.path.join(d, "place-%d" % i), "w")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except OSError:
+                f.close()
+        time.sleep(0.5)
+
+
 def run(label, cpufile, argv):
     import resource
     env = sorted((k, v) for k, v in os.environ.items()
                  if k.startswith(("WARMC_", "CHECK_", "GC_")) and k not in testcache.IGNORED_ENV
-                 and k != "CHECK_ROW_BASE" and k != "CHECK_TIMING")
+                 and k not in ("CHECK_ROW_BASE", "CHECK_TIMING", "CHECK_ROWS"))
     base_key = os.environ.get("CHECK_ROW_BASE", "")
     k = testcache.key("make check row", base_key, label, argv, env) if base_key else None
     v = testcache.get("row", k) if k else None
@@ -94,6 +114,8 @@ def run(label, cpufile, argv):
         if cpufile:
             open(cpufile, "w").write("0.0")
         return 0
+    rows = int(os.environ.get("CHECK_ROWS") or 0)
+    mine = place(rows) if rows > 0 and os.name != "nt" else None  # noqa: F841
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = []
     for line in iter(p.stdout.readline, b""):
