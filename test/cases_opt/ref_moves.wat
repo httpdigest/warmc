@@ -17,7 +17,7 @@
 ;;   past        what the counter is behind the loop
 ;;   tests*      that leave the loop, for a throw
 ;;   cast        to the type it has; nonnull traps at a null, and is no move
-;;   sums xors latest on_condition one_of_two two swap every2nd reversed
+;;   sums xors* latest on_condition one_of_two two swap every2nd reversed
 ;;               loops that do more, or no copy in order
 ;;   queue grow  thousands of moves while the collector marks and moves
 ;;   some i31s   references that are never null, and that are no objects
@@ -354,6 +354,16 @@
 ;; run: xors 0 25 90 -2 0 => i64:2677374868891067186
 ;; run: xors 0 60 90 90 0 => i64:-5796403767896238704
 ;; run: xors 0 60 90 -2 0 => i64:-4872347464385418600
+;; run: xors64 0 1 90 90 0 => i64:8885250524481627407
+;; run: xors64 0 1 90 -2 0 => i64:-4383837595238664638
+;; run: xors64 0 23 90 90 0 => i64:7895009700505983031
+;; run: xors64 0 23 90 -2 0 => i64:8682853025986881716
+;; run: xors64 0 24 90 90 0 => i64:-4844785796854197676
+;; run: xors64 0 24 90 -2 0 => i64:-2451733730580000818
+;; run: xors64 0 25 90 90 0 => i64:-2779458409020432465
+;; run: xors64 0 25 90 -2 0 => i64:-2582945730812311784
+;; run: xors64 0 60 90 90 0 => i64:955906375563894090
+;; run: xors64 0 60 90 -2 0 => i64:-6908330676326588623
 ;; run: latest 0 1 90 90 77 => i64:8885250524481627407
 ;; run: latest 0 1 90 -2 77 => i64:-4383837595238664638
 ;; run: latest 0 23 90 90 77 => i64:-8075375084489739762
@@ -1014,6 +1024,21 @@
     (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
     (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
       (call $xors (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
+    (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
+  (func $xors64 (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) (local $w i64)
+    (block $x (loop $l
+      (br_if $x (i32.eqz (i32.lt_s (local.get $i) (local.get $e))))
+      (array.set $refs (local.get $b) (local.get $i) (array.get $refs (local.get $a) (local.get $i)))
+      (local.set $w (i64.xor (local.get $w) (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 0x9E3779B97F4A7C15))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.wrap_i64 (i64.shr_u (local.get $w) (i64.const 20))))
+  (func (export "xors64") (param $i i32) (param $n i32) (param $la i32) (param $lb i32) (param $p i32) (result i64)
+    (local $a (ref null $refs)) (local $b (ref null $refs)) (local $h i64)
+    (local.set $a (call $new (local.get $la) (i32.const 1)))
+    (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
+    (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
+      (call $xors64 (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
     (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
   (func $latest (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
     (block $x (loop $l

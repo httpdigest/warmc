@@ -5,7 +5,8 @@ the rotation of a loop whose way out goes where other ways do (rotate_one):
 which tests can be counted, how many rounds each lets pass, what is read past
 the loop, and which arrays may be null; and which loops are turned round for it
 (rot_counted).  Killed by test/cases_opt/vec_exits.wat's answers and its count
-of vectorised loops, and by rot_shared.wat's of rotated ones."""
+of vectorised loops, by rot_shared.wat's of rotated ones, and by the code of
+vec_guards.wat."""
 O = 'src/opt.c'
 def m(old, new): return (O, [(old, new)])
 SAME = '''        if (o->rel == T.rel && o->base == T.base && o->cf == T.cf && o->of == T.of &&
@@ -101,11 +102,7 @@ M = {
  'count_unread': m('  f->blocks[vcount].term_arg = okcount;\n', '  f->blocks[vcount].term_arg = ir_emit(f, vcount, I_CONST, VT_I32, NULL, 0, 1, 0);\n'),
 }
 EQUIVALENT = {
- 'limit_signed': 'only a loop of more than 2^31 rounds could tell',
- 'rot_outside': 'both of a header\'s ways lead to such a block only round a cycle entered at two places, whose blocks take what it computes as parameters',
- 'rot_pad': 'a block that branches two ways has no handler\'s way out, and only such a way leads to a pad',
- 'rot_flags': 'only calls and the loads of vectors have flags, and no header that is turned holds one',
- 'into_merge': 'what a test goes on to in the loop has other ways in only where a branch went round the test, and no arm holds one',
+ 'into_merge': 'another way into the block is a loop inside or a branch round the test, both refused further on, and a parameter of a block with one way in is not among what is made in lanes',
 }
-SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_exits', 'rot_shared', 'ref_moves', 'exit_defer', 'bce_version_merge'], {}),
+SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_exits', 'rot_shared', 'ref_moves', 'exit_defer', 'bce_version_merge', 'vec_guards'], {}),
           ('cases', ['./test/run_tests.sh'], {'WARMC_FLAGS': '-O2'}))

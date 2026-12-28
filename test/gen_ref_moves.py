@@ -144,6 +144,8 @@ def functions():
     # (no formula gives the last value of these from the number of rounds)
     fn("xors", [put("b", I, get("a", I)), "(local.set $s (i32.xor (local.get $s) (i32.mul %s (i32.const 0x9E3779B1))))" % I],
        [(0, n, 90, lb) for n in (1, 23, 24, 25, 60) for lb in (90, -2)], past="(local.get $s)")
+    fn("xors64", [put("b", I, get("a", I)), "(local.set $w (i64.xor (local.get $w) (i64.mul (i64.extend_i32_u %s) (i64.const 0x9E3779B97F4A7C15))))" % I],
+       [(0, n, 90, lb) for n in (1, 23, 24, 25, 60) for lb in (90, -2)], past="(i32.wrap_i64 (i64.shr_u (local.get $w) (i64.const 20)))", extra="(local $w i64)")
     fn("latest", [put("b", I, get("a", I)), "(local.set $s (i32.and %s (local.get $p)))" % I],
        [(0, n, 90, lb, 77) for n in (1, 23, 24, 25, 60) for lb in (90, -2)], past="(local.get $s)")
     fn("on_condition", ["(if (i32.and %s (i32.const 3)) (then %s))" % (I, put("b", I, get("a", I)))], [(0, 60, 90, 90)])
@@ -290,7 +292,7 @@ HEAD = """;; Loops that only move references, made one array.copy or array.fill 
 ;;   past        what the counter is behind the loop
 ;;   tests*      that leave the loop, for a throw
 ;;   cast        to the type it has; nonnull traps at a null, and is no move
-;;   sums xors latest on_condition one_of_two two swap every2nd reversed
+;;   sums xors* latest on_condition one_of_two two swap every2nd reversed
 ;;               loops that do more, or no copy in order
 ;;   queue grow  thousands of moves while the collector marks and moves
 ;;   some i31s   references that are never null, and that are no objects

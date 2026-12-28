@@ -467,6 +467,20 @@ def functions():
         fn("nearp%d" % d, "i32", [("set", "b", 1, (0, "p"), ("add", A, ("k", 1)))],
            [(d, 40, 90, 90, 0, -d), (d, 40, 90, SAME, 0, -d), (0, 40, 90, SAME, 0, d), (0, 40, 90, 90, 0, d)])
     fn("three", "i16", [("set", "c", 1, 0, ("add", A, B))], [(0, 90, 90, 90, 90), (0, 90, 90, 90, SAME), (0, 90, 90, SAME, SAME), (0, 90, 90, 90, 89)])
+    # two of them read or written side by side, which make a pair only where
+    # they are one
+    seen = [(0, 40, 90, 90, 90), (0, 40, 90, SAME, 90)]
+    fn("beside", "i32", [("set", "c", 1, 0, ("sub", ("get", "a", 1, 1), B))], [(0, 60, 90, 90, 90), (0, 60, 90, SAME, 90), (0, 60, 90, 90, SAME)])
+    fn("beside_dn", "i32", [("set", "c", 1, 0, ("sub", ("get", "a", 1, 1), B))], [(59, 60, 90, 90, 90), (59, 60, 90, SAME, 90)], down=True)
+    fn("beside_get", "i32", [("set", "c", 1, 0, ("sub", ("get", "a", 2, 0), ("get", "b", 2, 1)))], seen, test="seen")
+    fn("beside_set", "i32", [("set", "a", 2, 0, ("get", "c", 1, 0)), ("set", "b", 2, 1, ("add", ("get", "c", 1, 0), ("k", 1)))], seen, test="seen")
+    # pairs written from the last to the first, and from place p on read one at
+    # a time: the last round reads what the first has written, or the element
+    # above it
+    for st in ("i32", "i64", "i16"):
+        u, x = 16 // TYPES[st][0], ("get", "a", 1, (0, "p"))
+        fn("touch_" + st, st, [("set", "b", 2, 0, x), ("set", "b", 2, 1, ("add", x, ("k", 1)))],
+           [(r - 1, r, 200, w, 0, 2 * r - 1 + d) for r in (u, 4 * u) for w in (SAME, 200) for d in (0, 1)], down=True, test="seen")
 
     # an index that is no small sum: from a number that wraps, wide, far
     fn("wraps", "i32", [("set", "b", 1, (0, "p"), ("add", ("get", "a", 1, (0, "p")), ("k", 1)))],
@@ -665,6 +679,48 @@ OWN = """  ;; an element read, the loop, the element again
     (local.set $b (array.new_default $i32 (local.get $m)))
     (call $within (local.get $a) (local.get $b) (local.get $n))
     (i64.add (call $hash_i32 (local.get $b) (i64.const 0)) (i64.extend_i32_u (array.get $i32 (local.get $a) (i32.sub (local.get $n) (i32.const 1))))))
+  ;; the same, with the array of another type behind it that the loop writes
+  ;; whole
+  (func $next_to (param $a (ref null $f32)) (param $b (ref null $i32)) (param $n i32) (local $i i32) (local $m i32)
+    (local.set $m (array.len (local.get $a)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
+      (array.set $i32 (local.get $b) (local.get $i) (local.get $i))
+      (if (i32.lt_u (local.get $i) (local.get $m)) (then (array.set $f32 (local.get $a) (local.get $i) (f32.const 3))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l))))
+  (func (export "next_to") (param $n i32) (param $m i32) (result i64) (local $a (ref null $f32)) (local $b (ref null $i32))
+    (local.set $a (array.new_default $f32 (i32.add (local.get $m) (i32.const 1))))
+    (local.set $a (array.new_default $f32 (local.get $m)))
+    (local.set $b (array.new_default $i32 (local.get $n)))
+    (call $next_to (local.get $a) (local.get $b) (local.get $n))
+    (call $hash_i32 (local.get $b) (i64.const 0)))
+  ;; an array that is b or none, where b's length says that the index is in it:
+  ;; read in the rounds in which b holds more than k, and in all
+  (func $or_none (param $b (ref null $i32)) (param $z i32) (param $k i32) (result i32) (local $a (ref null $i32)) (local $n i32) (local $i i32) (local $s i32)
+    (if (local.get $z) (then (local.set $a (local.get $b))))
+    (local.set $n (array.len (local.get $b)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $s (i32.add (local.get $s)
+        (if (result i32) (i32.gt_s (array.get $i32 (local.get $b) (local.get $i)) (local.get $k))
+          (then (array.get $i32 (local.get $a) (local.get $i))) (else (i32.const 0)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $s))
+  (func (export "or_none") (param $n i32) (param $z i32) (param $k i32) (result i32)
+    (call $or_none (array.new $i32 (i32.const 3) (local.get $n)) (local.get $z) (local.get $k)))
+  (func $or_none_all (param $b (ref null $i32)) (param $z i32) (result i32) (local $a (ref null $i32)) (local $n i32) (local $i i32) (local $s i32)
+    (if (local.get $z) (then (local.set $a (local.get $b))))
+    (local.set $n (array.len (local.get $b)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $s (i32.add (local.get $s) (array.get $i32 (local.get $a) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $s))
+  (func (export "or_none_all") (param $n i32) (param $z i32) (result i32)
+    (call $or_none_all (array.new $i32 (i32.const 3) (local.get $n)) (local.get $z)))
   ;; a new array a round, from the one before it, which the collector moves
   (func (export "moves") (param $n i32) (param $r i32) (result i64) (local $a (ref null $i32)) (local $b (ref null $i32)) (local $i i32)
     (local.set $a (call $new_i32 (local.get $n) (i32.const 1)))
@@ -759,6 +815,10 @@ def own():
     out += [("reread_once 11", "i32:77"), ("around_once 5", "i32:%d" % (5 + 4 * 77))]
     for n, m in ((90, 90), (90, 40), (90, 0), (40, 90), (500000, 5), (500000, 300000)):
         out.append(("within %d %d" % (n, m), "i64:%d" % s64(digest([3 if j < n else 0 for j in range(m)], 0) + n - 1)))
+    for n, m in ((16, 1), (17, 5), (40, 13), (90, 40), (90, 90)):
+        out.append(("next_to %d %d" % (n, m), "i64:%d" % s64(digest(range(n), 0))))
+    out += [("or_none 90 1 1", "i32:270"), ("or_none 90 1 5", "i32:0"), ("or_none 90 0 5", "i32:0"), ("or_none 90 0 1", NULL), ("or_none 0 0 1", "i32:0"),
+            ("or_none_all 90 1", "i32:270"), ("or_none_all 90 0", NULL)]
     for n, r in ((90, 7), (3000, 9000)):
         out.append(("moves %d %d" % (n, r), "i64:%d" % s64(digest([x + r * (r + 1) // 2 & M32 for x in ints(n)], 0))))
     for r, x in ((2, 7), (1000000, 9)):
@@ -801,6 +861,9 @@ HEAD = """;; Vectorised loops over arrays (opt.c vectorize_one: v_elem_index, th
 ;;               linear memory
 ;;   near* three two arrays or three that may be one: at the same place, and few
 ;;               elements apart, by a number and by the argument p
+;;   beside*     two arrays read or written side by side, a pair if they were one
+;;   touch_*     pairs written going down, the highest of which, or the element
+;;               above them, is what the last round reads
 ;;   wraps* wide far too_far turn steps
 ;;               an index that is a sum of 32 bits, of an i64 counter, and with
 ;;               numbers in it that in bytes are more than 32 bits hold
@@ -818,11 +881,15 @@ HEAD = """;; Vectorised loops over arrays (opt.c vectorize_one: v_elem_index, th
 ;;               the test for the end at the top, for rounds that are none too,
 ;;               and at the bottom
 ;;   rnd*        one to four stores, and loads, at random
-;;   reread* around* within
+;;   reread* around*
 ;;               an element read ahead of the loop, or in one around it, and
 ;;               again when the loop has written it, _all in rounds that make
-;;               whole vectors, _once one round of them; and a loop that runs
-;;               past its array's end
+;;               whole vectors, _once one round of them
+;;   within next_to
+;;               a loop that runs past the end of an array: with nothing behind
+;;               it, or an array of another type that the loop writes
+;;   or_none*    an array that is another or none, in bounds by the other's
+;;               length, read on a condition or always
 ;;   moves       arrays the collector moves between one loop and the next
 ;;   made        an array made on the way into the loop alone, beside one that
 ;;               the collector moves where it is made

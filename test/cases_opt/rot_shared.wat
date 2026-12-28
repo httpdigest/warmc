@@ -18,6 +18,8 @@
 ;;   last      what the round before read, which only the code past the loop
 ;;             reads: turned
 ;;   either    a break with one of two numbers, one of which a jump brings
+;;   chosen    the same with numbers from ahead of the loop, so that both ways
+;;             of one branch lead past it: turned
 ;;   which     one of two objects: both ways of one branch lead there: turned
 ;;   stored    a break that stores first: the jump behind it is no test
 ;;   few       six values of the last round that only the code past the loop
@@ -27,7 +29,7 @@
 ;;   shrinks   the same, and every third round takes one off: turned, and
 ;;             read as often as before
 ;;
-;; stats -O2: rotated=11
+;; stats -O2: rotated=12
 ;; run: counted 0 5 => i32:0
 ;; run: counted 5 0 => i32:0
 ;; run: counted 5 9 => i32:120
@@ -74,6 +76,13 @@
 ;; run: either 9 9 => i32:81
 ;; run: either 5 9 => i32:25
 ;; run: either 0 0 => i32:0
+;; run: chosen 9 0 => i32:0
+;; run: chosen 9 3 => i32:3000009
+;; run: chosen 9 6 => i32:9036
+;; run: chosen 9 8 => i32:9064
+;; run: chosen 9 9 => i32:81
+;; run: chosen 5 9 => i32:25
+;; run: chosen 0 0 => i32:0
 ;; run: which 9 0 => i32:7000
 ;; run: which 9 3 => i32:7009
 ;; run: which 9 6 => i32:1036
@@ -270,6 +279,23 @@
             (local.set $w (i32.const 1000))
             (br_if $out (i32.gt_s (local.get $i) (i32.const 5)))
             (local.set $w (i32.const 7000))
+            (br $out)))
+        (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $s) (i32.add (local.get $w) (local.get $i))))
+  (func (export "chosen") (param $n i32) (param $m i32) (result i32) (local $i i32) (local $s i32) (local $w i32) (local $x i32) (local $y i32)
+    (call $fill (i32.const 99))
+    (local.set $x (i32.mul (local.get $n) (i32.const 1000)))
+    (local.set $y (i32.mul (local.get $m) (i32.const 1000000)))
+    (block $out
+      (loop $l
+        (br_if $out (i32.ge_s (local.get $i) (local.get $n)))
+        (if (i32.ge_s (local.get $i) (local.get $m))
+          (then
+            (local.set $w (local.get $x))
+            (br_if $out (i32.gt_s (local.get $i) (i32.const 5)))
+            (local.set $w (local.get $y))
             (br $out)))
         (local.set $s (i32.add (local.get $s) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))

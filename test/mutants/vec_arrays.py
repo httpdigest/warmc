@@ -5,8 +5,14 @@ a loop whose header reads a length (rotate_one): which accesses go in one
 group, which element each starts at, what may overlap and when that is no
 harm, what a condition's array has to hold, and when a loop is one array.copy
 or array.fill, with the runtime's own loops for these (rt.c arr_fill,
-ref_move).  Killed by the answers and counts of test/cases_opt/vec_arrays.wat,
-ref_moves.wat and rot_shared.wat.
+ref_move) and what it shows the collector of the references they move
+(gc_mark_copied), the host's among them, which no load changes either
+(warmc_gc_load_barrier).  Killed by the answers and counts of
+test/cases_opt/vec_arrays.wat, ref_moves.wat, rot_shared.wat, moves_marked.wat
+and host_refs.wat, by the code of vec_guards.wat, which is what the tests ahead
+of a loop cost where they are not needed, and by ir_verify, which the runner
+turns on: an access in vectors says whether its address is an element's or the
+memory's (VMEM_ELEMS), and has to have that.
 
 Not mutated: that I_ELEM_PTR takes a reference's colour off, which arm64 looks
 past in every access and two references of a loop have alike; and
@@ -21,6 +27,16 @@ OWNER = 'if (Q->arr == G->arr && Q->base == G->base && Q->ivx == G->ivx &&\n    
 LEAD = '((d < asign) != backward) == Bg->store &&'
 FILLS = '''    bool fills = nacc == 1 && sv != REF_NONE &&
                  (!inloop[f->insts[sv].block] || gc_is_null_const(f, sv));
+'''
+COPIED = '''    u64 v = dst[i];
+    if (!(v & ST->gc_badmask)) continue;
+    if (!gc_in_heap(v)) continue;
+    u64 h = gc_heal_ptr(v);
+    dst[i] = h;
+    gc_mark_ref(h);
+'''
+ROOT = '''  if (strong && (v & ST->gc_badmask))
+    gc_verify_fail("a root wears a colour compiled code would refuse", v);
 '''
 APART = 'ok = v_both(f, vguard, ok, vemit(f, vguard, I_OR, VT_I32, apart, lead, 0, 0));\n      continue;'
 M = {
@@ -59,7 +75,18 @@ M = {
         return false;''', '''acc[j].disp == acc[i].disp &&
           acc[j].pos < acc[i].pos)
         continue;'''),
+ # ---- an access says that its address is an element's
+ 'elems_load': m('(c * G->nv + v) * VEC_BYTES, lane | what);\n          f->insts[raw', '(c * G->nv + v) * VEC_BYTES, lane);\n          f->insts[raw'),
+ 'elems_ways': m('VLDN_IMM2(lane, v, G->m) | what);', 'VLDN_IMM2(lane, v, G->m));'),
+ 'elems_store': m('      uint64_t what = lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0);\n', '      uint64_t what = lane;\n'),
+ 'elems_kept': m('(c * G->nv + v) * VEC_BYTES, lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0));', '(c * G->nv + v) * VEC_BYTES, lane);'),
+ 'elems_trap': m('memsz[g] == REF_NONE && G->arr == REF_NONE ? IRF_TRAPS : 0;', 'memsz[g] == REF_NONE ? IRF_TRAPS : 0;'),
  # ---- arrays that may be none
+ 'null_never': m('  if (nnul) {\n    vfirst = ir_new_block(f);', '  if (0) {\n    vfirst = ir_new_block(f);'),
+ 'null_other_way': m('    ir_add_edge(f, vfirst, hb, entry_args, np);\n    ir_add_edge(f, vfirst, vcount, NULL, 0);\n',
+                     '    ir_add_edge(f, vfirst, vcount, NULL, 0);\n    ir_add_edge(f, vfirst, hb, entry_args, np);\n'),
+ 'null_known': m('if (a == REF_NONE || gc_nonnull_at(f, a, pre, f->blocks[pre].ninsts)) continue;', 'if (a == REF_NONE) continue;'),
+ 'null_twice': m('      if (nul[k] == a) a = REF_NONE;\n', '      (void)k;\n'),
  'null_groups': m('      a = ctx.grp[i].arr;\n', '      a = REF_NONE;\n'),
  # ---- an array only a condition uses
  'cond_end': m('ok = v_both(f, vguard, ok, vemit(f, vguard, I_LEU, VT_I32, end, len, 0, 0));\n      }', 'ok = v_both(f, vguard, ok, vemit(f, vguard, I_LEU, VT_I32, low, len, 0, 0));\n      }'),
@@ -91,7 +118,20 @@ M = {
  'move_seven': r('RD(c, s + n - 4); RD(e, s + n - 2);\n', 'RD(c, s + 2); RD(e, s + 2);\n'),
  'move_three': r('    RD(a, s); RD(b, s + n - 2);\n', '    RD(a, s); RD(b, s);\n'),
  'move_one': r('  } else if (n) {\n    __atomic_store_n(d, *s, __ATOMIC_RELAXED);\n', '  } else if (0) {\n    __atomic_store_n(d, *s, __ATOMIC_RELAXED);\n'),
+ # ---- what the collector is shown of references moved while it marks
  'move_seen': r('    ref_move(dw, sw, n);\n    gc_mark_copied(dw, n);\n', '    ref_move(dw, sw, n);\n'),
+ 'table_seen': r('gc_mark_copied((u64 *)&D->entries[dst], n);', '(void)n;'),
+ 'seen_always': r('  if (ST->gc_phase == GCPH_MARK) gc_mark_copied_now(dst, n);\n', '  gc_mark_copied_now(dst, n);\n'),
+ 'seen_one': r('  for (u64 i = 0; i < n; i++) {\n' + COPIED, '  for (u64 i = 0; i < 1; i++) {\n' + COPIED),
+ 'seen_all': r(COPIED, COPIED.replace('    if (!(v & ST->gc_badmask)) continue;\n', '')),
+ 'seen_outside': r(COPIED, COPIED.replace('    if (!gc_in_heap(v)) continue;\n', '')),
+ 'seen_unhealed': r(COPIED, COPIED.replace('gc_heal_ptr(v)', 'GC_ADDR(v) | ST->gc_good')),
+ 'seen_not_kept': r(COPIED, COPIED.replace('    dst[i] = h;\n', '')),
+ 'seen_unmarked': r(COPIED, COPIED.replace('    gc_mark_ref(h);\n', '')),
+ # ---- a reference of the host's
+ 'host_load': r('  if (!gc_in_heap(ref)) return ref;\n', ''),
+ 'host_root': r('  u64 off = GC_ADDR(v) - (u64)(uptr)ST->gc_base;\n  if (off >= ST->gc_heap_bytes) return;\n' + ROOT, ROOT + '  u64 off = GC_ADDR(v) - (u64)(uptr)ST->gc_base;\n  if (off >= ST->gc_heap_bytes) return;\n'),
+ # ---- the runtime's own fill
  'fill_8': r('  if (width == 1) w[0] = (u8)lo * 0x0101010101010101ull;\n', ''),
  'fill_16': r('  if (width == 2) w[0] = (u16)lo * 0x0001000100010001ull;\n', ''),
  'fill_32': r('  if (width == 4) w[0] = (u32)lo * 0x0000000100000001ull;\n', ''),
@@ -101,14 +141,11 @@ M = {
  'fill_from': r('  arr_fill(arr_data(ti, a) + (u64)idx * ti->body_size, ti->body_size, n, lo, hi);\n', '  arr_fill(arr_data(ti, a), ti->body_size, n, lo, hi);\n'),
 }
 EQUIVALENT = {
- 'null_groups': 'where an index needs no check, the length of the array has been read, in the loop or ahead of it, or the array made there',
- 'one_never': 'a test at run time that need not be made',
- 'two_far': 'fewer copies of the body in place of that test',
- 'cond_down': 'no condition on a counter that goes down is made in lanes, and under any other the array holds them all',
- 'effect_loop': 'what moves loads out of loops has run before there are vectors',
+ 'effect_loop': 'only vectorize_one makes such a store, which runs behind both pass_licm, and a body is inlined as it was built',
+ 'seen_all': 'one in the colour of the mark has been shown to the collector or is to an object made since, which it takes for alive: the same work once more',
 }
 TARGETS = ['build/warmc', 'build/warmrt-macos.a']
 SOURCES = ['src', 'rt']
 OWN = ['rt', 'warmrt-macos.a', 'testrun']
-SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_arrays', 'ref_moves', 'rot_shared'], {}),
+SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_arrays', 'ref_moves', 'rot_shared', 'vec_guards', 'moves_marked', 'host_refs'], {}),
           ('gc', ['./test/run_gc.sh'], {'WARMC_FLAGS': '-O2', 'GC_PAUSE_CHECK': '0'}))
