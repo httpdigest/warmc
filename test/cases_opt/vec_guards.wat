@@ -10,7 +10,10 @@
 ;;               b[i] = a[i + p], references: one array.copy unless a is b and a
 ;;               round reads what one before it wrote; so the places are asked
 ;;               for, not only the arrays (refs makes such an array: the runtime
-;;               is told of the types whose arrays the module makes)
+;;               is told of the types whose arrays the module makes).  A loop too
+;;               short for the call is known by three instructions: how far the
+;;               tests let it go and what the call needs is behind the function's
+;;               end, and no value has a register the callee keeps because of it
 ;;   once both   an array that may be none, read and written, and two of them,
 ;;               a[i] += b[i]: each asked for once
 ;;   known       one whose length is read ahead of the loop: there, and no more
@@ -29,6 +32,13 @@
 ;; shape: behind \sldp\s+q=2
 ;; shape: moved \sccmp\s+w\d+, w\d+, #0x2, eq$=1
 ;; shape: moved_dn \sccmp\s+w\d+, w\d+, #0x0, eq$=1
+;; shape: moved \scsel\s=2
+;; late: moved \scsel\s=2
+;; shape: moved_dn \scsel\s=2
+;; late: moved_dn \scsel\s=2
+;; shape: moved \sst[pr]\s+x2[4-8]=0
+;; shape: moved_dn \sst[pr]\s+x2[4-8]=0
+;; shape: moved \smovk\s=0
 ;; shape: once \scbz\s+x=1
 ;; shape: both \sccmp\s+x=0
 ;; shape: known \scbz\s+x=1

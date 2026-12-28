@@ -292,9 +292,9 @@ def render(names=None):
             r = model(*a)
             runs.append(';; run: %s %s => %s:%d' % (name, ' '.join(str(x) for x in a), ty, s64(r) if ty == 'i64' else s32(r)))
     data = ''.join('\\%02x' % b for b in MEM)
-    # (andcmp and orcmp each a chain of a compare behind the two pairs', and sortrec's loops two of
+    # (andcmp and orcmp each a chain of a compare behind the two pairs', and sortrec's loops one of
     # their own tests: those are counted as chains of compares, the pairs alone are not)
-    ccmp = sum(k for n, k in (('andcmp', 1), ('orcmp', 1), ('sortrec', 2)) if not names or n in names)
+    ccmp = sum(1 for n in ('andcmp', 'orcmp', 'sortrec') if not names or n in names)
     return (HEAD + '\n'.join(lines) + '\n;;\n;; stats -O2 a64: lex_sbcs=%d ccmp_chains=%d\n' % (tot, ccmp) +
             ('\n'.join(shapes) + '\n' if shapes else '') +
             ';;\n' + '\n'.join(runs) + '\n\n(module\n  (type $t1 (func (param i32)))\n  (memory 1)\n  (table 1 funcref)\n'

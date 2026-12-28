@@ -36,11 +36,12 @@
 ;;   caught*     calls that throw beside the loop, to a handler that reads its values
 ;;   led*        the blocks past the loop, led to from ahead of it as well
 ;;   chain       a loop that goes on from where another came to
+;;   ends_*      to the ends of the numbers a counter has, and past them
 ;;   made_*      what is made of the elements: sums, wider ones and of floats
 ;;               (-O3), a dot product, the least, and where it stands
 ;;
-;; stats -O2 a64: vectorised=354
-;; stats -O3 -fno-fma a64: vectorised=355
+;; stats -O2 a64: vectorised=370
+;; stats -O3 -fno-fma a64: vectorised=371
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-bce -fno-unroll
 ;; flags: -O3 -fno-fma
@@ -933,6 +934,294 @@
 ;; run: made_f32 64 64 => i64:2835438684951038457
 ;; run: made_f32 70 37 => i64:4681983650163618411
 ;; run: made_f32 70 0 => i64:0
+;; run: ends_lt_s1 2147483602 2147483647 100 => i64:-165356286427
+;; run: ends_lt_s1 2147483602 2147483646 100 => i64:-1264867913504
+;; run: ends_lt_s1 2147483602 2147483645 100 => i64:-2364379540886
+;; run: ends_lt_s1 2147483601 2147483647 100 => i64:-165356287460
+;; run: ends_lt_s1 2147483601 2147483646 100 => i64:-1264867914503
+;; run: ends_lt_s1 2147483601 2147483645 100 => i64:-2364379539823
+;; run: ends_lt_s1 2147483600 2147483647 100 => i64:-165356288396
+;; run: ends_lt_s1 2147483600 2147483646 100 => i64:-1264867915567
+;; run: ends_lt_s1 2147483600 2147483645 100 => i64:-2364379542855
+;; run: ends_lt_s1 2147483599 2147483647 100 => i64:-165356289435
+;; run: ends_lt_s1 2147483599 2147483646 100 => i64:-1264867916640
+;; run: ends_lt_s1 2147483599 2147483645 100 => i64:-2364379541846
+;; run: ends_lt_s2 2147483557 2147483647 100 => i64:-165356286416
+;; run: ends_lt_s2 2147483557 2147483646 100 => i64:-165356286416
+;; run: ends_lt_s2 2147483557 2147483645 100 => i64:-2364379539849
+;; run: ends_lt_s2 2147483556 2147483647 100 => i64:119681411264584
+;; run: ends_lt_s2 2147483556 2147483646 100 => i64:-1264867914550
+;; run: ends_lt_s2 2147483556 2147483645 100 => i64:-1264867914550
+;; run: ends_lt_s2 2147483555 2147483647 100 => i64:-165356287451
+;; run: ends_lt_s2 2147483555 2147483646 100 => i64:-165356287451
+;; run: ends_lt_s2 2147483555 2147483645 100 => i64:-2364379542884
+;; run: ends_lt_s2 2147483554 2147483647 100 => i64:117482388009938
+;; run: ends_lt_s2 2147483554 2147483646 100 => i64:-1264867915616
+;; run: ends_lt_s2 2147483554 2147483645 100 => i64:-1264867915616
+;; run: ends_lt_s2 2147483553 2147483647 100 => i64:-165356288484
+;; run: ends_lt_s2 2147483553 2147483646 100 => i64:-165356288484
+;; run: ends_lt_s2 2147483553 2147483645 100 => i64:-2364379541885
+;; run: ends_lt_s2 2147483552 2147483647 100 => i64:115283364755316
+;; run: ends_lt_s2 2147483552 2147483646 100 => i64:-1264867916616
+;; run: ends_lt_s2 2147483552 2147483645 100 => i64:-1264867916616
+;; run: ends_lt_s2 2147483551 2147483647 100 => i64:-165356289523
+;; run: ends_lt_s2 2147483551 2147483646 100 => i64:-165356289523
+;; run: ends_lt_s2 2147483551 2147483645 100 => i64:-2364379544908
+;; run: ends_lt_s2 2147483550 2147483647 100 => i64:113084341496478
+;; run: ends_lt_s2 2147483550 2147483646 100 => i64:-1264867917686
+;; run: ends_lt_s2 2147483550 2147483645 100 => i64:-1264867917686
+;; run: ends_le_s1 2147483602 2147483647 100 => i64:60307783408700
+;; run: ends_le_s1 2147483602 2147483646 100 => i64:-165356286427
+;; run: ends_le_s1 2147483602 2147483645 100 => i64:-1264867913504
+;; run: ends_le_s1 2147483601 2147483647 100 => i64:59208271781365
+;; run: ends_le_s1 2147483601 2147483646 100 => i64:-165356287460
+;; run: ends_le_s1 2147483601 2147483645 100 => i64:-1264867914503
+;; run: ends_le_s1 2147483600 2147483647 100 => i64:58108760154026
+;; run: ends_le_s1 2147483600 2147483646 100 => i64:-165356288396
+;; run: ends_le_s1 2147483600 2147483645 100 => i64:-1264867915567
+;; run: ends_le_s1 2147483599 2147483647 100 => i64:57009248522579
+;; run: ends_le_s1 2147483599 2147483646 100 => i64:-165356289435
+;; run: ends_le_s1 2147483599 2147483645 100 => i64:-1264867916640
+;; run: ends_le_s2 2147483557 2147483647 100 => i64:120780922892551
+;; run: ends_le_s2 2147483557 2147483646 100 => i64:-165356286416
+;; run: ends_le_s2 2147483557 2147483645 100 => i64:-165356286416
+;; run: ends_le_s2 2147483556 2147483647 100 => i64:119681411264584
+;; run: ends_le_s2 2147483556 2147483646 100 => i64:119681411264584
+;; run: ends_le_s2 2147483556 2147483645 100 => i64:-1264867914550
+;; run: ends_le_s2 2147483555 2147483647 100 => i64:118581899640289
+;; run: ends_le_s2 2147483555 2147483646 100 => i64:-165356287451
+;; run: ends_le_s2 2147483555 2147483645 100 => i64:-165356287451
+;; run: ends_le_s2 2147483554 2147483647 100 => i64:117482388009938
+;; run: ends_le_s2 2147483554 2147483646 100 => i64:117482388009938
+;; run: ends_le_s2 2147483554 2147483645 100 => i64:-1264867915616
+;; run: ends_le_s2 2147483553 2147483647 100 => i64:116382876383835
+;; run: ends_le_s2 2147483553 2147483646 100 => i64:-165356288484
+;; run: ends_le_s2 2147483553 2147483645 100 => i64:-165356288484
+;; run: ends_le_s2 2147483552 2147483647 100 => i64:115283364755316
+;; run: ends_le_s2 2147483552 2147483646 100 => i64:115283364755316
+;; run: ends_le_s2 2147483552 2147483645 100 => i64:-1264867916616
+;; run: ends_le_s2 2147483551 2147483647 100 => i64:114183853123381
+;; run: ends_le_s2 2147483551 2147483646 100 => i64:-165356289523
+;; run: ends_le_s2 2147483551 2147483645 100 => i64:-165356289523
+;; run: ends_le_s2 2147483550 2147483647 100 => i64:113084341496478
+;; run: ends_le_s2 2147483550 2147483646 100 => i64:113084341496478
+;; run: ends_le_s2 2147483550 2147483645 100 => i64:-1264867917686
+;; run: ends_lt_u1 -46 -1 100 => i64:768799100453
+;; run: ends_lt_u1 -46 -2 100 => i64:-330712526624
+;; run: ends_lt_u1 -46 -3 100 => i64:-1430224154006
+;; run: ends_lt_u1 -47 -1 100 => i64:768799099420
+;; run: ends_lt_u1 -47 -2 100 => i64:-330712527623
+;; run: ends_lt_u1 -47 -3 100 => i64:-1430224152943
+;; run: ends_lt_u1 -48 -1 100 => i64:768799098484
+;; run: ends_lt_u1 -48 -2 100 => i64:-330712528687
+;; run: ends_lt_u1 -48 -3 100 => i64:-1430224155975
+;; run: ends_lt_u1 -49 -1 100 => i64:768799097445
+;; run: ends_lt_u1 -49 -2 100 => i64:-330712529760
+;; run: ends_lt_u1 -49 -3 100 => i64:-1430224154966
+;; run: ends_lt_u2 -91 -1 100 => i64:768799100464
+;; run: ends_lt_u2 -91 -2 100 => i64:768799100464
+;; run: ends_lt_u2 -91 -3 100 => i64:-1430224152969
+;; run: ends_lt_u2 -92 -1 100 => i64:118747255877704
+;; run: ends_lt_u2 -92 -2 100 => i64:-330712527670
+;; run: ends_lt_u2 -92 -3 100 => i64:-330712527670
+;; run: ends_lt_u2 -93 -1 100 => i64:768799099429
+;; run: ends_lt_u2 -93 -2 100 => i64:768799099429
+;; run: ends_lt_u2 -93 -3 100 => i64:-1430224156004
+;; run: ends_lt_u2 -94 -1 100 => i64:116548232623058
+;; run: ends_lt_u2 -94 -2 100 => i64:-330712528736
+;; run: ends_lt_u2 -94 -3 100 => i64:-330712528736
+;; run: ends_lt_u2 -95 -1 100 => i64:768799098396
+;; run: ends_lt_u2 -95 -2 100 => i64:768799098396
+;; run: ends_lt_u2 -95 -3 100 => i64:-1430224155005
+;; run: ends_lt_u2 -96 -1 100 => i64:114349209368436
+;; run: ends_lt_u2 -96 -2 100 => i64:-330712529736
+;; run: ends_lt_u2 -96 -3 100 => i64:-330712529736
+;; run: ends_lt_u2 -97 -1 100 => i64:768799097357
+;; run: ends_lt_u2 -97 -2 100 => i64:768799097357
+;; run: ends_lt_u2 -97 -3 100 => i64:-1430224158028
+;; run: ends_lt_u2 -98 -1 100 => i64:112150186109598
+;; run: ends_lt_u2 -98 -2 100 => i64:-330712530806
+;; run: ends_lt_u2 -98 -3 100 => i64:-330712530806
+;; run: ends_le_u1 -46 -1 100 => i64:59373628021820
+;; run: ends_le_u1 -46 -2 100 => i64:768799100453
+;; run: ends_le_u1 -46 -3 100 => i64:-330712526624
+;; run: ends_le_u1 -47 -1 100 => i64:58274116394485
+;; run: ends_le_u1 -47 -2 100 => i64:768799099420
+;; run: ends_le_u1 -47 -3 100 => i64:-330712527623
+;; run: ends_le_u1 -48 -1 100 => i64:57174604767146
+;; run: ends_le_u1 -48 -2 100 => i64:768799098484
+;; run: ends_le_u1 -48 -3 100 => i64:-330712528687
+;; run: ends_le_u1 -49 -1 100 => i64:56075093135699
+;; run: ends_le_u1 -49 -2 100 => i64:768799097445
+;; run: ends_le_u1 -49 -3 100 => i64:-330712529760
+;; run: ends_le_u2 -91 -1 100 => i64:119846767505671
+;; run: ends_le_u2 -91 -2 100 => i64:768799100464
+;; run: ends_le_u2 -91 -3 100 => i64:768799100464
+;; run: ends_le_u2 -92 -1 100 => i64:118747255877704
+;; run: ends_le_u2 -92 -2 100 => i64:118747255877704
+;; run: ends_le_u2 -92 -3 100 => i64:-330712527670
+;; run: ends_le_u2 -93 -1 100 => i64:117647744253409
+;; run: ends_le_u2 -93 -2 100 => i64:768799099429
+;; run: ends_le_u2 -93 -3 100 => i64:768799099429
+;; run: ends_le_u2 -94 -1 100 => i64:116548232623058
+;; run: ends_le_u2 -94 -2 100 => i64:116548232623058
+;; run: ends_le_u2 -94 -3 100 => i64:-330712528736
+;; run: ends_le_u2 -95 -1 100 => i64:115448720996955
+;; run: ends_le_u2 -95 -2 100 => i64:768799098396
+;; run: ends_le_u2 -95 -3 100 => i64:768799098396
+;; run: ends_le_u2 -96 -1 100 => i64:114349209368436
+;; run: ends_le_u2 -96 -2 100 => i64:114349209368436
+;; run: ends_le_u2 -96 -3 100 => i64:-330712529736
+;; run: ends_le_u2 -97 -1 100 => i64:113249697736501
+;; run: ends_le_u2 -97 -2 100 => i64:768799097357
+;; run: ends_le_u2 -97 -3 100 => i64:768799097357
+;; run: ends_le_u2 -98 -1 100 => i64:112150186109598
+;; run: ends_le_u2 -98 -2 100 => i64:112150186109598
+;; run: ends_le_u2 -98 -3 100 => i64:-330712530806
+;; run: ends_gt_s1 -2147483603 -2147483648 100 => i64:934155432035
+;; run: ends_gt_s1 -2147483603 -2147483647 100 => i64:2033667059145
+;; run: ends_gt_s1 -2147483603 -2147483646 100 => i64:3133178686454
+;; run: ends_gt_s1 -2147483602 -2147483648 100 => i64:934155433041
+;; run: ends_gt_s1 -2147483602 -2147483647 100 => i64:2033667060187
+;; run: ends_gt_s1 -2147483602 -2147483646 100 => i64:3133178687256
+;; run: ends_gt_s1 -2147483601 -2147483648 100 => i64:934155434048
+;; run: ends_gt_s1 -2147483601 -2147483647 100 => i64:2033667061220
+;; run: ends_gt_s1 -2147483601 -2147483646 100 => i64:3133178688267
+;; run: ends_gt_s1 -2147483600 -2147483648 100 => i64:934155435048
+;; run: ends_gt_s1 -2147483600 -2147483647 100 => i64:2033667062156
+;; run: ends_gt_s1 -2147483600 -2147483646 100 => i64:3133178689331
+;; run: ends_gt_s2 -2147483558 -2147483648 100 => i64:934155432014
+;; run: ends_gt_s2 -2147483558 -2147483647 100 => i64:934155432014
+;; run: ends_gt_s2 -2147483558 -2147483646 100 => i64:3133178687234
+;; run: ends_gt_s2 -2147483557 -2147483648 100 => i64:-118912612118791
+;; run: ends_gt_s2 -2147483557 -2147483647 100 => i64:2033667060168
+;; run: ends_gt_s2 -2147483557 -2147483646 100 => i64:2033667060168
+;; run: ends_gt_s2 -2147483556 -2147483648 100 => i64:934155433018
+;; run: ends_gt_s2 -2147483556 -2147483647 100 => i64:934155433018
+;; run: ends_gt_s2 -2147483556 -2147483646 100 => i64:3133178688310
+;; run: ends_gt_s2 -2147483555 -2147483648 100 => i64:-116713588866529
+;; run: ends_gt_s2 -2147483555 -2147483647 100 => i64:2033667061211
+;; run: ends_gt_s2 -2147483555 -2147483646 100 => i64:2033667061211
+;; run: ends_gt_s2 -2147483554 -2147483648 100 => i64:934155434024
+;; run: ends_gt_s2 -2147483554 -2147483647 100 => i64:934155434024
+;; run: ends_gt_s2 -2147483554 -2147483646 100 => i64:3133178689368
+;; run: ends_gt_s2 -2147483553 -2147483648 100 => i64:-114514565610075
+;; run: ends_gt_s2 -2147483553 -2147483647 100 => i64:2033667062244
+;; run: ends_gt_s2 -2147483553 -2147483646 100 => i64:2033667062244
+;; run: ends_gt_s2 -2147483552 -2147483648 100 => i64:934155435024
+;; run: ends_gt_s2 -2147483552 -2147483647 100 => i64:934155435024
+;; run: ends_gt_s2 -2147483552 -2147483646 100 => i64:3133178690368
+;; run: ends_gt_s2 -2147483551 -2147483648 100 => i64:-112315542349621
+;; run: ends_gt_s2 -2147483551 -2147483647 100 => i64:2033667063283
+;; run: ends_gt_s2 -2147483551 -2147483646 100 => i64:2033667063283
+;; run: ends_ge_s1 -2147483603 -2147483648 100 => i64:-59538984262283
+;; run: ends_ge_s1 -2147483603 -2147483647 100 => i64:934155432035
+;; run: ends_ge_s1 -2147483603 -2147483646 100 => i64:2033667059145
+;; run: ends_ge_s1 -2147483602 -2147483648 100 => i64:-58439472632772
+;; run: ends_ge_s1 -2147483602 -2147483647 100 => i64:934155433041
+;; run: ends_ge_s1 -2147483602 -2147483646 100 => i64:2033667060187
+;; run: ends_ge_s1 -2147483601 -2147483648 100 => i64:-57339961004553
+;; run: ends_ge_s1 -2147483601 -2147483647 100 => i64:934155434048
+;; run: ends_ge_s1 -2147483601 -2147483646 100 => i64:2033667061220
+;; run: ends_ge_s1 -2147483600 -2147483648 100 => i64:-56240449376346
+;; run: ends_ge_s1 -2147483600 -2147483647 100 => i64:934155435048
+;; run: ends_ge_s1 -2147483600 -2147483646 100 => i64:2033667062156
+;; run: ends_ge_s2 -2147483558 -2147483648 100 => i64:-120012123749670
+;; run: ends_ge_s2 -2147483558 -2147483647 100 => i64:934155432014
+;; run: ends_ge_s2 -2147483558 -2147483646 100 => i64:934155432014
+;; run: ends_ge_s2 -2147483557 -2147483648 100 => i64:-118912612118791
+;; run: ends_ge_s2 -2147483557 -2147483647 100 => i64:-118912612118791
+;; run: ends_ge_s2 -2147483557 -2147483646 100 => i64:2033667060168
+;; run: ends_ge_s2 -2147483556 -2147483648 100 => i64:-117813100490832
+;; run: ends_ge_s2 -2147483556 -2147483647 100 => i64:934155433018
+;; run: ends_ge_s2 -2147483556 -2147483646 100 => i64:934155433018
+;; run: ends_ge_s2 -2147483555 -2147483648 100 => i64:-116713588866529
+;; run: ends_ge_s2 -2147483555 -2147483647 100 => i64:-116713588866529
+;; run: ends_ge_s2 -2147483555 -2147483646 100 => i64:2033667061211
+;; run: ends_ge_s2 -2147483554 -2147483648 100 => i64:-115614077236178
+;; run: ends_ge_s2 -2147483554 -2147483647 100 => i64:934155434024
+;; run: ends_ge_s2 -2147483554 -2147483646 100 => i64:934155434024
+;; run: ends_ge_s2 -2147483553 -2147483648 100 => i64:-114514565610075
+;; run: ends_ge_s2 -2147483553 -2147483647 100 => i64:-114514565610075
+;; run: ends_ge_s2 -2147483553 -2147483646 100 => i64:2033667062244
+;; run: ends_ge_s2 -2147483552 -2147483648 100 => i64:-113415053981564
+;; run: ends_ge_s2 -2147483552 -2147483647 100 => i64:934155435024
+;; run: ends_ge_s2 -2147483552 -2147483646 100 => i64:934155435024
+;; run: ends_ge_s2 -2147483551 -2147483648 100 => i64:-112315542349621
+;; run: ends_ge_s2 -2147483551 -2147483647 100 => i64:-112315542349621
+;; run: ends_ge_s2 -2147483551 -2147483646 100 => i64:2033667063283
+;; run: ends_gt_u1 45 0 100 => i64:45155
+;; run: ends_gt_u1 45 1 100 => i64:1099511672265
+;; run: ends_gt_u1 45 2 100 => i64:2199023299574
+;; run: ends_gt_u1 46 0 100 => i64:46161
+;; run: ends_gt_u1 46 1 100 => i64:1099511673307
+;; run: ends_gt_u1 46 2 100 => i64:2199023300376
+;; run: ends_gt_u1 47 0 100 => i64:47168
+;; run: ends_gt_u1 47 1 100 => i64:1099511674340
+;; run: ends_gt_u1 47 2 100 => i64:2199023301387
+;; run: ends_gt_u1 48 0 100 => i64:48168
+;; run: ends_gt_u1 48 1 100 => i64:1099511675276
+;; run: ends_gt_u1 48 2 100 => i64:2199023302451
+;; run: ends_gt_u2 90 0 100 => i64:45134
+;; run: ends_gt_u2 90 1 100 => i64:45134
+;; run: ends_gt_u2 90 2 100 => i64:2199023300354
+;; run: ends_gt_u2 91 0 100 => i64:-117978456731911
+;; run: ends_gt_u2 91 1 100 => i64:1099511673288
+;; run: ends_gt_u2 91 2 100 => i64:1099511673288
+;; run: ends_gt_u2 92 0 100 => i64:46138
+;; run: ends_gt_u2 92 1 100 => i64:46138
+;; run: ends_gt_u2 92 2 100 => i64:2199023301430
+;; run: ends_gt_u2 93 0 100 => i64:-115779433479649
+;; run: ends_gt_u2 93 1 100 => i64:1099511674331
+;; run: ends_gt_u2 93 2 100 => i64:1099511674331
+;; run: ends_gt_u2 94 0 100 => i64:47144
+;; run: ends_gt_u2 94 1 100 => i64:47144
+;; run: ends_gt_u2 94 2 100 => i64:2199023302488
+;; run: ends_gt_u2 95 0 100 => i64:-113580410223195
+;; run: ends_gt_u2 95 1 100 => i64:1099511675364
+;; run: ends_gt_u2 95 2 100 => i64:1099511675364
+;; run: ends_gt_u2 96 0 100 => i64:48144
+;; run: ends_gt_u2 96 1 100 => i64:48144
+;; run: ends_gt_u2 96 2 100 => i64:2199023303488
+;; run: ends_gt_u2 97 0 100 => i64:-111381386962741
+;; run: ends_gt_u2 97 1 100 => i64:1099511676403
+;; run: ends_gt_u2 97 2 100 => i64:1099511676403
+;; run: ends_ge_u1 45 0 100 => i64:-58604828875403
+;; run: ends_ge_u1 45 1 100 => i64:45155
+;; run: ends_ge_u1 45 2 100 => i64:1099511672265
+;; run: ends_ge_u1 46 0 100 => i64:-57505317245892
+;; run: ends_ge_u1 46 1 100 => i64:46161
+;; run: ends_ge_u1 46 2 100 => i64:1099511673307
+;; run: ends_ge_u1 47 0 100 => i64:-56405805617673
+;; run: ends_ge_u1 47 1 100 => i64:47168
+;; run: ends_ge_u1 47 2 100 => i64:1099511674340
+;; run: ends_ge_u1 48 0 100 => i64:-55306293989466
+;; run: ends_ge_u1 48 1 100 => i64:48168
+;; run: ends_ge_u1 48 2 100 => i64:1099511675276
+;; run: ends_ge_u2 90 0 100 => i64:-119077968362790
+;; run: ends_ge_u2 90 1 100 => i64:45134
+;; run: ends_ge_u2 90 2 100 => i64:45134
+;; run: ends_ge_u2 91 0 100 => i64:-117978456731911
+;; run: ends_ge_u2 91 1 100 => i64:-117978456731911
+;; run: ends_ge_u2 91 2 100 => i64:1099511673288
+;; run: ends_ge_u2 92 0 100 => i64:-116878945103952
+;; run: ends_ge_u2 92 1 100 => i64:46138
+;; run: ends_ge_u2 92 2 100 => i64:46138
+;; run: ends_ge_u2 93 0 100 => i64:-115779433479649
+;; run: ends_ge_u2 93 1 100 => i64:-115779433479649
+;; run: ends_ge_u2 93 2 100 => i64:1099511674331
+;; run: ends_ge_u2 94 0 100 => i64:-114679921849298
+;; run: ends_ge_u2 94 1 100 => i64:47144
+;; run: ends_ge_u2 94 2 100 => i64:47144
+;; run: ends_ge_u2 95 0 100 => i64:-113580410223195
+;; run: ends_ge_u2 95 1 100 => i64:-113580410223195
+;; run: ends_ge_u2 95 2 100 => i64:1099511675364
+;; run: ends_ge_u2 96 0 100 => i64:-112480898594684
+;; run: ends_ge_u2 96 1 100 => i64:48144
+;; run: ends_ge_u2 96 2 100 => i64:48144
+;; run: ends_ge_u2 97 0 100 => i64:-111381386962741
+;; run: ends_ge_u2 97 1 100 => i64:-111381386962741
+;; run: ends_ge_u2 97 2 100 => i64:1099511676403
 (module
   (type $i32 (array (mut i32)))
   (type $i8 (array (mut i8)))
@@ -5250,4 +5539,116 @@
         (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
       (return (call $mix (call $two (local.get $s) (i64.extend_i32_u (local.get $i))) (i64.extend_i32_u (i32.reinterpret_f32 (local.get $w))))))
     (call $mix (call $two (local.get $s) (i64.extend_i32_s (local.get $i))) (i64.extend_i32_u (i32.reinterpret_f32 (local.get $w)))))
+  (func (export "ends_lt_s1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_lt_s2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_le_s1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.le_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_le_s2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.le_s (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_lt_u1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_lt_u2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_le_u1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.le_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_le_u2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.le_u (local.tee $i (i32.add (local.get $i) (i32.const 2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_gt_s1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.gt_s (local.tee $i (i32.add (local.get $i) (i32.const -1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_gt_s2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.gt_s (local.tee $i (i32.add (local.get $i) (i32.const -2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_ge_s1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.ge_s (local.tee $i (i32.add (local.get $i) (i32.const -1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_ge_s2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.ge_s (local.tee $i (i32.add (local.get $i) (i32.const -2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_gt_u1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.gt_u (local.tee $i (i32.add (local.get $i) (i32.const -1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_gt_u2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.gt_u (local.tee $i (i32.add (local.get $i) (i32.const -2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_ge_u1") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.ge_u (local.tee $i (i32.add (local.get $i) (i32.const -1))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+  (func (export "ends_ge_u2") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.ge_u (local.tee $i (i32.add (local.get $i) (i32.const -2))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
 )

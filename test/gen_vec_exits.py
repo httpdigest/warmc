@@ -669,6 +669,30 @@ OWN += "".join("""  (func (export "%s") (param $n i32) (param $y i32) (result i6
       (return (call $mix (call $two (local.get $s) (i64.extend_i32_u (local.get $i))) %s)))
     (call $mix (call $two (local.get $s) (i64.extend_i32_s (local.get $i))) %s))
 """ % (nm, more, "floats" if nm == "made_f32" else "reset", work, end or "(i64.const 1)", end or "(i64.const 2)") for nm, more, work, end in MADE)
+# a loop that goes on by each relation, by steps of one and of two, to the end
+# of its numbers and past it, where it goes on from the other one: only the test
+# of a second counter ends it.  From every place there is before a full vector,
+# as behind the last one nothing asks the relation again
+ENDS = []
+for rel, top, steps in (("lt_s", 2 ** 31 - 1, (1, 2)), ("le_s", 2 ** 31 - 1, (1, 2)), ("lt_u", 2 ** 32 - 1, (1, 2)), ("le_u", 2 ** 32 - 1, (1, 2)),
+                        ("gt_s", 2 ** 31, (-1, -2)), ("ge_s", 2 ** 31, (-1, -2)), ("gt_u", 0, (-1, -2)), ("ge_u", 0, (-1, -2))):
+    for by in steps:
+        nm = "ends_%s%d" % (rel, abs(by))
+        ENDS.append((nm, top, by))
+        OWN += """  (func (export "%s") (param $i i32) (param $n i32) (param $y i32) (result i64) (local $c i32) (local $s i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_s (local.get $c) (local.get $y)))
+      (local.set $s (i32.add (local.get $s) (i32.and (local.get $i) (i32.const 7))))
+      (local.set $c (i32.add (local.get $c) (i32.const 1)))
+      (br_if $l (i32.%s (local.tee $i (i32.add (local.get $i) (i32.const %d))) (local.get $n)))))
+    (call $two (i32.add (local.get $s) (i32.mul (local.get $c) (i32.const 1000))) (i64.extend_i32_u (local.get $i))))
+""" % (nm, rel, by)
+
+
+def signed(v):
+    return (v + 2 ** 31) % 2 ** 32 - 2 ** 31
+
+
 OWN_RUNS = ([("rows", 70, y, z) for y, z in ((90, 90), (70, 90), (90, 60), (40, 45), (0, 9))]
             + [("sums", 70, y, z) for y, z in ((90, 90), (70, 90), (81, 90), (90, 60), (90, 81), (40, 45), (0, 9), (77, 77))]
             + [(nm, n, y) for nm in ("asym", "asym_side", "which") for n, y in ((70, 90), (70, 70), (70, 69), (64, 64), (70, 33), (70, 0), (1, 1))]
@@ -682,7 +706,9 @@ OWN_RUNS = ([("rows", 70, y, z) for y, z in ((90, 90), (70, 90), (90, 60), (40, 
             + [("caught_end", n, y, k) for n, y in ((70, 90), (64, 90), (64, 64), (70, 41)) for k in (n, -1)]
             + [(nm, n, y, w) for nm, ws in (("led", (0, 1, 2)), ("led_end", (0, 1))) for n, y in ((70, 90), (70, 39), (70, 0)) for w in ws]
             + [("chain", n, y, z) for n, y in ((40, 90), (32, 9), (50, 50)) for z in (200, 71, 0)]
-            + [(nm, n, y) for nm, *_ in MADE for n, y in ((70, 90), (64, 64), (70, 37), (70, 0))])
+            + [(nm, n, y) for nm, *_ in MADE for n, y in ((70, 90), (64, 64), (70, 37), (70, 0))]
+            + [(nm, signed(top - by * 45 - d * (by // abs(by))), signed(top - short * (by // abs(by))), 100)
+               for nm, top, by in ENDS for d in range(4 * abs(by)) for short in (0, 1, 2)])
 
 HEAD = """;; Vectorised loops that tests in the body leave (opt.c vectorize_one:
 ;; v_exit_tests, v_test_rounds, v_past): as many rounds of vectors as every
@@ -722,6 +748,7 @@ HEAD = """;; Vectorised loops that tests in the body leave (opt.c vectorize_one:
 ;;   caught*     calls that throw beside the loop, to a handler that reads its values
 ;;   led*        the blocks past the loop, led to from ahead of it as well
 ;;   chain       a loop that goes on from where another came to
+;;   ends_*      to the ends of the numbers a counter has, and past them
 ;;   made_*      what is made of the elements: sums, wider ones and of floats
 ;;               (-O3), a dot product, the least, and where it stands
 ;;

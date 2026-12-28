@@ -81,7 +81,7 @@
 ;;   sortrec    an insertion sort of the records in a copy, by that order:
 ;;             the comparator in its inner loop is a cmp, an sbcs and a branch
 ;;
-;; stats -O2 a64: lex_sbcs=52 ccmp_chains=4
+;; stats -O2 a64: lex_sbcs=52 ccmp_chains=3
 ;; shape: four \bsbcs\b=1
 ;; shape: four \bcmp\b=1
 ;; shape: four \bcset\b=1

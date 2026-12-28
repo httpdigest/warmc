@@ -26063,33 +26063,47 @@ static uint32_t v_log2(uint64_t x) {
   return n;
 }
 
-/* Emits into gb the runtime count of U-wide rounds for a counted loop whose
-   step is the constant K: how many full U-iteration groups run before
-   the last 1..U iterations, i.e. cnt = (T-1) >> log2(U) with T the exact
-   iteration count derived from |bound - q0|.  *ok_out accumulates every
-   safety term (an NE bound off the step grid, no headroom for the final
-   increment, a zero cnt) -- when it is false the caller must branch to the
-   untouched original loop, which is also what finishes the last 1..U
-   iterations when it is true.  Shared by the vectorizer (U = lanes) and
-   the unroller's guarded form (U = unroll factor); rel is the normalized
-   continue-relation, down the normalized direction, and bound REF_NONE
-   means an implicit zero.  With whole the count is of every full group,
-   T >> log2(U), for a caller that can leave past the loop when no
-   iteration is left over; *T_out, if asked for, is then T itself.  A step
-   that is not a power of two divides instead of shifting: a loop LLVM
-   unrolled by three walks its array 12 or 24 bytes at a time.  lim are nlim
-   numbers of iterations more, of type ct, none of which the groups may
-   pass. */
 /* D >> ks, its shift amount made even when it is zero, as it always was */
 static Ref gt_shr(IrFunc *f, uint32_t gb, ValType ct, Ref D, uint32_t ks) {
   Ref sh = ir_emit(f, gb, I_CONST, ct, NULL, 0, ks, 0);
   return ks ? vemit(f, gb, I_SHRU, ct, D, sh, 0, 0) : D;
 }
 
+/* cnt >= least, which is not 0 */
+static Ref guard_least(IrFunc *f, uint32_t gb, ValType ct, Ref cnt, uint32_t least) {
+  Ref n = ir_emit(f, gb, I_CONST, ct, NULL, 0, least > 1 ? least : 0, 0);
+  return vemit(f, gb, least > 1 ? I_GEU : I_NE, VT_I32, cnt, n, 0, 0);
+}
+
+/* cnt groups come to a number of iterations that 32 bits hold */
+static Ref guard_fits(IrFunc *f, uint32_t gb, ValType ct, Ref cnt, Ref ok) {
+  if (ct != VT_I64) return ok;
+  Ref cap = ir_emit(f, gb, I_CONST, ct, NULL, 0, 0x0fffffffull, 0);
+  Ref fits = vemit(f, gb, I_LEU, VT_I32, cnt, cap, 0, 0);
+  return ok == REF_NONE ? fits : vemit(f, gb, I_AND, VT_I32, ok, fits, 0, 0);
+}
+
+/* Emits into gb the runtime count of U-wide rounds for a counted loop whose
+   step is the constant K: how many full U-iteration groups run before
+   the last 1..U iterations, i.e. cnt = (T-1) >> log2(U) with T the exact
+   iteration count derived from |bound - q0|.  *ok_out accumulates every
+   safety term (an NE bound off the step grid, no headroom for the final
+   increment, fewer groups than least) -- when it is false the caller must
+   branch to the untouched original loop, which is also what finishes the
+   last 1..U iterations when it is true; whether the groups are too many the
+   caller asks by guard_fits.  Shared by the vectorizer (U = lanes) and
+   the unroller's guarded form (U = unroll factor); rel is the normalized
+   continue-relation, down the normalized direction, and bound REF_NONE
+   means an implicit zero.  With whole the count is of every full group,
+   T >> log2(U), for a caller that can leave past the loop when no
+   iteration is left over.  *M_out, if asked for, is the iterations the groups
+   are made of, T or T-1.  A step that is not a power of two divides instead
+   of shifting: a loop LLVM unrolled by three walks its array 12 or 24 bytes
+   at a time. */
 static Ref guard_trip_count(IrFunc *f, uint32_t gb, ValType ct, IrOp rel,
                             uint64_t K, bool down, Ref q0, Ref bound,
                             bool clone_bound, uint32_t U, bool whole,
-                            const Ref *lim, uint32_t nlim, Ref *T_out, Ref *ok_out) {
+                            uint32_t least, Ref *M_out, Ref *ok_out) {
   uint32_t cbits = ct == VT_I64 ? 64 : 32;
   uint32_t ks = v_log2(K), us = v_log2(U);
   Ref zero = ir_emit(f, gb, I_CONST, ct, NULL, 0, 0, 0);
@@ -26123,19 +26137,17 @@ static Ref guard_trip_count(IrFunc *f, uint32_t gb, ValType ct, IrOp rel,
     bool sgn = (rel == I_LTS || rel == I_LES || rel == I_GTS || rel == I_GES);
     bool incl = (rel == I_LEU || rel == I_LES || rel == I_GEU || rel == I_GES);
 
-    Ref cap, room;
-    if (!down) {
-      uint64_t top = sgn ? ((1ull << (cbits - 1)) - 1 - K) : (cmask - K);
-      cap = ir_emit(f, gb, I_CONST, ct, NULL, 0, top & cmask, 0);
-      room = vemit(f, gb, sgn ? I_LES : I_LEU, VT_I32, N, cap, 0, 0);
-      ok = vemit(f, gb, sgn ? I_GTS : I_GTU, VT_I32, N, q0, 0, 0);
-    } else {
-      uint64_t bot = sgn ? ((1ull << (cbits - 1)) + K) : K;
-      cap = ir_emit(f, gb, I_CONST, ct, NULL, 0, bot & cmask, 0);
-      room = vemit(f, gb, sgn ? I_GES : I_GEU, VT_I32, N, cap, 0, 0);
-      ok = vemit(f, gb, sgn ? I_GTS : I_GTU, VT_I32, q0, N, 0, 0);
+    ok = vemit(f, gb, sgn ? I_GTS : I_GTU, VT_I32, down ? q0 : N, down ? N : q0, 0, 0);
+    /* The last step may go past the bound, and there must be numbers left
+       for it to; one by one the counter comes to the bound itself, and no
+       further. */
+    if (K > 1 || incl) {
+      uint64_t end = down ? (sgn ? (1ull << (cbits - 1)) + K : K)
+                          : (sgn ? (1ull << (cbits - 1)) - 1 - K : cmask - K);
+      Ref cap = ir_emit(f, gb, I_CONST, ct, NULL, 0, end & cmask, 0);
+      Ref room = vemit(f, gb, down ? (sgn ? I_GES : I_GEU) : sgn ? I_LES : I_LEU, VT_I32, N, cap, 0, 0);
+      ok = vemit(f, gb, I_AND, VT_I32, ok, room, 0, 0);
     }
-    ok = vemit(f, gb, I_AND, VT_I32, ok, room, 0, 0);
     Ref quo = GT_QUO();
     if (incl) {
 
@@ -26151,20 +26163,9 @@ static Ref guard_trip_count(IrFunc *f, uint32_t gb, ValType ct, IrOp rel,
   }
 
   Ref M = whole ? T : vemit(f, gb, I_SUB, ct, T, one, 0, 0);
-  for (uint32_t i = 0; i < nlim; i++)
-    M = vemit3(f, gb, I_SELECT, ct, lim[i], M, vemit(f, gb, I_LTU, VT_I32, lim[i], M, 0, 0), 0, 0);
-  Ref ush = ir_emit(f, gb, I_CONST, ct, NULL, 0, us, 0);
-  Ref cnt = us ? vemit(f, gb, I_SHRU, ct, M, ush, 0, 0) : M;
-  Ref cntnz = vemit(f, gb, I_NE, VT_I32, cnt, zero, 0, 0);
-  ok = vemit(f, gb, I_AND, VT_I32, ok, cntnz, 0, 0);
-
-  if (ct == VT_I64) {
-    Ref cap = ir_emit(f, gb, I_CONST, ct, NULL, 0, 0x0fffffffull, 0);
-    ok = vemit(f, gb, I_AND, VT_I32, ok,
-               vemit(f, gb, I_LEU, VT_I32, cnt, cap, 0, 0), 0, 0);
-  }
-  *ok_out = ok;
-  if (T_out) *T_out = T;
+  Ref cnt = gt_shr(f, gb, ct, M, us);
+  *ok_out = vemit(f, gb, I_AND, VT_I32, ok, guard_least(f, gb, ct, cnt, least), 0, 0);
+  if (M_out) *M_out = M;
   return cnt;
 #undef GT_REM
 #undef GT_QUO
@@ -27840,48 +27841,53 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   if (prestep) bound = ir_emit(f, vguard, I_CONST, ct, NULL, 0, pre_bound, 0);
   uint32_t us = v_log2(U);
   Ref q0 = iventry[tp];
-  /* the rounds the body's tests let pass, in the counter's type: of a test
-     in 64 bits beside an i32 counter the low 32, which are no more of them */
-  Ref lim[VEC_MAX_TEST], okt = REF_NONE;
+  const uint32_t least = refs ? VEC_LEAST_REFS : 1;
+  Ref ok, T;
+  Ref cnt = guard_trip_count(f, vguard, ct, rel, K, down, q0, bound,
+                             clone_bound, U, skip, least, &T, &ok);
+
+  /* So far what a loop too short for the vectors comes to; one that is not
+     goes on to what the body's tests let pass, where the groups start and
+     whether they lie apart, twenty instructions and more, in a block of its
+     own.  (Java's sort merges runs of one and two numbers by the thousand,
+     each merge with a copy of the one or two left over, and Kotlin's lists
+     clear the one place an element leaves with a loop that tests its
+     bounds.) */
+  const uint32_t vcount = vguard;
+  const Ref okcount = ok;
+  vguard = ctx.vguard = ir_new_block(f);
+  h = &f->blocks[hb];
+  ok = REF_NONE;
+
+  /* The rounds the body's tests let pass, which the groups may not go
+     beyond, in the counter's type: of a test in 64 bits beside an i32 counter
+     the low 32, which are no more of them. */
   uint32_t nlim = 0;
+  Ref M = T;
   for (uint32_t i = 0; i < ntest; i++) {
     const VTest *t = &test[i];
     bool walks = t->ivx == tp && t->base == REF_NONE && t->cf == 1 && !t->of && t->t == ct &&
                  (rel == I_LTS || rel == I_LES || rel == I_GTS || rel == I_GES);
-    Ref n = v_test_rounds(f, vguard, t, iventry[t->ivx], walks, &okt);
+    Ref n = v_test_rounds(f, vguard, t, iventry[t->ivx], walks, &ok);
     if (n == REF_NONE) continue;
     if (t->t == VT_I32 && ct == VT_I64) {
       n = vemit(f, vguard, I_EXTENDU, VT_I64, n, REF_NONE, 0, 0);
     } else if (t->t == VT_I64 && ct == VT_I32) {
       n = vemit(f, vguard, I_WRAP, VT_I32, n, REF_NONE, 0, 0);
     }
-    lim[nlim++] = n;
+    M = vemit3(f, vguard, I_SELECT, ct, n, M, vemit(f, vguard, I_LTU, VT_I32, n, M, 0, 0), 0, 0);
+    nlim++;
   }
-  Ref ok, T;
-  Ref cnt = guard_trip_count(f, vguard, ct, rel, K, down, q0, bound,
-                             clone_bound, U, skip, lim, nlim, &T, &ok);
-  if (okt != REF_NONE) ok = vemit(f, vguard, I_AND, VT_I32, ok, okt, 0, 0);
-  if (refs)
-    ok = vemit(f, vguard, I_AND, VT_I32, ok,
-               vemit(f, vguard, I_GEU, VT_I32, cnt,
-                     ir_emit(f, vguard, I_CONST, ct, NULL, 0, VEC_LEAST_REFS, 0), 0, 0), 0, 0);
+  if (nlim) {
+    cnt = gt_shr(f, vguard, ct, M, us);
+    ok = v_both(f, vguard, ok, guard_least(f, vguard, ct, cnt, least));
+  }
+  ok = guard_fits(f, vguard, ct, cnt, ok);
   if (npay) {
     /* at most 2^24 vector iterations, so a position stays below 2^28 */
     Ref cap = ir_emit(f, vguard, I_CONST, ct, NULL, 0, 0x00ffffffu, 0);
-    ok = vemit(f, vguard, I_AND, VT_I32, ok,
-               vemit(f, vguard, I_LEU, VT_I32, cnt, cap, 0, 0), 0, 0);
+    ok = v_both(f, vguard, ok, vemit(f, vguard, I_LEU, VT_I32, cnt, cap, 0, 0));
   }
-
-  /* So far what a loop too short for the vectors comes to; one that is not
-     goes on to where the groups start and whether they lie apart, twenty
-     instructions and more, in a block of its own.  (Java's sort merges runs
-     of one and two numbers by the thousand, each merge with a copy of the
-     one or two left over.) */
-  const uint32_t vcount = vguard;
-  const Ref okcount = ok;
-  vguard = ctx.vguard = ir_new_block(f);
-  h = &f->blocks[hb];
-  ok = REF_NONE;
 
   Ref cnt32 = ct == VT_I64 ? vemit(f, vguard, I_WRAP, VT_I32, cnt, REF_NONE, 0, 0) : cnt;
   Ref cnt64 = ct == VT_I64 ? cnt
@@ -30784,7 +30790,8 @@ static bool unroll_one(IrFunc *f, uint32_t hb, Ref *fixmap, uint32_t *cycleid,
                                bound,
                                bound != REF_NONE &&
                                    unr_in_cycle(f, cyc, ncyc, bound),
-                               uk, false, NULL, 0, NULL, &ok);
+                               uk, false, 1, NULL, &ok);
+    ok = guard_fits(f, uguard, ct, cnt, ok);
 
     Ref bpar[17];
     for (uint32_t p = 0; p < np; p++)

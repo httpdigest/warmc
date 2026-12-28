@@ -1,14 +1,16 @@
 """Vector loops with tests in them that leave the loop, a[i]'s bounds check
 or a second end (opt.c v_exit_tests, v_first, v_test_rounds,
-guard_trip_count's limits, v_past, vectorize_one's guard and leftover): which
-tests can be counted, how many rounds each lets pass, what is read past the
-loop, and which arrays may be null.  Killed by test/cases_opt/vec_exits.wat's
+guard_trip_count, v_past, vectorize_one's guard and leftover): which tests can
+be counted, how many rounds each lets pass, what is asked of a loop that ends
+where its counter's numbers do, what is read past the loop, and which arrays
+may be null.  Killed by test/cases_opt/vec_exits.wat's
 answers and its count of vectorised loops, by rot_shared.wat's of rotated ones,
 and by the code of vec_guards.wat.
 
 Which loops are turned round for it is in rot_shared.py."""
 O = 'src/opt.c'
-def m(old, new): return (O, [(old, new)])
+def m(*texts): return (O, list(zip(texts[::2], texts[1::2])))
+ROOM = '    if (K > 1 || incl) {\n'
 SAME = '''        if (o->rel == T.rel && o->base == T.base && o->cf == T.cf && o->of == T.of &&
             o->ivx == p && o->t == T.t && same_y)
 '''
@@ -53,10 +55,18 @@ M = {
  'backwards': m('  Ref room = vemit(f, gb, I_SUB, t, up ? y : e, up ? e : y, 0, 0);\n', '  Ref room = vemit(f, gb, I_SUB, t, y, e, 0, 0);\n'),
  'steps_of_one': m('  if (D > 1) room = vemit(f, gb, I_SHRU, t, room, lg, 0, 0);\n', '  (void)lg;\n'),
  # ---- the guard
- 'limit_none': m('    lim[nlim++] = n;\n', '    (void)n;\n'),
- 'limit_most': m('vemit(f, gb, I_LTU, VT_I32, lim[i], M, 0, 0), 0, 0);\n  Ref ush', 'vemit(f, gb, I_GTU, VT_I32, lim[i], M, 0, 0), 0, 0);\n  Ref ush'),
+ 'limit_none': m('    M = vemit3(f, vguard, I_SELECT, ct, n, M, vemit(f, vguard, I_LTU, VT_I32, n, M, 0, 0), 0, 0);\n', '    (void)n;\n'),
+ 'limit_most': m('n, M, vemit(f, vguard, I_LTU, VT_I32, n, M, 0, 0), 0, 0);\n', 'n, M, vemit(f, vguard, I_GTU, VT_I32, n, M, 0, 0), 0, 0);\n'),
+ 'limit_unasked': m('    ok = v_both(f, vguard, ok, guard_least(f, vguard, ct, cnt, least));\n', ''),
+ 'limit_first': m('    cnt = gt_shr(f, vguard, ct, M, us);\n', ''),
  'limit_signed': m('      n = vemit(f, vguard, I_EXTENDU, VT_I64, n, REF_NONE, 0, 0);\n    } else if (t->t', '      n = vemit(f, vguard, I_EXTENDS, VT_I64, n, REF_NONE, 0, 0);\n    } else if (t->t'),
- 'tests_unread': m('  if (okt != REF_NONE) ok = vemit(f, vguard, I_AND, VT_I32, ok, okt, 0, 0);\n', ''),
+ 'tests_unread': m('iventry[t->ivx], walks, &ok);\n    if (n == REF_NONE) continue;\n', 'iventry[t->ivx], walks, &ok);\n    ok = REF_NONE;\n    if (n == REF_NONE) continue;\n'),
+ 'tests_ahead': m('  vguard = ctx.vguard = ir_new_block(f);\n  h = &f->blocks[hb];\n  ok = REF_NONE;\n\n  /* The rounds', '  ok = REF_NONE;\n\n  /* The rounds',
+                  '  ok = guard_fits(f, vguard, ct, cnt, ok);\n  if (npay) {\n', '  ok = guard_fits(f, vguard, ct, cnt, ok);\n  vguard = ctx.vguard = ir_new_block(f);\n  h = &f->blocks[hb];\n  if (npay) {\n'),
+ 'room_none': m(ROOM, '    if (0) {\n'),
+ 'room_steps': m(ROOM, '    if (incl) {\n'),
+ 'room_incl': m(ROOM, '    if (K > 1) {\n'),
+ 'room_always': m(ROOM, '    if (1) {\n'),
  'walks_any': m('    bool walks = t->ivx == tp && t->base == REF_NONE && t->cf == 1 && !t->of && t->t == ct &&\n',
                 '    bool walks = t->ivx == tp &&\n'),
  'left_none': m('    if (U == 1 && !nlim) {\n', '    if (U == 1) {\n'),
