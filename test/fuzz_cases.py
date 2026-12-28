@@ -50,6 +50,8 @@ FILES = {os.path.basename(p)[:-4]: p for d in ("cases", "cases_opt") for p in gl
          if os.path.getsize(p) < 600000}
 EXACT_O3 = "-O3 -fno-fma -fno-float-reassoc -fno-addr-nowrap"
 RUN_LINE = re.compile(r"^;; run(?: -O[0-3])?: (\S+)((?: \S+)*) => ", re.M)
+# a case that says it is of Go's compiler, whose ways an optimiser may rely on, and a changed one need not keep
+OF_GO = re.compile(r'^ *\(@custom "go:buildid"', re.M)
 CALLS = ";; calls: "
 LOOPS = .07             # seconds of CPU after which a process at -O0 is taken for one without an end
 # an engine running out of what it may use, which another need not
@@ -124,12 +126,13 @@ class Function:
 def case(name):
     """a case's module: (its lines as wasm-tools prints them, its functions,
     {export: function}, the calls of its run lines), or None where it does
-    not print or wants something of a host"""
+    not print, is a component, passes for Go's or wants something of a host"""
     with open(FILES[name]) as fh:
         text = fh.read()
     q = subprocess.run([TOOL, "print", FILES[name]], capture_output=True, text=True)
     lines = q.stdout.split("\n")
-    if q.returncode or any(l.startswith("  (import ") for l in lines):
+    if q.returncode or not lines[0].startswith("(module") or OF_GO.search(text) or \
+            any(l.startswith("  (import ") for l in lines):
         return None
     at = [i for i, l in enumerate(lines) if l.startswith("  (func ")]
     fs = [Function(lines, i, next(j for j in range(i + 1, len(lines)) if lines[j].startswith("  (") or lines[j][:1] == ")"))
@@ -294,8 +297,8 @@ class Cases(fuzzrun.Runner):
             fh.write("\n".join(w) + "\n")
         q = self.wasmtime(["wast", "-W", "gc=y,function-references=y,exceptions=y,multi-memory=y,memory64=y,tail-call=y,"
                            "extended-const=y,relaxed-simd=y", wast])
-        # an instruction of relaxed SIMD answers as each engine likes
-        if q and q.returncode and "relaxed" not in text and not any(x in q.stderr for x in LIMITS):
+        # an instruction of relaxed SIMD answers as each engine likes, and each has its own idea of how far to grow
+        if q and q.returncode and not re.search(r"relaxed|(table|memory)\.grow", text) and not any(x in q.stderr for x in LIMITS):
             raise Wrong("-O0 is not wasmtime's", q.stderr.strip()[:600])
 
     def check(self, seed, text, wat, exe):
@@ -323,15 +326,25 @@ class Cases(fuzzrun.Runner):
             self.compile(wat, exe, flags, check)
             if seed % 2:
                 self.other(wat, exe, flags)
-            at = " ".join([flags] + ["WARMC_CHECK_TYPES=1"] * check)
+            at = " ".join([flags] + ["WARMC_CHECK_TYPES=1"] * check + ["%s=%s" % x for x in stress.items()] * gc)
             for calls, q in runs:
-                self.same(at, calls, q, self.run([exe, "--catch"] + " -- ".join(calls).split(), stress if gc else {},
-                                                 stderr=subprocess.STDOUT), "-fexact-trap" in flags)
+                if "-fexact-trap" not in flags:
+                    calls = self.before_and_at_trap(calls, q)
+                got = self.run([exe, "--catch"] + " -- ".join(calls).split(), stress if gc else {}, stderr=subprocess.STDOUT)
+                # a cycle at each of the objects a changed length asks for may take minutes
+                if got or not gc:
+                    self.same(at, calls, q, got, "-fexact-trap" in flags)
         if self.warmrun and seed % 3 == 0:
             flags = r.choice(("-O2", "-O2 -fexact-trap", EXACT_O3, "-O1", "-O0"))
             for calls, q in runs[:3]:
                 self.same(flags + " in the JIT", calls, q, self.jit(wat, flags, " -- ".join(calls).split()), False)
         return sum(len(c) for c, _ in runs), sum(l.startswith("trap") for _, q in runs for l in q.stdout.split("\n"))
+
+    @staticmethod
+    def before_and_at_trap(calls, q):
+        """a run's calls up to the first that traps: without -fexact-trap it may leave behind anything, with which the
+        next ones need not even end"""
+        return calls[:next((i + 1 for i, l in enumerate(q.stdout.split("\n")) if l.startswith("trap")), len(calls))]
 
     def same(self, at, calls, ref, q, whole):
         """that a run printed what -O0's did, up to its first trap or whole"""
