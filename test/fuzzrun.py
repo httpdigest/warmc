@@ -1,6 +1,6 @@
-"""What test/fuzz_gc.py, test/fuzz_loops.py and test/fuzz_ways.py share: a
-seed's module compiled several ways, the answers of its programs held against
-the first's, and the command line around that.
+"""What test/fuzz_gc.py, test/fuzz_loops.py, test/fuzz_ways.py and
+test/fuzz_exits.py share: a seed's module compiled several ways, the answers of
+its programs held against the first's, and the command line around that.
 
 Limits are of CPU time (hostbuild.run_program): a run has as many jobs as the
 machine has cores, and is seldom the only work there.
@@ -35,11 +35,11 @@ class Runner:
         self.a = a
         self.warmc = [hostbuild.exe(os.path.join(a.build, "warmc"))] + hostbuild.host_flags(a.build)
 
-    def compile(self, wat, exe, flags, check=False):
+    def compile(self, wat, exe, flags, check=False, env={}):
         """with `check`, a program that tests what the optimiser took for
-        granted"""
+        granted; `env`, more of the compiler's environment"""
         at = flags + (" WARMC_CHECK_TYPES=1" if check else "")
-        env = dict(os.environ, WARMC_VERIFY_SSA="1", WARMC_VERIFY_RA="1")
+        env = dict(os.environ, WARMC_VERIFY_SSA="1", WARMC_VERIFY_RA="1", **env)
         env.pop("WARMC_CHECK_TYPES", None)
         if check:
             env["WARMC_CHECK_TYPES"] = "1"
