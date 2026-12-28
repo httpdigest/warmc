@@ -863,10 +863,7 @@ bench-llvm: all simde
 MUTANTS     ?= $(wildcard test/mutants/*.py)
 MUTATE_JOBS ?= 6
 check-mutants: all
-	@rc=0; t=$$(mktemp); for s in $(MUTANTS); do \
-	  echo "--- $$s"; python3 test/mutate.py $$s -j $(MUTATE_JOBS) > $$t || rc=1; \
-	  tail -n +2 $$t | grep -v ':KILL'; \
-	done; rm -f $$t; exit $$rc
+	@python3 test/mutate.py $(MUTANTS) -j $(MUTATE_JOBS) -q
 
 # every triple of passes off and on over the cases, traps and collector, and
 # every pair over the language test corpora (test/run_combos.py)

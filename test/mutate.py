@@ -2,7 +2,7 @@
 or loosened, a bound moved, an operand swapped -- must change what some
 test sees, or the tests do not pin the transform down.
 
-  python3 test/mutate.py SPEC.py [-j J] [NAME ...]
+  python3 test/mutate.py SPEC.py [SPEC.py ...] [-j J] [-q] [--apart] [NAME ...]
   python3 test/mutate.py --check [SPEC.py ...]    # that the specs fit the source
 
 SPEC.py, one per transform under test/mutants, defines
@@ -18,34 +18,41 @@ A mutant replaces each old, which must occur in path exactly once, by its
 new.  The suites run in order, from the repository's root, with BUILD set;
 the first that fails kills the mutant, and one that passes them all
 survives.  Each runs once without a mutant first, and has to pass: one that
-fails as it is would kill them all.  EQUIVALENT names the mutants no test
-can kill because they change nothing a program can see -- each with the
-reason -- which are reported but do not fail the run.  The run fails where
-any other survives, where one does not build, which no suite then sees, where
-an old no longer occurs once in the source as it is now, or where its new is
-the same text -- a spec that makes the one of the other by a str.replace
-finds nothing to replace once the source's lines break elsewhere, and what
-survives then is no mutant.  The last two are all that --check looks at, of
-every spec by default, in a second or two (a row of make check).
+fails as it is would kill them all, and none of its mutants is tried.
+EQUIVALENT names the mutants no test can kill because they change nothing a
+program can see -- each with the reason -- which are reported but do not
+fail the run.  The run fails where any other survives, where one does not
+build, which no suite then sees, where an old no longer occurs once in the
+source as it is now, or where its new is the same text -- a spec that makes
+the one of the other by a str.replace finds nothing to replace once the
+source's lines break elsewhere, and what survives then is no mutant.  The
+last two are all that --check looks at, of every spec by default, in a
+second or two (a row of make check).  -q says nothing of a mutant that is
+killed.
 
-Without rebuilding the world: each of J workers (4 by default) is a
-directory under build/mut, the run's alone until it ends (runs may go side by
-side), with a copy of src/ of its own beside symlinks to
-the rest of the repository and of build/ -- corpora, tools, runtimes, the
-test cache, whose references are keyed by contents and so are as good for
-a mutant's programs as for any -- and builds only warmc there (and what
-TARGETS adds: `jit`, the library, for a mutant of the JIT), without LTO,
-so that a mutant costs one object's compile and a link.  A spec whose
-mutants are of the runtime names rt in SOURCES, which the workers then
-copy as well, and in OWN the runtimes' archives and objects, which they
-build of their own (TARGETS) rather than share the tree's; a later spec
-that does not finds rt/ the tree's again.
-A worker's warmc,
-built, must compile the optimiser's cases (test/cases_opt) to the bytes the
-tree's build/warmc does -- once more after building it all anew -- or the
-run stops: a mutant tried on some other warmc tells nothing.  What a suite
-writes into build/ is the worker's own (OWN): two mutants' programs must
-never meet under one name.  Workers run mutants side by side.
+Without rebuilding the world: all the mutants that lie in functions of src/
+are in one warmc (test/mutweave.py), which is each of them in turn as
+WARMC_MUTANT, the number of one, says -- a setting that goes into every key
+of the caches, as all of them do -- so that a mutant costs its suites and no
+compile.  The others -- a macro, a table, a structure, the runtime's -- and
+all of them with --apart are built one by one, a mutant for one object's
+compile and a link.
+
+Each of J workers (4 by default) is a directory under build/mut, the run's
+alone until it ends (runs may go side by side), with a copy of src/ of its
+own beside symlinks to the rest of the repository and of build/ -- corpora,
+tools, runtimes, the test cache, whose references are keyed by contents and
+so are as good for a mutant's programs as for any -- and builds only warmc
+there (and what TARGETS adds: `jit`, the library, for a mutant of the JIT),
+without LTO.  A spec whose mutants are of the runtime names rt in SOURCES,
+which the workers then copy as well, and in OWN the runtimes' archives and
+objects, which they build of their own (TARGETS) rather than share the
+tree's; a later spec that does not finds rt/ the tree's again.
+A worker's warmc, built, must compile the optimiser's cases (test/cases_opt)
+to the bytes the tree's build/warmc does -- once more after building it all
+anew -- or the run stops: a mutant tried on some other warmc tells nothing.
+What a suite writes into build/ is the worker's own (OWN): two mutants'
+programs must never meet under one name.  Workers run mutants side by side.
 
 A mutant's programs are its own: their runs and rows, kept in the test
 cache, nothing would ask for again, so the suites keep references alone
@@ -57,18 +64,25 @@ import concurrent.futures
 import glob
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+
+import mutweave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WS = os.path.join(ROOT, "build", "mut")
 CFLAGS = ("-std=c11 -O2 -fvisibility=hidden -fno-exceptions -g0 "
           "-Wall -Wextra -Wno-unused-parameter")
+# of a warmc with mutants in it, whose errors all count and warnings do not
+WOVEN = "-std=c11 -O1 -fvisibility=hidden -fno-exceptions -g0 -w -ferror-limit=0"
+ERROR = re.compile(r"^(src/[^:\n]+):(\d+):\d+: (?:fatal )?(error: .*)$", re.M)
 TRIM_PID = os.path.join(ROOT, "build", ".cache-trim.pid")
 OWN = {"obj", "warmc", "testrun", "checklogs", "obj-asan", "obj-tsan", "warmc.dSYM", "mut",
        "gobench", "rsbench", "cbench", "zigbench", "hsbench", "asbench", "cppbench",
@@ -89,10 +103,11 @@ def sh(cmd, cwd, env=None, t=900):
         return -9, "TIMEOUT"
 
 
-def sync(src, dst):
-    """dst's files made src's: one that differs copied with the time now, so
-    that make compiles it again.  Not a copy that keeps src's times: a
-    worker's last mutant, written back after its suites, is compiled back
+def sync(src, dst, over, name):
+    """dst's files made src's, but those over has a text for, by their names
+    from the root (name: src's): one that differs is written with the time
+    now, so that make compiles it again.  Not a copy that keeps src's times:
+    a worker's last mutant, written back after its suites, is compiled back
     only by the next mutant's make -- a copy dated as the tree's file, older
     than that mutant's object, left the next run's worker built with it,
     and every mutant of that run killed or not by the leftover one."""
@@ -103,12 +118,15 @@ def sync(src, dst):
             p = os.path.join(dst, e)
             shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
     for e in want:
-        a, b = os.path.join(src, e), os.path.join(dst, e)
+        a, b, n = os.path.join(src, e), os.path.join(dst, e), name + "/" + e
         if os.path.isdir(a):
-            sync(a, b)
+            sync(a, b, over, n)
             continue
-        with open(a, "rb") as f:
-            data = f.read()
+        if n in over:
+            data = over[n].encode()
+        else:
+            with open(a, "rb") as f:
+                data = f.read()
         try:
             with open(b, "rb") as f:
                 if f.read() == data:
@@ -121,16 +139,16 @@ def sync(src, dst):
 
 def objects(warmc, mods):
     """The digest of what warmc compiles the modules to, at -O2"""
-    h = hashlib.sha256()
-    tmp = os.path.join(WS, "check-%d.o" % abs(hash(warmc)))
-    for m in mods:
-        r = subprocess.run([warmc, "-O2", "-c", "-o", tmp, m], capture_output=True)
-        h.update(b"%d" % r.returncode)
-        if r.returncode == 0:
+    env = {k: v for k, v in os.environ.items() if k != "WARMC_MUTANT"}
+    with tempfile.TemporaryDirectory(dir=WS) as d, concurrent.futures.ThreadPoolExecutor(4) as ex:
+        def one(im):
+            tmp = os.path.join(d, "%d.o" % im[0])
+            r = subprocess.run([warmc, "-O2", "-c", "-o", tmp, im[1]], capture_output=True, env=env)
+            if r.returncode:
+                return b"%d" % r.returncode
             with open(tmp, "rb") as f:
-                h.update(f.read())
-    os.remove(tmp)
-    return h.hexdigest()
+                return hashlib.sha256(f.read()).digest()
+        return hashlib.sha256(b"".join(ex.map(one, enumerate(mods)))).hexdigest()
 
 
 def hold(jobs):
@@ -151,25 +169,32 @@ def hold(jobs):
     return mine
 
 
-def reference(k):
-    """The optimiser's cases as modules, beside worker k, and what build/warmc
-    makes of them"""
-    d = os.path.join(WS, "cases%d" % k)
-    os.makedirs(d, exist_ok=True)
-    wt = os.path.join(ROOT, "build", "tools", "bin", "wasm-tools")
-    mods = []
-    for p in sorted(glob.glob(os.path.join(HERE, "cases_opt", "*.wat"))):
-        out = os.path.join(d, os.path.basename(p)[:-4] + ".wasm")
-        r = subprocess.run([wt, "parse", p, "-o", out], capture_output=True, text=True)
-        if r.returncode:
-            sys.exit("mutate: %s does not assemble (make wasm-tools)\n%s" % (p, r.stderr))
-        mods.append(out)
-    return mods, objects(os.path.join(ROOT, "build", "warmc"), mods)
+def reference():
+    """The optimiser's cases, and what build/warmc makes of them, which is
+    kept for the next run"""
+    mods = sorted(glob.glob(os.path.join(HERE, "cases_opt", "*.wat")))
+    warmc, h = os.path.join(ROOT, "build", "warmc"), hashlib.sha256()
+    for p in [warmc] + mods:
+        with open(p, "rb") as f:
+            h.update(hashlib.sha256(f.read()).digest())
+    kept = os.path.join(WS, "cases.ref")
+    try:
+        with open(kept) as f:
+            key, ref = f.read().split()
+        if key == h.hexdigest():
+            return mods, ref
+    except (OSError, ValueError):
+        pass
+    ref = objects(warmc, mods)
+    with open(kept + ".%d" % os.getpid(), "w") as f:
+        f.write(h.hexdigest() + " " + ref)
+    os.replace(f.name, kept)
+    return mods, ref
 
 
-def setup(k, ref, targets, sources, own):
+def lay(k, sources, own, over):
     """Worker k's directory, its sources (src/, and rt/ for a spec of the
-    runtime) the tree's as they are now, warmc (and targets) built"""
+    runtime) the tree's as they are now, but for the texts of over"""
     w = os.path.join(WS, "w%d" % k)
     os.makedirs(w, exist_ok=True)
     for e in os.listdir(ROOT):
@@ -186,7 +211,7 @@ def setup(k, ref, targets, sources, own):
         # never synced into through a link: that would be the tree's
         if os.path.islink(p):
             os.remove(p)
-        sync(os.path.join(ROOT, e), p)
+        sync(os.path.join(ROOT, e), p, over, e)
     b = os.path.join(w, "build")
     os.makedirs(b, exist_ok=True)
     for e in os.listdir(b):
@@ -201,20 +226,26 @@ def setup(k, ref, targets, sources, own):
         p = os.path.join(b, e)
         if e not in OWN and e not in own and not os.path.lexists(p):
             os.symlink(os.path.join(ROOT, "build", e), p)
-    rc, out = sh(["make", "-j8", "BUILD=build", "CFLAGS=" + CFLAGS] + targets, w)
-    if rc:
-        sys.exit("mutate: worker %d's warmc does not build\n%s" % (k, out[-2000:]))
+    return w
+
+
+def make(w, targets, flags, *more):
+    return sh(["make", *more, "BUILD=build", "CFLAGS=" + flags] + targets, w)
+
+
+def same(w, ref, targets, flags):
+    """That worker w's warmc, built, is the tree's: it says so or ends the run"""
     for again in (True, False):
         if objects(os.path.join(w, "build", "warmc"), ref[0]) == ref[1]:
-            return w
+            return
         if again:
             # an object newer than its source and still not of it: all anew
-            rc, out = sh(["make", "-B", "-j8", "BUILD=build", "CFLAGS=" + CFLAGS] + targets, w)
+            rc, out = make(w, targets, flags, "-B", "-j8")
             if rc:
-                sys.exit("mutate: worker %d's warmc does not build\n%s" % (k, out[-2000:]))
-    sys.exit("mutate: worker %d's warmc compiles test/cases_opt otherwise than build/warmc "
+                sys.exit("mutate: a worker's warmc does not build\n%s" % out[-2000:])
+    sys.exit("mutate: a worker's warmc compiles test/cases_opt otherwise than build/warmc "
              "does: build/warmc is not src/'s (make), or warmc's code depends on how warmc "
-             "was built" % k)
+             "was built")
 
 
 def trim_wait():
@@ -295,106 +326,214 @@ def check(specs):
     return rc
 
 
+class Mutant:
+    """One of a spec's, with its number in the run"""
+    def __init__(self, spec, name, ns, number):
+        self.name, self.number = name, number
+        self.path, self.edits = ns["M"][name]
+        self.label = name if spec is None else spec + ":" + name
+        self.suites = ns["SUITES"]
+        self.why = ns.get("EQUIVALENT", {}).get(name)
+        self.how = (tuple(ns.get("TARGETS", ["build/warmc"])), tuple(ns.get("SOURCES", ["src"])),
+                    tuple(ns.get("OWN", [])))
+        self.killed, self.untried = None, False
+
+
+class Run:
+    """The mutants of one run that are built alike (how), on its workers"""
+
+    def __init__(self, held, ref, how, orig, quiet):
+        self.held, self.ref, self.orig, self.quiet = held, ref, orig, quiet
+        self.targets, self.sources, self.own = list(how[0]), list(how[1]), list(how[2])
+        self.lock = threading.Lock()
+
+    def suite(self, w, suite, number=None):
+        """What is wrong with what the suite says in worker w, or None"""
+        label, cmd, env = suite
+        env = dict(env, BUILD="build", WARMC_TESTCACHE_REFS_ONLY="1")
+        if number is not None:
+            env["WARMC_MUTANT"] = str(number)
+        rc, out = sh(cmd, w, env)
+        return "%s:\n%s" % (label, out[-2000:]) if rc else None
+
+    def on_workers(self, f, items):
+        """[f(a worker of its own, item)]"""
+        def one(x):
+            with self.lock:
+                w = self.free.pop()
+            try:
+                return f(w, x)
+            finally:
+                with self.lock:
+                    self.free.append(w)
+        with concurrent.futures.ThreadPoolExecutor(len(self.workers)) as ex:
+            return list(ex.map(one, items))
+
+    def ready(self, workers, mutants, t0):
+        """The workers are built: the mutants whose suites pass as they are"""
+        self.workers, self.free = workers, list(workers)
+        print("%d workers built in %.0fs" % (len(workers), time.time() - t0), flush=True)
+        key = lambda s: repr((s[1], sorted(s[2].items())))
+        suites = {key(s): s for m in mutants for s in m.suites}
+        wrong = dict(zip(suites, self.on_workers(self.suite, suites.values())))
+        for x in filter(None, wrong.values()):
+            print("mutate: a suite fails without any mutant, and would kill them all\n" + x, flush=True)
+        for m in mutants:
+            m.untried = any(wrong[key(s)] for s in m.suites)
+        return [m for m in mutants if not m.untried]
+
+    def judge(self, w, m, number, t):
+        """The suites, one after the other until one fails"""
+        said, m.killed = [], False
+        for s in m.suites:
+            m.killed = bool(self.suite(w, s, number))
+            said.append("%s:%s" % (s[0], "KILL" if m.killed else "pass"))
+            if m.killed:
+                break
+        if not (m.killed and self.quiet):
+            print("%-18s %s  %.0fs" % (m.label, " ".join(said), time.time() - t), flush=True)
+
+    def broken(self, m, what):
+        m.killed = None
+        print("%-18s DOES NOT BUILD: %s" % (m.label, what), flush=True)
+
+    def woven(self, mutants):
+        """All of them in one warmc; returns those no number can choose"""
+        t0, others = time.time(), [m.number for m in mutants if not m.path.startswith("src/")]
+        mutants = [m for m in mutants if m.number not in others]
+        while mutants:
+            by, over, lines = {}, {}, {}
+            for m in mutants:
+                by.setdefault(m.path, []).append((m.number, m.edits))
+            util = "src/util.c"
+            for path in set(by) | {util}:
+                text, lines[path], left = mutweave.weave(self.orig[path], by.get(path, []))
+                over[path] = text + (mutweave.CHOICE if path == util else "")
+                others += left
+            mutants = [m for m in mutants if m.number not in others]
+            if not mutants:
+                return others
+            w = lay(self.held[0][0], self.sources, self.own, over)
+            rc, out = make(w, self.targets, WOVEN, "-j8")
+            if not rc:
+                break
+            bad = {k: what for path, line, what in ERROR.findall(out)
+                   for a, b, k in lines.get(path, []) if a <= int(line) <= b}
+            if not bad:
+                sys.exit("mutate: the warmc with the mutants in it does not build\n%s" % out[-2000:])
+            for m in mutants:
+                if m.number in bad:
+                    self.broken(m, bad[m.number])
+            mutants = [m for m in mutants if m.number not in bad]
+        else:
+            return others
+        same(w, self.ref, self.targets, WOVEN)
+        workers = [w]
+        for k, _ in self.held[1:len(mutants)]:
+            v = lay(k, self.sources, self.own, over)
+            if self.targets == ["build/warmc"]:
+                shutil.copy(os.path.join(w, "build", "warmc"), os.path.join(v, "build", "warmc"))
+            else:
+                rc, out = make(v, self.targets, WOVEN, "-j8")
+                if rc:
+                    sys.exit("mutate: a worker's warmc does not build\n%s" % out[-2000:])
+            workers.append(v)
+        mutants = self.ready(workers, mutants, t0)
+        self.on_workers(lambda w, m: self.judge(w, m, m.number, time.time()), mutants)
+        return others
+
+    def apart(self, mutants):
+        """Each built for itself"""
+        t0 = time.time()
+
+        def worker(h):
+            w = lay(h[0], self.sources, self.own, {})
+            rc, out = make(w, self.targets, CFLAGS, "-j8")
+            if rc:
+                sys.exit("mutate: worker %d's warmc does not build\n%s" % (h[0], out[-2000:]))
+            same(w, self.ref, self.targets, CFLAGS)
+            return w
+
+        held = self.held[:len(mutants)]
+        with concurrent.futures.ThreadPoolExecutor(len(held)) as ex:
+            workers = list(ex.map(worker, held))
+        mutants = self.ready(workers, mutants, t0)
+
+        def one(w, m):
+            s, t = self.orig[m.path], time.time()
+            for a, b in m.edits:
+                s = s.replace(a, b)
+            dst = os.path.join(w, m.path)
+            with open(dst, "w") as f:
+                f.write(s)
+            rc, out = make(w, self.targets, CFLAGS)
+            if rc:
+                self.broken(m, first_error(out))
+            else:
+                self.judge(w, m, None, t)
+            # the next mutant's make compiles this file back, being newer
+            with open(dst, "w") as f:
+                f.write(self.orig[m.path])
+
+        self.on_workers(one, mutants)
+
+
 def main():
     args = sys.argv[1:]
     if args and args[0] == "--check":
         return check(args[1:])
-    if not args or args[0].startswith("-"):
-        sys.exit(__doc__)
-    spec = args.pop(0)
     jobs = 4
     if "-j" in args:
         i = args.index("-j")
         jobs = int(args[i + 1])
         del args[i:i + 2]
-    ns = load(spec)
-    M, SUITES, EQUIV = ns["M"], ns["SUITES"], ns.get("EQUIVALENT", {})
-    targets = ns.get("TARGETS", ["build/warmc"])
-    sources = ns.get("SOURCES", ["src"])
-    own = ns.get("OWN", [])
-    names = args or list(M)
-    orig = {}
-    stale = misfits(M, names, orig)
+    alone, quiet = "--apart" in args, "-q" in args
+    specs = [a for a in args if a.endswith(".py")]
+    names = [a for a in args if not a.endswith(".py") and a not in ("--apart", "-q")]
+    if not specs or any(n.startswith("-") for n in names):
+        sys.exit(__doc__)
+    orig, stale, mutants = {}, [], []
+    for spec in specs:
+        ns = load(spec)
+        mine = [n for n in ns["M"] if not names or n in names]
+        stale += misfits(ns["M"], mine, orig)
+        short = os.path.basename(spec)[:-3] if len(specs) > 1 else None
+        mutants += [Mutant(short, n, ns, len(mutants) + i + 1) for i, n in enumerate(mine)]
+    unknown = set(names) - {m.name for m in mutants}
+    if unknown:
+        sys.exit("mutate: no mutant is called " + ", ".join(sorted(unknown)))
     if stale:
         sys.exit("mutate: the spec no longer fits the source\n  " + "\n  ".join(stale))
+    with open(os.path.join(ROOT, "src", "util.c")) as f:
+        orig["src/util.c"] = f.read()
     t0 = time.time()
     trim_wait()
     os.makedirs(WS, exist_ok=True)
-    held = hold(jobs)
-    ref = reference(held[0][0])
-    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        workers = list(ex.map(lambda h: setup(h[0], ref, targets, sources, own), held))
-    print("%d workers built in %.0fs" % (jobs, time.time() - t0), flush=True)
-    free = list(workers)
-    lock = threading.Lock()
-
-    def suite(w, cmd, env):
-        return sh(cmd, w, dict(env, BUILD="build", WARMC_TESTCACHE_REFS_ONLY="1"))
-
-    def unmutated(one):
-        label, cmd, env = one
-        with lock:
-            w = free.pop()
-        try:
-            rc, out = suite(w, cmd, env)
-            return "%s:\n%s" % (label, out[-2000:]) if rc else None
-        finally:
-            with lock:
-                free.append(w)
-
-    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        failing = [x for x in ex.map(unmutated, SUITES) if x]
-    if failing:
-        sys.exit("mutate: a suite fails without any mutant, and would kill them all\n" + "\n".join(failing))
-
-    def one(n):
-        with lock:
-            w = free.pop()
-        try:
-            path, edits = M[n]
-            s = orig[path]
-            for a, b in edits:
-                s = s.replace(a, b)
-            dst = os.path.join(w, path)
-            with open(dst, "w") as f:
-                f.write(s)
-            t = time.time()
-            rc, out = sh(["make", "BUILD=build", "CFLAGS=" + CFLAGS] + targets, w)
-            if rc:
-                res, killed = "DOES NOT BUILD: " + first_error(out), None
-            else:
-                res, killed = [], False
-                for label, cmd, env in SUITES:
-                    rc, out = suite(w, cmd, env)
-                    res.append("%s:%s" % (label, "KILL" if rc else "pass"))
-                    if rc:
-                        killed = True
-                        break
-                res = " ".join(res)
-            # the next mutant's make compiles this file back, being newer
-            with open(dst, "w") as f:
-                f.write(orig[path])
-            print("%-18s %s  %.0fs" % (n, res, time.time() - t), flush=True)
-            return n, killed
-        finally:
-            with lock:
-                free.append(w)
-
-    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        results = list(ex.map(one, names))
+    held, ref = hold(jobs), reference()
+    for how in dict.fromkeys(m.how for m in mutants):
+        run, ms = Run(held, ref, how, orig, quiet), [m for m in mutants if m.how == how]
+        if not alone:
+            left = run.woven(ms)
+            ms = [m for m in ms if m.number in left]
+        if ms:
+            run.apart(ms)
     trim_start()
-    broken = [n for n, killed in results if killed is None]
-    survivors = [n for n, killed in results if killed is False]
-    bad = [n for n in survivors if n not in EQUIV]
-    print("--- %d mutants in %.0fs: %d killed, %d equivalent, %d survive%s"
-          % (len(names), time.time() - t0, len(names) - len(survivors) - len(broken),
+    untried = [m for m in mutants if m.untried]
+    broken = [m for m in mutants if m.killed is None and not m.untried]
+    survivors = [m for m in mutants if m.killed is False]
+    bad = [m for m in survivors if m.why is None]
+    print("--- %d mutants in %.0fs: %d killed, %d equivalent, %d survive%s%s"
+          % (len(mutants), time.time() - t0, len(mutants) - len(survivors) - len(broken) - len(untried),
              len(survivors) - len(bad), len(bad),
-             ", %d do not build and test nothing" % len(broken) if broken else ""))
-    for n in broken:
-        print("  %-18s DOES NOT BUILD" % n)
-    for n in survivors:
-        print("  %-18s %s" % (n, EQUIV.get(n, "SURVIVES")))
-    return 1 if bad or broken else 0
+             ", %d do not build and test nothing" % len(broken) if broken else "",
+             ", %d not tried" % len(untried) if untried else ""))
+    for m in untried:
+        print("  %-18s NOT TRIED: a suite of its fails without it" % m.label)
+    for m in broken:
+        print("  %-18s DOES NOT BUILD" % m.label)
+    for m in survivors:
+        print("  %-18s %s" % (m.label, m.why or "SURVIVES"))
+    return 1 if bad or broken or untried else 0
 
 
 if __name__ == "__main__":
