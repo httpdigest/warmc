@@ -2885,7 +2885,9 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
    that is wrong about one shows by itself only where the object happens to
    be null, or of another type, on a way the program takes; a conversion
    moved above its cast is wrong on every way that does not pass the cast.
-   test/fuzz_gc.py runs its programs so. */
+   A vector of an array's elements has them all in the array: one too far
+   reads or writes what lies behind it, mostly zeros or nothing's.
+   test/fuzz_gc.py and test/fuzz_loops.py run programs so. */
 typedef struct {
   IrFunc *f;
   uint32_t bi;
@@ -2927,6 +2929,70 @@ static void ct_value(TyChk *c, Ref v) {
   ct_heap(c, v, vt_heap(t));
 }
 
+/* The I_ELEM_PTR the address at is made from, by whatever sums, copies and
+   params, into *ptr; false where there are two of different arrays.  seen has
+   a byte for each value. */
+static bool ct_elem_ptr(IrFunc *f, Ref at, Ref *ptr, uint8_t *seen) {
+  at = ir_resolve(f, at);
+  if (seen[at]) return true;
+  seen[at] = 1;
+  const Inst *in = &f->insts[at];
+  switch (in->op) {
+    case I_ELEM_PTR:
+      if (*ptr != REF_NONE &&
+          (ir_resolve(f, ir_args(f, *ptr)[0]) != ir_resolve(f, ir_args(f, at)[0]) ||
+           f->insts[*ptr].imm != in->imm || f->insts[*ptr].imm2 != in->imm2))
+        return false;
+      *ptr = at;
+      return true;
+    case I_ADD: case I_SUB: case I_COPY:
+      for (uint32_t i = 0; i < in->nargs; i++)
+        if (!ct_elem_ptr(f, ir_args(f, at)[i], ptr, seen)) return false;
+      return true;
+    case I_PARAM: {
+      const uint32_t t = in->block;
+      uint32_t j = 0;
+      while (f->blocks[t].params[j] != at) j++;
+      for (uint32_t p = 0; p < f->nblocks; p++) {
+        const Block *q = &f->blocks[p];
+        if (!q->reachable) continue;
+        for (uint32_t k = 0; k < q->nsuccs; k++)
+          if (q->succs[k].target == t && !ct_elem_ptr(f, q->succs[k].args[j], ptr, seen))
+            return false;
+      }
+      return true;
+    }
+    default: return true;
+  }
+}
+
+static Ref ct_op(TyChk *c, IrOp op, ValType t, Ref x, Ref y) {
+  Ref a[2] = { x, y };
+  return ir_emit(c->f, c->bi, op, t, a, y == REF_NONE ? 1 : 2, 0, 0);
+}
+
+/* what the vector access in reads or writes, from the address at on, are
+   elements of its array */
+static void ct_elems(TyChk *c, const Inst *in, Ref at) {
+  IrFunc *f = c->f;
+  Ref ptr = REF_NONE;
+  uint8_t *seen = xcalloc(f->ninsts, 1);
+  bool one = ct_elem_ptr(f, at, &ptr, seen);
+  xfree(seen);
+  if (!one || ptr == REF_NONE) return;
+  const Inst from = f->insts[ptr];
+  Ref bytes = ir_const(f, c->bi, VT_I64, in->op == I_VLDN ? 16 * VLDN_M(in->imm2) : 16);
+  Ref a[2] = { ir_args(f, ptr)[0], ir_const(f, c->bi, VT_I32, 0) };
+  ct_holds(c, a[0]);
+  Ref first = ir_emit(f, c->bi, I_ELEM_PTR, VT_I64, a, 2, from.imm, from.imm2);
+  Ref len = ct_op(c, I_EXTENDU, VT_I64, ct_op(c, I_ARRAY_LEN, VT_I32, a[0], REF_NONE), REF_NONE);
+  Ref size = ct_op(c, I_SHL, VT_I64, len, ir_const(f, c->bi, VT_I64, from.imm2));
+  Ref off = ct_op(c, I_ADD, VT_I64, ct_op(c, I_SUB, VT_I64, at, first), ir_const(f, c->bi, VT_I64, in->imm));
+  /* (an address below the first element is one far above the last) */
+  ct_holds(c, ct_op(c, I_LEU, VT_I32, bytes, size));
+  ct_holds(c, ct_op(c, I_LEU, VT_I32, off, ct_op(c, I_SUB, VT_I64, size, bytes)));
+}
+
 static void ir_check_types(IrFunc *f) {
   for (uint32_t bi = 0; bi < f->nblocks; bi++) {
     if (!f->blocks[bi].reachable) continue;
@@ -2951,6 +3017,9 @@ static void ir_check_types(IrFunc *f) {
             Ref a[2] = { ir_args(f, v)[1], ir_emit(f, bi, I_ARRAY_LEN, VT_I32, &a0, 1, 0, 0) };
             ct_holds(&c, ir_emit(f, bi, I_LTU, VT_I32, a, 2, 0, 0));
           }
+          break;
+        case I_VLOAD: case I_VLDN: case I_VSTORE:
+          if (in.imm2 & VMEM_ELEMS) ct_elems(&c, &in, a0);
           break;
         default: break;
       }
