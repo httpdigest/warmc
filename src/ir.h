@@ -954,6 +954,7 @@ typedef struct {
   uint64_t threaded_path; /* ways of two blocks past a test, both copied */
   uint64_t thread_orders; /* orderings after a threading made from the one before (ir_order_threaded) */
   uint64_t thread_orders_whole; /* and those made anew: a loop's header threaded, a graph not reducible */
+  uint64_t ways_asked;          /* merges asked for one operation of what both their ways start from (vsh_merge) */
   uint64_t spliced_orders;      /* orderings after a loop was vectorised made from the last (ir_order_spliced) */
   uint64_t unswitched; /* loops copied for a branch on a value made before them */
   uint64_t param_compares; /* parameters found to be a compare, made again */

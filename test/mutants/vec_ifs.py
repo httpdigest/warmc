@@ -3,8 +3,9 @@ and the reductions and conditions that vectorize_one knows for them: sums of
 several terms, differences, values narrower and wider than the elements,
 conditions made of others, compares in a lane narrower than their type
 (v_mask, v_range_test, v_guard_fits).  Killed by test/cases_opt/vec_ifs.wat's
-answers, its count of vectorised loops and the instructions of a few, and by
-those of ifc_bits.wat, whose loops keep their outermost ifs.
+answers, its count of vectorised loops and the instructions of a few, by
+those of ifc_bits.wat, whose loops keep their outermost ifs, and by
+vec_ifs_undo.wat, whose loops get their own shape back.
 
 What v_loop tells of the blocks changed is checked by WARMC_VERIFY_GATES
 (test/run_same.py), not here."""
@@ -111,7 +112,8 @@ M = {
  'link_from_term': m('  if (r0 == r1 || (*neg && !r0)) return REF_NONE;\n', '  if (r0 == r1) return REF_NONE;\n'),
  'link_both': m('  if (r0 == r1 || (*neg && !r0)) return REF_NONE;\n', '  if ((!r0 && !r1) || (*neg && !r0)) return REF_NONE;\n'),
  'way_ops': m('    if (next == REF_NONE || (w->op != I_NOP && op != w->op)) return;\n', '    if (next == REF_NONE) return;\n'),
- 'way_if': m('vsh_reached(S, w->at[w->n]) && vsh_merge(S, w->at[w->n]) != REF_NONE)', '0)'),
+ 'way_if': m('      if (vsh_merge(S, at) != REF_NONE) next = vsh_link(', '      if (0) next = vsh_link('),
+ 'way_asked_again': m(' && S->reach[at] != VSH_VAIN) {\n', ') {\n'),
  'terms_sign': m('    if (turn && w->neg[i])\n', '    if (0)\n'),
  'terms_last': m('    s = s == REF_NONE ? x : vsh_make(S, b, at, op, t, s, x, REF_NONE, 0);\n', '    s = x;\n'),
  'none_and': m('  uint64_t id = op == I_AND ? (w32 ? 0xffffffffu : ~0ull)\n', '  uint64_t id = 0 ? 0\n'),
@@ -138,4 +140,4 @@ EQUIVALENT = {
  'limit_kind': 'where the other side is the lane\'s value signed and unsigned, a limit that is either does',
  'link_both': 'a sum of the carried value and itself is no reduction to vectorize_one, and the loop gets its own shape back',
 }
-SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_ifs', 'ifc_bits'], {}),)
+SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'vec_ifs', 'vec_ifs_undo', 'ifc_bits'], {}),)

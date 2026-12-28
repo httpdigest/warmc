@@ -29245,6 +29245,7 @@ static bool unroll_by(IrFunc *f, uint32_t hb, uint32_t want, uint32_t *newh);
    1 and the other nothing m is the condition itself. */
 #define VSH_CHAIN 4  /* the operations of one way */
 #define VSH_INSTS 64 /* the instructions made, and those changed */
+#define VSH_VAIN 2   /* in reach: of the carried value, and vsh_merge makes nothing of it */
 
 /* a block as it was: its parameters, its instructions, the blocks before it
    and what its edges hand on, one after another in kept */
@@ -29388,10 +29389,14 @@ static void vsh_way(VShape *S, Ref v, VShWay *w) {
   w->op = I_NOP;
   for (w->n = 0; w->n < VSH_CHAIN; w->n++) {
     IrOp op;
-    Ref *term = &w->term[w->n], next = vsh_link(S, w->at[w->n], &op, term, &w->neg[w->n]);
-    /* an if within the way */
-    if (next == REF_NONE && vsh_reached(S, w->at[w->n]) && vsh_merge(S, w->at[w->n]) != REF_NONE)
-      next = vsh_link(S, w->at[w->n], &op, term, &w->neg[w->n]);
+    Ref at = w->at[w->n], *term = &w->term[w->n], next = vsh_link(S, at, &op, term, &w->neg[w->n]);
+    /* an if within the way; one that is no such thing is asked once, as both
+       ways of each of n ifs in a row lead to the one before it, and would
+       ask the first 2^n times */
+    if (next == REF_NONE && vsh_reached(S, at) && S->reach[at] != VSH_VAIN) {
+      if (vsh_merge(S, at) != REF_NONE) next = vsh_link(S, at, &op, term, &w->neg[w->n]);
+      else S->reach[at] = VSH_VAIN;
+    }
     if (next == REF_NONE || (w->op != I_NOP && op != w->op)) return;
     w->op = op;
     w->at[w->n + 1] = next;
@@ -29447,6 +29452,7 @@ static Ref vsh_holds(VShape *S, uint32_t b, uint32_t *at, Ref c, bool not) {
 static Ref vsh_merge(VShape *S, Ref v) {
   IrFunc *f = S->f;
   uint32_t j = f->insts[v].block;
+  g_stats.ways_asked++;
   if (!S->inloop[j] || S->nmade + 6 * VSH_CHAIN > VSH_INSTS || S->nins == VSH_INSTS) return REF_NONE;
   ValType t = (ValType)f->insts[v].type;
   /* the condition, what comes where it holds and where not, and the blocks
