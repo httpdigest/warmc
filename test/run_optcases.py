@@ -66,10 +66,13 @@ give would expose:
 
     ;; flags: -O2 -fno-mem
 
-Both that line and a stats line can start with settings of the compiler's
-environment, as a shell's would, for what only one of its variables turns on:
+Both that line and a stats line can start with settings of the environment,
+as a shell's would, for what only one of the compiler's variables turns on, or
+for a collector that has the module's runs, which see them too, go through it
+often:
 
     ;; flags: WARMC_RA2=1 WARMC_RA2_ASSIGN=1 -O2
+    ;; flags: WARMC_GC_STRESS=1 -O2
 
 The answer is worked out by hand from the module, so it holds whichever
 level is wrong, -O0 included; the module is compiled at -O0, -O1, -O2 and
@@ -165,11 +168,13 @@ def stats(path):
 
 
 def settings(words):
-    """(environment, flags) of a flag set, whose first words may set variables"""
+    """(environment, flags, what the environment sets) of a flag set, whose
+    first words may set variables"""
     n = 0
     while n < len(words) and re.match(r"[A-Z0-9_]+=", words[n]):
         n += 1
-    return dict(VERIFY, **dict(w.split("=", 1) for w in words[:n])), words[n:]
+    own = dict(w.split("=", 1) for w in words[:n])
+    return dict(VERIFY, **own), words[n:], own
 
 
 def flag_sets(path):
@@ -367,7 +372,7 @@ def check_all(cases, build, warmc, target, run, tmp):
         # a program, as the cases' is (an object's module is not its program's
         # only instance, which some counts depend on) where no -c says an
         # object, but never run
-        env, flags = settings(level.split())
+        env, flags, _ = settings(level.split())
         r = subprocess.run([warmc] + flags + target + ["--stats", "-o",
                             hostbuild.exe(os.path.join(tmp, "%s%s" % (name, level.replace(" ", "")))), wasm],
                            capture_output=True, text=True, timeout=120, env=env)
@@ -394,20 +399,21 @@ def check_all(cases, build, warmc, target, run, tmp):
                                         capture_output=True, text=True).stdout)
         return shape_fails(name, dump, want, True)
 
-    def launch(argv):
+    def launch(argv, own):
         try:
-            p = hostbuild.run_program(run + argv, RUN_TIMEOUT)
+            p = hostbuild.run_program(run + argv, RUN_TIMEOUT, env=dict(os.environ, **own))
             return p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             return None, "", ""
 
     def ran(job):
-        exe, level, name, export, args, expect, alone = job
+        exe, level, name, export, args, expect, alone, own = job
         # a program of one module is asked for its export alone
         argv = ([] if alone else [name]) + [export] + args
         # kept under the program's bytes (test/testcache.py): a program warmc
         # made again the same answers the same
-        rc, out, err = testcache.run(exe, run + argv, lambda: launch([exe] + argv))
+        rc, out, err = testcache.run(exe, run + argv + sorted("%s=%s" % s for s in own.items()),
+                                     lambda: launch([exe] + argv, own))
         if rc is None:
             return ["%s %s: %s %s runs past %g s, not %s"
                     % (name, level, export, " ".join(args), RUN_TIMEOUT, expect)]
@@ -439,7 +445,7 @@ def check_all(cases, build, warmc, target, run, tmp):
             if exe is None:
                 continue
             for name, c in names:
-                runs += [(exe, level, name, e, a, x, len(names) == 1)
+                runs += [(exe, level, name, e, a, x, len(names) == 1, {})
                          for e, a, x in calls(c, level.split()[0])]
         # a module's own flag sets, each a program of the module alone, and a
         # component's levels
@@ -449,13 +455,13 @@ def check_all(cases, build, warmc, target, run, tmp):
                 own += [(level, level.split()[:1]) for level in LEVELS + [CHECKED]]
             for n, (label, flags) in enumerate(own):
                 exe = hostbuild.exe(os.path.join(tmp, "%s.flags%d" % (name, n)))
-                env, opts = (env_of(label), flags) if label == CHECKED else settings(flags)
+                env, opts, sets = (env_of(label), flags, {}) if label == CHECKED else settings(flags)
                 r = subprocess.run([warmc] + opts + target + ["-o", exe, wasm],
                                    capture_output=True, text=True, timeout=120, env=env)
                 if r.returncode:
                     fails.append("%s %s: warmc: %s" % (name, label, r.stderr.strip()[:300]))
                     continue
-                runs += [(exe, label, name, e, a, x, True)
+                runs += [(exe, label, name, e, a, x, True, sets)
                          for e, a, x in calls(c, level_of(flags))]
         for f in ex.map(ran, runs):
             fails += f
