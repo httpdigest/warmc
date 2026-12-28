@@ -11,15 +11,19 @@ one latch, the new blocks' ways out, a loop of blocks that lie together in
 the order; the orderings that say they are not whole (order_whole), as a
 pass ends with one that is; and the signature's invalidation, which a graph
 that changed fails anyway."""
-I = 'src/ir.c'
+I, O = 'src/ir.c', 'src/opt.c'
 def m(old, new): return (I, [(old, new)])
 PRED = '      if (b->preds[p] < nb0 && b->preds[p] != pre) b->preds[m++] = b->preds[p];'
+BACK = '        f->nblocks = nb0; f->ninsts = ni0;\n        xfree(rd.v); xfree(past); xfree(ctx.memo);\n'
 DONE = '  dom_intervals(f, ord_tmp(f));\n  f->ord_nblocks = nb;\n  f->order_sig_valid = false;'
 M = {
  # when
  'off': m('  if (!g_order_light || !order_spliced(f, nb0, pre, loop, nl)) { ir_order(f); return; }', '  if (1) { ir_order(f); return; }'),
  'backward': m('        if (xb != UINT32_MAX || f->blocks[t].rpo < at) return false;', '        if (xb != UINT32_MAX) return false;'),
  'second_way': m('        if (xb != UINT32_MAX || f->blocks[t].rpo < at) return false;', '        if (f->blocks[t].rpo < at) return false;'),
+ # a loop refused when its body was made (vectorize_one)
+ 'refused_left': (O, [(BACK + '        VREJ_OP2(', BACK.split('\n', 1)[1] + '        VREJ_OP2(')]),
+ 'refused_store_left': (O, [(BACK + '        VREJ("conditional store");', BACK.split('\n', 1)[1] + '        VREJ("conditional store");')]),
  # what the new blocks are given
  'depth_self': m('    b->loop_depth = pb->loop_depth + self;', '    b->loop_depth = pb->loop_depth;'),
  'depth_around': m('    b->loop_depth = pb->loop_depth + self;', '    b->loop_depth = self;'),

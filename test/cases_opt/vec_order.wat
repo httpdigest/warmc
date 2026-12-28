@@ -9,13 +9,16 @@
 ;; which the layout goes by.  round: the loop's way out goes back to the
 ;; header of the loop around it, so the order is made anew.  arm: the way
 ;; out leads to a merge that others lead to as well.  middle: a second way
-;; out, from the loop's middle: anew again.  Five more loops are $fill's
+;; out, from the loop's middle: anew again.  refuses: two of its loops are no
+;; vectors, as shows when their bodies have been made, of the one a value and
+;; of the other the test of a store; what was made is taken back, or the
+;; loops after them would be ordered anew.  Six more loops are $fill's
 ;; copies.  WARMC_VERIFY_GATES=1 compares every such ordering with a whole
 ;; one (test/run_same.py, test/mutants/vec_order.py).  Answers from
 ;; test/wateval.py.
 ;;
-;; stats -O2: vectorised=16 spliced_orders=14
-;; stats -O3: vectorised=16 spliced_orders=14
+;; stats -O2: vectorised=19 spliced_orders=17
+;; stats -O3: vectorised=19 spliced_orders=17
 ;;
 ;; run: row 1 => i32:171188
 ;; run: row 4 => i32:450937
@@ -40,6 +43,10 @@
 ;; run: middle 17 40 => i32:6156093
 ;; run: middle 33 33 => i32:22714245
 ;; run: middle 2 1 => i32:-18350
+;; run: refuses 40 5 => i32:2107572172
+;; run: refuses 17 0 => i32:20812566
+;; run: refuses 1 3 => i32:9179
+;; run: refuses 64 100000 => i32:-897704502
 (module
   (type $A (array (mut i32)))
   (memory 1)
@@ -151,4 +158,26 @@
           (br_if $l (i32.ne (local.get $i) (local.get $n)))))
       (return (i32.add (local.get $s) (i32.load offset=508 (i32.shl (local.get $i) (i32.const 2))))))
     (i32.sub (i32.const 7) (i32.add (local.get $s) (i32.load offset=508 (i32.shl (local.get $i) (i32.const 2))))))
+
+  (func (export "refuses") (param $n i32) (param $k i32) (result i32) (local $i i32) (local $s i32) (local $x i32)
+    (call $fill (i32.const 64))
+    (loop $a
+      (i32.store offset=512 (i32.shl (local.get $i) (i32.const 2))
+        (i32.shl (i32.load (i32.shl (local.get $i) (i32.const 2))) (local.get $i)))
+      (br_if $a (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (local.set $i (i32.const 0))
+    (loop $b
+      (local.set $s (i32.add (local.get $s) (i32.load offset=512 (i32.shl (local.get $i) (i32.const 2)))))
+      (br_if $b (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (local.set $i (i32.const 0))
+    (loop $c
+      (if (i32.gt_s (i32.shl (i32.load (i32.shl (local.get $i) (i32.const 2))) (local.get $i)) (local.get $k))
+        (then (i32.store offset=512 (i32.shl (local.get $i) (i32.const 2)) (local.get $k))))
+      (br_if $c (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (local.set $i (i32.const 0))
+    (loop $d
+      (local.set $s (i32.xor (local.get $s) (i32.load offset=512 (i32.shl (local.get $i) (i32.const 2)))))
+      (br_if $d (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (local.get $s))
+
 )

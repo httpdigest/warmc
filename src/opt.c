@@ -27828,7 +27828,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   }
   bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, &rd, xneed);
 
-  uint32_t nb0 = f->nblocks;
+  /* (what a refusal from here on takes back) */
+  const uint32_t nb0 = f->nblocks, ni0 = f->ninsts;
   uint32_t vguard = ir_new_block(f);
   uint32_t vbody = ir_new_block(f);
   uint32_t vexit = ir_new_block(f);
@@ -28209,6 +28210,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           if (accval[r][c][v] == REF_NONE) bad = true;
         }
       if (bad) {
+        f->nblocks = nb0; f->ninsts = ni0;
         xfree(rd.v); xfree(past); xfree(ctx.memo);
         VREJ_OP2("body is not vectorisable", ctx.fail ? ctx.fail : "no reason recorded");
       }
@@ -28241,7 +28243,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                                    keep_new ? old[v] : stored[g][c][v], 0, lane);
         }
       }
-      if (bad) { xfree(rd.v); xfree(past); xfree(ctx.memo); VREJ("conditional store"); }
+      if (bad) {
+        f->nblocks = nb0; f->ninsts = ni0;
+        xfree(rd.v); xfree(past); xfree(ctx.memo);
+        VREJ("conditional store");
+      }
     }
 
     for (uint32_t g = 0; g < ctx.ngrp; g++) {
@@ -28713,8 +28719,9 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
             " copies=%u past=%d tests=%u\n",
             f->m->funcs[f->func_index].sym, hb, lane, width, k, U, ctx.ngrp, nred,
             R, (int)skip, ntest);
+  /* (pre reads nothing it did not: its edge has lost what it handed on, and
+     what was moved to it are constants) */
   for (uint32_t i = 0; i < rd.n; i++) readers_note(f, rx, rd.v[i]);
-  readers_note(f, rx, pre);
   readers_new(f, rx);
   xfree(rd.v); xfree(past); xfree(ctx.memo);
   ir_order_spliced(f, nb0, pre, bl, nbl);
@@ -29710,38 +29717,36 @@ static bool v_shape(IrFunc *f, uint32_t hb, uint8_t *inloop, uint8_t *reach, boo
 /* vectorize_one of the loop written so, and of the loop as it is where there
    is nothing to write.  The lists of who reads what are told of the blocks
    that changes, and of them once more where the loop gets its own shape
-   back; and an ordering after the loop has changed is a whole one. */
+   back, as they may have been made in between. */
 static bool v_loop(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloop, uint32_t *want,
                    bool exact, bool fre, Readers *rd) {
   VShape S;
-  bool shaped = v_shape(f, hb, inloop, reach, fre, &S), whole = f->order_whole;
-  if (shaped) f->order_whole = false;
+  bool shaped = v_shape(f, hb, inloop, reach, fre, &S);
   for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);
   bool got = vectorize_one(f, hb, reach, inloop, want, exact, fre, rd);
   vsh_done(&S, shaped && !got);
-  if (shaped && !got) {
-    f->order_whole = whole;
-    for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);
-  }
+  for (uint32_t i = 0; i < S.nblk && !got; i++) readers_note(f, rd, S.blk[i].b);
   return got;
 }
 
 static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
   bool changed = false;
-  uint32_t norig = f->nblocks;
   uint8_t *reach = NULL, *inloop = NULL;
-  /* A loop vectorised once is not again: the scalar loop the vector loop
-     leaves past is entered from the guard alone, and looks like a loop
-     there is still a way into. */
-  uint8_t *done = xcalloc(norig ? norig : 1, 1);
   uint32_t rcap = 0, lcap = 0;
   Readers rd = {0};
   /* (the first loop's ordering is made from the last one only if nothing
      has changed since) */
   if (!ir_order_current(f)) f->order_whole = false;
-  for (uint32_t oi = 0; oi < f->norder; oi++) {
-    uint32_t hb = f->order[oi];
-    if (hb >= norig || done[hb]) continue;
+  /* Each block there is now is asked once, whatever is made of the others:
+     what becomes of one loop is nothing to another's answer, and a loop
+     refused may have cost all its analysis; and the loop a vector loop leaves
+     its last rounds to looks like one there is still a way into. */
+  const uint32_t nask = f->norder;
+  uint32_t *ask = xmalloc((nask ? nask : 1) * sizeof *ask);
+  if (nask) memcpy(ask, f->order, nask * sizeof *ask);
+  for (uint32_t i = 0; i < nask; i++) {
+    const uint32_t hb = ask[i];
+    if (!f->blocks[hb].reachable) continue;
 #define V_ROOM() do {                                                         \
     if (f->ninsts + 2 * VSH_INSTS > rcap) {                                   \
       rcap = f->ninsts + 2 * VSH_INSTS;                                       \
@@ -29752,24 +29757,19 @@ static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
     V_ROOM();
     uint32_t want = 0, nh = hb;
     if (v_loop(f, hb, reach, inloop, &want, exact, fre, &rd)) {
-      done[hb] = 1;
       changed = true;
-      oi = 0;
     } else if (want && unroll_by(f, hb, want, &nh)) {
-      /* Unrolled to a whole number of vectors, the loop goes on; whatever
-         happens to it next, it is not taken again. */
-      done[hb] = 1;
+      /* unrolled to a whole number of vectors, the loop goes on */
       changed = true;
       V_ROOM();
       uint32_t w2 = 0;
       readers_forget(&rd);
       v_loop(f, nh, reach, inloop, &w2, exact, fre, &rd);
-      oi = 0;
-#undef V_ROOM
     }
+#undef V_ROOM
   }
   readers_free(&rd);
-  xfree(reach); xfree(inloop); xfree(done);
+  xfree(reach); xfree(inloop); xfree(ask);
   return changed;
 }
 
