@@ -33,8 +33,8 @@ def cases():
     own("until", "last", NE_I, UP_I)
     own("down", "first", NE_C, DOWN_C, down=True)
     own("once", "first", NE_C, UP_C[:5], tests=("(if (i32.ge_u %s (array.len (local.get $o))) (then (return (i64.const -7))))",))
-    own("near", "first", NE_C, [(9, 1, 7), (9, 1, 8), (9, 0, 5), (9, 3, 2)], at=(OFF(-1), "{x}", OFF(1)), grid=False, vec=False)
-    own("near_down", "first", NE_C, [(9, 7, 1), (9, 8, 1), (9, 5, 0), (9, 2, 3)], at=(OFF(1), "{x}", OFF(-1)), grid=False, vec=False, down=True)
+    own("near", "first", NE_C, [(9, 1, 7), (9, 1, 8), (9, 0, 5), (9, 3, 2)], at=(OFF(-1), "{x}", OFF(1)), grid=False)
+    own("near_down", "first", NE_C, [(9, 7, 1), (9, 8, 1), (9, 5, 0), (9, 2, 3)], at=(OFF(1), "{x}", OFF(-1)), grid=False, down=True)
     own("ahead", "first", NE_C, [(9, 0, 7), (9, 0, 8), (9, -1, 4), (9, -2, 4)], at=(OFF(1),), grid=False)
     # b, of five
     own("two", "first", NE_C, [(9, 0, 4), (9, 0, 5), (9, 2, 4), (4, 0, 4), (4, 0, 3)], grid=False,
@@ -43,7 +43,7 @@ def cases():
     own("maybe", "first", NE_C, [(9, 0, 8), (9, 0, 9), (9, 0, 5), (-1, 0, 3), (-1, 0, 4)], first="", grid=False, vec=False,
         tests=("(if (i32.eq (i32.xor %s (local.get $m)) (i32.const 3)) (then (return (i64.const -3))))", LOW.replace("$o", "$a"), HIGH.replace("$o", "$a")), get=GET.replace("$o", "$a"))
     # and what is not answered, or no reason for a copy
-    own("wraps", "first", NE_C, [(9, 0, 0), (9, 0, 5), (9, 3, 5)], tests=(LOW % ("(i32.add %%s (i32.const %d))" % MAX), LOW, HIGH), grid=False, vec=False)
+    own("wraps", "first", NE_C, [(9, 0, 0), (9, 0, 5), (9, 3, 5)], tests=(LOW % ("(i32.add %%s (i32.const %d))" % MAX), LOW, HIGH), grid=False)
     own("floor", "first", NE_C, [(9, 3, 8), (9, 3, 9), (9, 2, 8), (9, 0, 8)], tests=("(if (i32.lt_s %s (i32.const 3)) (then (return (i64.const -4))))", HIGH), grid=False)
     own("limit", "first", NE_C, [(9, 0, 5), (9, 0, 8), (9, 4, 3)], copied=False, grid=False,
         tests=("(if (i32.ge_s %s (i32.sub (array.len (local.get $b)) (i32.const 2))) (then (return (i64.const -5))))",),

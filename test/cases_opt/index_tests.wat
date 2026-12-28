@@ -24,7 +24,7 @@
 ;; there and by the tests ahead of the copy.
 ;; shape: pinned \stbn?z\s+w\d+, #0x1f=1
 ;; shape: pinned \sldr\s+w\d+, \[x\d+, #0x4\]$=2
-;; stats -O2 -fno-inline: bce_versioned=12 vectorised=9
+;; stats -O2 -fno-inline: bce_versioned=12 vectorised=12
 ;; run: up_all => i64:7600723212152824553
 ;; run: up 9 0 8 => i64:3498808068159579090
 ;; run: up 9 0 9 => i64:-1500655829114791834
