@@ -18,12 +18,15 @@
 ;;   made    the same, the array what the call itself makes: no length of it
 ;;           ahead of the call
 ;;   nest    that array read two loops deep: the length made in the outer
+;;   fill    a constant that a loop of stores, which vectors replace, shares
+;;           with the code behind it (opt.c v_hoist_out_consts)
 ;;
-;; (stats: konst's constant, and the lengths of lens and nest, in the function
-;; that has the loop and in the one it is inlined into; made's in the first
-;; alone, whose call has no handler.)
-;; stats -O2 a64: loop_consts=2
-;; stats -O2: once_looped=1 bound_lens_hoisted=5
+;; (stats: konst's constant and fill's, the lengths of lens and nest, and the
+;; vectors of fill, in the function that has the loop and in the one it is
+;; inlined into; made's length in the first alone, whose call has no handler.
+;; A loop of once has vectors, too.)
+;; stats -O2 a64: loop_consts=4
+;; stats -O2: once_looped=1 bound_lens_hoisted=5 vectorised=3
 ;; run: konst 5 0 => i32:305419904
 ;; run: konst 5 1 => i32:7
 ;; run: konst 0 0 => i32:305419896
@@ -39,6 +42,11 @@
 ;; run: nest 3 0 => i32:18
 ;; run: nest 3 1 => i32:7
 ;; run: nest 65 0 => trap: out of bounds array access
+;; run: fill 100 0 => i32:124691267
+;; run: fill 100 1 => i32:7
+;; run: fill 3 0 => i32:4938268
+;; run: fill 0 0 => i32:2469134
+;; run: fill 4 1 => i32:7
 (module
   (type $f (func (param i32) (result i32)))
   (type $I (array (mut i32)))
@@ -46,6 +54,7 @@
   (type $init (sub (func)))
   (type $box (struct (field (mut (ref null $f)))))
   (tag $e)
+  (memory 1)
   (table $t 4 4 funcref)
   (elem (table $t) (i32.const 0) func $ok $throws $mk $mkthrows)
   (elem declare func $done $setup $add7)
@@ -131,4 +140,14 @@
     (local.get $s))
   (func (export "nest") (param i32 i32) (result i32)
     (block $h (try_table (catch_all $h) (return (call $nest (local.get 0) (local.get 1)))))
+    (i32.const 7))
+
+  (func $fill (param $n i32) (param $k i32) (result i32) (local $i i32)
+    (drop (call_indirect $t (type $f) (local.get $n) (local.get $k)))
+    (loop $l
+      (i32.store (i32.shl (local.get $i) (i32.const 2)) (i32.const 1234567))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+    (i32.add (i32.load (i32.const 0)) (i32.mul (local.get $i) (i32.const 1234567))))
+  (func (export "fill") (param i32 i32) (result i32)
+    (block $h (try_table (catch_all $h) (return (call $fill (local.get 0) (local.get 1)))))
     (i32.const 7)))

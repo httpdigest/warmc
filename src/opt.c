@@ -25621,8 +25621,10 @@ static void v_past(IrFunc *f, const uint8_t *inloop, uint32_t from, uint8_t bit,
    past the scalar loop, or a trip count that fills every vector replace it
    whole, and a constant defined only on the scalar path was then read where
    it was never made: the next loop added garbage, or ran out of memory on
-   a bound it never had.  The preheader is above both paths. */
+   a bound it never had.  The preheader is above both paths; where a call
+   with a handler ends it, they go ahead of the call (ir_emit_at_end). */
 static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
+  bool raises = ir_block_has_eh(f, pre);
 #define V_HOIST(x) do {                                                       \
     Ref r_ = (x);                                                             \
     if (r_ < f->ninsts && f->insts[r_].op == I_CONST &&                       \
@@ -25633,6 +25635,11 @@ static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
         if (ob_->insts[j_] != r_) ob_->insts[k_++] = ob_->insts[j_];          \
       ob_->ninsts = k_;                                                       \
       ifc_append(f, pre, r_);                                                 \
+      if (raises) {                                                           \
+        Ref *end_ = &f->blocks[pre].insts[f->blocks[pre].ninsts - 2];         \
+        end_[1] = end_[0];                                                    \
+        end_[0] = r_;                                                         \
+      }                                                                       \
     }                                                                         \
   } while (0)
   for (uint32_t oi = 0; oi < f->norder; oi++) {
