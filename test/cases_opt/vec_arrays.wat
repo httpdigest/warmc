@@ -39,14 +39,15 @@
 ;;   reread* around* within
 ;;               an element read ahead of the loop, or in one around it, and
 ;;               again when the loop has written it, _all in rounds that make
-;;               whole vectors; and a loop that runs past its array's end
+;;               whole vectors, _once one round of them; and a loop that runs
+;;               past its array's end
 ;;   moves       arrays the collector moves between one loop and the next
 ;;   made        an array made on the way into the loop alone, beside one that
 ;;               the collector moves where it is made
 ;;   types       one object under two array types
 ;;   held rows   arrays in a struct, and in an array
 ;;
-;; stats -O2 a64: vectorised=700
+;; stats -O2 a64: vectorised=702
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-bce
 ;; flags: -O3 -fno-float-reassoc -fno-fma
@@ -1226,6 +1227,8 @@
 ;; run: around 3 5 => i32:143949915
 ;; run: reread_all => i32:77
 ;; run: around_all 5 => i32:14
+;; run: reread_once 11 => i32:77
+;; run: around_once 5 => i32:313
 ;; run: within 90 90 => i64:-6322613062210612764
 ;; run: within 90 40 => i64:7425332728312647656
 ;; run: within 90 0 => i64:89
@@ -6638,6 +6641,26 @@
       (loop $l
         (array.set $i32 (local.get $a) (local.get $i) (local.get $r))
         (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 64))))
+      (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
+    (local.get $s))
+  ;; the same of a loop whose rounds are one round of vectors, which is no loop
+  ;; then and has the passes ahead of the vectors run again
+  (func (export "reread_once") (param $x i32) (result i32) (local $a (ref null $i32)) (local $i i32)
+    (local.set $a (array.new_default $i32 (i32.const 64)))
+    (array.set $i32 (local.get $a) (i32.const 2) (local.get $x))
+    (loop $l
+      (array.set $i32 (local.get $a) (local.get $i) (i32.const 77))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
+    (array.get $i32 (local.get $a) (i32.const 2)))
+  (func (export "around_once") (param $r i32) (result i32) (local $a (ref null $i32)) (local $i i32) (local $s i32)
+    (local.set $a (array.new_default $i32 (i32.const 64)))
+    (array.set $i32 (local.get $a) (i32.const 3) (local.get $r))
+    (loop $o
+      (local.set $s (i32.add (local.get $s) (array.get $i32 (local.get $a) (i32.const 3))))
+      (local.set $i (i32.const 0))
+      (loop $l
+        (array.set $i32 (local.get $a) (local.get $i) (i32.const 77))
+        (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
       (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
     (local.get $s))
   ;; an array the loop runs past, with nothing behind it

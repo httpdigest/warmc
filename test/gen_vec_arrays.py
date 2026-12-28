@@ -631,6 +631,26 @@ OWN = """  ;; an element read, the loop, the element again
         (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 64))))
       (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
     (local.get $s))
+  ;; the same of a loop whose rounds are one round of vectors, which is no loop
+  ;; then and has the passes ahead of the vectors run again
+  (func (export "reread_once") (param $x i32) (result i32) (local $a (ref null $i32)) (local $i i32)
+    (local.set $a (array.new_default $i32 (i32.const 64)))
+    (array.set $i32 (local.get $a) (i32.const 2) (local.get $x))
+    (loop $l
+      (array.set $i32 (local.get $a) (local.get $i) (i32.const 77))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
+    (array.get $i32 (local.get $a) (i32.const 2)))
+  (func (export "around_once") (param $r i32) (result i32) (local $a (ref null $i32)) (local $i i32) (local $s i32)
+    (local.set $a (array.new_default $i32 (i32.const 64)))
+    (array.set $i32 (local.get $a) (i32.const 3) (local.get $r))
+    (loop $o
+      (local.set $s (i32.add (local.get $s) (array.get $i32 (local.get $a) (i32.const 3))))
+      (local.set $i (i32.const 0))
+      (loop $l
+        (array.set $i32 (local.get $a) (local.get $i) (i32.const 77))
+        (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 16))))
+      (br_if $o (local.tee $r (i32.sub (local.get $r) (i32.const 1)))))
+    (local.get $s))
   ;; an array the loop runs past, with nothing behind it
   (func $within (param $a (ref null $i32)) (param $b (ref null $i32)) (param $n i32) (local $i i32) (local $m i32)
     (local.set $m (array.len (local.get $b)))
@@ -736,6 +756,7 @@ def own():
             a = [x + k if j < n else x for j, x in enumerate(a)]
         out.append(("around %d %d" % (n, r), "i32:%d" % s32(s)))
     out += [("reread_all", "i32:77"), ("around_all 5", "i32:%d" % (5 + 4 + 3 + 2))]
+    out += [("reread_once 11", "i32:77"), ("around_once 5", "i32:%d" % (5 + 4 * 77))]
     for n, m in ((90, 90), (90, 40), (90, 0), (40, 90), (500000, 5), (500000, 300000)):
         out.append(("within %d %d" % (n, m), "i64:%d" % s64(digest([3 if j < n else 0 for j in range(m)], 0) + n - 1)))
     for n, r in ((90, 7), (3000, 9000)):
@@ -800,7 +821,8 @@ HEAD = """;; Vectorised loops over arrays (opt.c vectorize_one: v_elem_index, th
 ;;   reread* around* within
 ;;               an element read ahead of the loop, or in one around it, and
 ;;               again when the loop has written it, _all in rounds that make
-;;               whole vectors; and a loop that runs past its array's end
+;;               whole vectors, _once one round of them; and a loop that runs
+;;               past its array's end
 ;;   moves       arrays the collector moves between one loop and the next
 ;;   made        an array made on the way into the loop alone, beside one that
 ;;               the collector moves where it is made

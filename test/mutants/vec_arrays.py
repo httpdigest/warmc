@@ -104,7 +104,6 @@ EQUIVALENT = {
  'two_far': 'fewer copies of the body in place of that test',
  'cond_down': 'no condition on a counter that goes down is made in lanes, and under any other the array holds them all',
  'effect_loop': 'what moves loads out of loops has run before there are vectors',
- 'effect_reads': 'no pass that hands elements on runs behind the vectoriser',
 }
 TARGETS = ['build/warmc', 'build/warmrt-macos.a']
 SOURCES = ['src', 'rt']
