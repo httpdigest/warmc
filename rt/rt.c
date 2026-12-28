@@ -3636,10 +3636,10 @@ static void gc_verify_fail(const char *what, u64 a) {
 
 static void gc_verify_ref_at(u64 v, u32 strong) {
   if (!GC_IS_OBJ(v)) return;
-  if (strong && (v & ST->gc_badmask))
-    gc_verify_fail("a root wears a colour compiled code would refuse", v);
   u64 off = GC_ADDR(v) - (u64)(uptr)ST->gc_base;
   if (off >= ST->gc_heap_bytes) return;
+  if (strong && (v & ST->gc_badmask))
+    gc_verify_fail("a root wears a colour compiled code would refuse", v);
   u64 healed = gc_heal_ptr(v);
   u32 g = (u32)((GC_ADDR(healed) - (u64)(uptr)ST->gc_base) >> GC_GRAN_SHIFT);
   if (ST->gc_pages[g].kind == GCP_FREE)
@@ -4274,6 +4274,8 @@ static void gc_assist(void) {
 }
 
 u64 warmc_gc_load_barrier(u64 ref, u64 *slot) {
+  /* a reference of the host's, whose bits are its own, a colour's as well */
+  if (!gc_in_heap(ref)) return ref;
   ST->gc_mut.barrier_slow++;
   u64 good = gc_heal_reloc(ref);
   if (slot) *slot = good;
