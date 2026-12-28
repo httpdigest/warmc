@@ -1693,6 +1693,7 @@ make conformance    # Write CONFORMANCE.md with results by proposal
 make fuzz           # Compare random modules with wasm-interp
 make fuzz-gc        # Compare optimisation levels on random GC modules
 make fuzz-loops     # Compare them on random loops over memory and arrays
+make fuzz-ways      # Compare them on random loops with exits, handlers and continuations
 make check-combos   # Test combinations of optimisation passes
 make gc-jitter      # Vary collector scheduling
 make check-linux    # Run Linux binaries in an arm64 Debian container

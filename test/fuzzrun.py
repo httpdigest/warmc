@@ -1,6 +1,6 @@
-"""What test/fuzz_gc.py and test/fuzz_loops.py share: a seed's module compiled
-several ways, the answers of its programs held against the first's, and the
-command line around that.
+"""What test/fuzz_gc.py, test/fuzz_loops.py and test/fuzz_ways.py share: a
+seed's module compiled several ways, the answers of its programs held against
+the first's, and the command line around that.
 
 Limits are of CPU time (hostbuild.run_program): a run has as many jobs as the
 machine has cores, and is seldom the only work there.

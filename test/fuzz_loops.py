@@ -917,10 +917,11 @@ REFERENCE = "-O0 -fexact-trap"
 
 class Loops(fuzzrun.Runner):
     name, option, families = "loops", "kind", ("int", "f32", "f64", "gc")
+    make = staticmethod(make)
 
-    @staticmethod
-    def text(seed, family):
-        return make(seed, family)[0]
+    @classmethod
+    def text(cls, seed, family):
+        return cls.make(seed, family)[0]
 
     def answers(self, exe, calls, gc={}):
         """what each call of a run answers, and `state` after it; a call that
@@ -953,7 +954,7 @@ class Loops(fuzzrun.Runner):
             raise Wrong(REFERENCE + " is not wasmtime's", q.stderr.strip()[:600])
 
     def check(self, seed, text, wat, exe):
-        runs = make(seed, self.a.family)[1]
+        runs = self.make(seed, self.a.family)[1]
         self.compile(wat, exe, REFERENCE)
         want = [self.answers(exe, c) for c in runs]
         for c, ws in zip(runs, want):
