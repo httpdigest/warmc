@@ -19,6 +19,8 @@
 ;;   cast        to the type it has; nonnull traps at a null, and is no move
 ;;   sums xors* latest on_condition one_of_two two swap every2nd reversed
 ;;               loops that do more, or no copy in order
+;;   clear_2nd clear_4th
+;;               every second or fourth only, of which the others stay
 ;;   queue grow  thousands of moves while the collector marks and moves
 ;;   some i31s   references that are never null, and that are no objects
 ;;   moved filled_*
@@ -397,6 +399,16 @@
 ;; run: i31s 2 => i64:1216573199260956121
 ;; run: i31s 25 => i64:-513722399100992093
 ;; run: i31s 70 => i64:-5838511714263154416
+;; run: clear_2nd 0 => i64:0
+;; run: clear_2nd 1 => i64:5497558147199
+;; run: clear_2nd 24 => i64:5199089053108786733
+;; run: clear_2nd 90 => i64:8360243251520638348
+;; run: clear_2nd 91 => i64:-2018730723943758046
+;; run: clear_4th 0 => i64:0
+;; run: clear_4th 1 => i64:5497558147199
+;; run: clear_4th 24 => i64:-1687566748648624640
+;; run: clear_4th 90 => i64:-1384631586868799565
+;; run: clear_4th 91 => i64:4579005137413483782
 ;; run: moved => i64:3843714335259529319
 ;; run: filled_i8 => i64:7263883891787848249
 ;; run: filled_i16 => i64:6081116787953115689
@@ -1209,6 +1221,24 @@
       (local.set $h (call $mix (local.get $h) (i64.extend_i32_u (i31.get_u (array.get $i31s (local.get $a) (local.get $i))))))
       (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
     (local.get $h))
+  ;; an array's length is where these end, so that nothing but the stride of
+  ;; what they clear keeps them from being an array.fill
+  (func (export "clear_2nd") (param $n i32) (result i64) (local $a (ref null $refs)) (local $i i32)
+    (local.set $a (call $new (local.get $n) (i32.const 1)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (array.set $refs (local.get $a) (local.get $i) (ref.null $box))
+      (local.set $i (i32.add (local.get $i) (i32.const 2)))
+      (br $l)))
+    (call $held (local.get $a) (i64.const 0)))
+  (func (export "clear_4th") (param $n i32) (result i64) (local $a (ref null $refs)) (local $i i32)
+    (local.set $a (call $new (local.get $n) (i32.const 1)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (array.set $refs (local.get $a) (local.get $i) (ref.null $box))
+      (local.set $i (i32.add (local.get $i) (i32.const 4)))
+      (br $l)))
+    (call $held (local.get $a) (i64.const 0)))
   ;; what array.copy of references does by itself: all of up to 21, to at most
   ;; ten places ahead or behind
   (func (export "moved") (result i64) (local $a (ref null $i31s)) (local $d i32) (local $n i32) (local $i i32) (local $h i64)

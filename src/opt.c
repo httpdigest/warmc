@@ -27134,10 +27134,9 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     nvec = (uint32_t)(Sa / VEC_BYTES);
     if (nvec > VEC_MAX_VEC) VREJ("stride spans too many vectors");
   }
-  if (refs) {
-    if (Sa != width) VREJ("references with others between them");
-    U = 1;
-  }
+  /* (references of which a round leaves others out are no group: refused
+     below, as there is one load at most and one store) */
+  if (refs) U = 1;
   uint32_t k = (uint32_t)(Sa / width);
   uint32_t mpv = k / nvec;
   uint32_t W = (uint32_t)(Sa * U);

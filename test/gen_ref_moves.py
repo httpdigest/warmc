@@ -226,6 +226,24 @@ OWN = """  ;; ArrayList.remove(0) and add, over and over: what is moved are new 
       (local.set $h (call $mix (local.get $h) (i64.extend_i32_u (i31.get_u (array.get $i31s (local.get $a) (local.get $i))))))
       (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
     (local.get $h))
+  ;; an array's length is where these end, so that nothing but the stride of
+  ;; what they clear keeps them from being an array.fill
+  (func (export "clear_2nd") (param $n i32) (result i64) (local $a (ref null $refs)) (local $i i32)
+    (local.set $a (call $new (local.get $n) (i32.const 1)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (array.set $refs (local.get $a) (local.get $i) (ref.null $box))
+      (local.set $i (i32.add (local.get $i) (i32.const 2)))
+      (br $l)))
+    (call $held (local.get $a) (i64.const 0)))
+  (func (export "clear_4th") (param $n i32) (result i64) (local $a (ref null $refs)) (local $i i32)
+    (local.set $a (call $new (local.get $n) (i32.const 1)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (array.set $refs (local.get $a) (local.get $i) (ref.null $box))
+      (local.set $i (i32.add (local.get $i) (i32.const 4)))
+      (br $l)))
+    (call $held (local.get $a) (i64.const 0)))
   ;; what array.copy of references does by itself: all of up to 21, to at most
   ;; ten places ahead or behind
   (func (export "moved") (result i64) (local $a (ref null $i31s)) (local $d i32) (local $n i32) (local $i i32) (local $h i64)
@@ -271,6 +289,7 @@ for st, (was, now, got) in FILLS.items():
 """ % (st, st, st, st, st, was, st, now, got.replace("%s", "(local.get $a) (local.get $i)"))
 OWN_RUNS = ([("queue", 40, 300), ("queue", 20, 50), ("queue", 500, 9000), ("grow", 60, 5000), ("grow", 3000, 900)]
             + [("some", n) for n in (1, 24, 70)] + [("i31s", n) for n in (2, 25, 70)]
+            + [(f, n) for f in ("clear_2nd", "clear_4th") for n in (0, 1, 24, 90, 91)]
             + [("moved",)] + [("filled_" + st,) for st in FILLS])
 
 HEAD = """;; Loops that only move references, made one array.copy or array.fill (opt.c
@@ -294,6 +313,8 @@ HEAD = """;; Loops that only move references, made one array.copy or array.fill 
 ;;   cast        to the type it has; nonnull traps at a null, and is no move
 ;;   sums xors* latest on_condition one_of_two two swap every2nd reversed
 ;;               loops that do more, or no copy in order
+;;   clear_2nd clear_4th
+;;               every second or fourth only, of which the others stay
 ;;   queue grow  thousands of moves while the collector marks and moves
 ;;   some i31s   references that are never null, and that are no objects
 ;;   moved filled_*
