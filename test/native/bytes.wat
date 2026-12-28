@@ -2,10 +2,11 @@
 ;; (array i8) or (array (mut i8)) parameter is two of C's arguments, the
 ;; address of the array's bytes and their count, which C reads and writes
 ;; in place.  Arrays of every size, C's writes read back here, five arrays
-;; among numbers (the last ones on the stack), and many collections between
-;; calls, the array C reads moved by them or not.  Each result checked, the
-;; program exiting with the number of the first that is wrong, or printing
-;; "bytes: ok".
+;; among numbers (the last ones on the stack), many collections between
+;; calls, the array C reads moved by them or not, and an array made on the
+;; way to the call that takes it beside an older one.  Each result checked,
+;; the program exiting with the number of the first that is wrong, or
+;; printing "bytes: ok".
 (module
   (type $ro (array i8))
   (type $bytes (array (mut i8)))
@@ -20,6 +21,7 @@
   (import "c" "nb_many" (func $many (param i32 (ref $ro) f64 (ref $ro) (ref $bytes) (ref $ro) i64 (ref $bytes))
                                    (result i64)))
   (import "c" "nb_addr" (func $addr (param (ref $ro)) (result i64)))
+  (import "c" "nb_add" (func $add (param (ref $bytes) (ref $bytes))))
   (memory 1)
   (data (i32.const 16) "bytes: ok\n")
   (data $hw "hello, world")
@@ -29,6 +31,14 @@
 
   (func $check (param $ok i32) (param $n i32)
     (if (i32.eqz (local.get $ok)) (then (call $proc_exit (local.get $n)))))
+
+  ;; the bytes of a new array added to an older one's, r rounds of it, one of
+  ;; which has no use for the new one
+  (func $added (param $r i32) (param $a (ref $bytes)) (local $b (ref $bytes))
+    (loop $l
+      (local.set $b (array.new_fixed $bytes 3 (local.get $r) (i32.const 1) (i32.const 2)))
+      (if (i32.ne (local.get $r) (i32.const 3)) (then (call $add (local.get $a) (local.get $b))))
+      (br_if $l (local.tee $r (i32.sub (local.get $r) (i32.const 1))))))
 
   (func (export "_start")
     (local $hw (ref null $ro)) (local $m (ref null $bytes)) (local $c (ref null $bytes)) (local $e (ref null $bytes))
@@ -79,6 +89,11 @@
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $l (i32.lt_u (local.get $i) (i32.const 2000))))
     (call $check (i32.eq (array.get_u $bytes (local.get $g) (i32.const 65535)) (i32.const 207)) (i32.const 17))
+    (local.set $m (array.new_default $bytes (i32.const 40)))
+    (call $added (i32.const 60) (ref.as_non_null (local.get $m)))
+    (call $check (i32.eq (array.get_u $bytes (local.get $m) (i32.const 0)) (i32.const 35)) (i32.const 18))
+    (call $check (i32.eq (array.get_u $bytes (local.get $m) (i32.const 1)) (i32.const 59)) (i32.const 19))
+    (call $check (i32.eq (array.get_u $bytes (local.get $m) (i32.const 2)) (i32.const 118)) (i32.const 20))
     (i32.store (i32.const 0) (i32.const 16))
     (i32.store (i32.const 4) (i32.const 10))
     (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))))

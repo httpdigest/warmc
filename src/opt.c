@@ -5183,8 +5183,8 @@ static uint32_t es_elem_index(IrFunc *f, const EsObj *o, Ref idx) {
 }
 
 /* Whether argument j of v is a use the object's fields can stand in for.
-   *elem: an element access at an index this cannot place, which no
-   escape point can rescue either. */
+   *elem: an element access at an index this cannot place, or an address in
+   the array, which no escape point can rescue either. */
 static bool es_use_local(IrFunc *f, const EsObj *o, Ref v, uint32_t j, bool *elem) {
   Module *m = f->m;
   Inst *in = &f->insts[v];
@@ -5201,6 +5201,11 @@ static bool es_use_local(IrFunc *f, const EsObj *o, Ref v, uint32_t j, bool *ele
       *elem = o->dead_only || es_elem_index(f, o, a[1]) == UINT32_MAX;
       return true;
     case I_ARRAY_LEN: return j == 0 && o->kind == ESK_ARRAY;
+    /* Made real where its address is taken, the array would be allocated
+       behind the addresses of a call's other arrays, taken just before, and
+       an allocation is a safepoint: the collector may move those arrays
+       there, and the call finds where they were. */
+    case I_ARRAY_DATA: *elem = true; return true;
     case I_TRAP_IF: return in->imm == TRAP_NULL_REF && in->nargs == 1;
     case I_REF_IS_NULL: case I_REF_CONVERT: return true;
     case I_REF_TEST: return es_ref_test(m, o->ti, in->imm, in->imm2) >= 0;

@@ -9,6 +9,9 @@
     warmc_memory_base gives, and warmc_call imports, calls of the C
     function at the address their last argument holds -- an address the
     call before made, in x0, where the first argument goes;
+  * test/native/bytes.wat hands C byte arrays, their address and their
+    count, as the program runs by itself and with a collector that moves
+    every array at every allocation;
   * a C function's arguments are hinted into C's registers, so that none is
     computed into wasm's and moved, and a warmc_call's address into the one
     after them, where it is called;
@@ -55,8 +58,12 @@ def host():
     return None
 
 
+# every compile checks its IR, as run_optcases.py's do
+VERIFY = dict(os.environ, WARMC_VERIFY_SSA="1", WARMC_VERIFY_RA="1")
+
+
 def warmc(args):
-    return subprocess.run([WARMC] + args, capture_output=True, text=True)
+    return subprocess.run([WARMC] + args, capture_output=True, text=True, env=VERIFY)
 
 
 # Each a module and what warmc says when it refuses it.
@@ -131,14 +138,17 @@ def run_refusals(work, target, rt):
         fail("-c: warmc_call is a symbol of the object, not a call through an address")
 
 
-# each program, its C, and what it prints when every check holds: bytes.wat
-# hands C byte arrays, the address of their bytes and their count
-PROGRAMS = (("natives", "native: ok\n"), ("bytes", "bytes: ok\n"))
+# a collection at every allocation, which moves every array
+MOVES = {"WARMC_GC_STRESS": "1", "WARMC_GC_RELOCATE_ALL": "1"}
+# each program, its C, what it prints when every check holds, and the
+# environments it runs in: bytes.wat hands C byte arrays, the address of
+# their bytes and their count
+PROGRAMS = (("natives", "native: ok\n", ({},)), ("bytes", "bytes: ok\n", ({}, MOVES)))
 
 
 def run_calls(work, target, rt, cflags):
     runs = 0
-    for name, ok in PROGRAMS:
+    for name, ok, envs in PROGRAMS:
         obj = os.path.join(work, name + ".o")
         r = subprocess.run(["clang", "-O2", "-c"] + cflags + ["-I", os.path.join(ROOT, "rt"), "-o", obj,
                             os.path.join(NATIVE, name + ".c")], capture_output=True, text=True)
@@ -152,11 +162,12 @@ def run_calls(work, target, rt, cflags):
             if r.returncode != 0:
                 fail("%s.wat %s: warmc: %s" % (name, level, r.stderr.strip()[:400]))
                 continue
-            got = subprocess.run([exe], capture_output=True, text=True)
-            runs += 1
-            if got.returncode != 0 or got.stdout != ok:
-                fail("%s.wat %s: exit %d (the check that failed), stdout %r"
-                     % (name, level, got.returncode, got.stdout[:200]))
+            for env in envs:
+                got = subprocess.run([exe], capture_output=True, text=True, env=dict(os.environ, **env))
+                runs += 1
+                if got.returncode != 0 or got.stdout != ok:
+                    fail("%s.wat %s%s: exit %d (the check that failed), stdout %r"
+                         % (name, "".join("%s=%s " % x for x in env.items()), level, got.returncode, got.stdout[:200]))
         if name == "bytes":
             run_null(work, target, rt, obj)
     return runs

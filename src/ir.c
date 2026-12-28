@@ -2757,18 +2757,41 @@ static bool ir_is_mem_base(const IrFunc *f, Ref x) {
   return f->insts[x].op == I_MEM_BASE;
 }
 
+/* Whether no way from where x was made to position at of block bi, where it
+   is read, passes a safepoint; seen is by block, stamp a number new to it */
+static bool ir_no_safepoint_since(const IrFunc *f, Ref x, uint32_t bi, uint32_t at,
+                                  uint32_t *seen, uint32_t stamp, uint32_t *work) {
+  uint32_t nwork = 0;
+  for (;;) {
+    const Block *b = &f->blocks[bi];
+    for (; at > 0 && b->insts[at - 1] != x; at--)
+      if (ir_op_is_gc_safepoint(f->insts[b->insts[at - 1]].op)) return false;
+    if (at == 0 && !(f->insts[x].op == I_PARAM && f->insts[x].block == bi))
+      for (uint32_t p = 0; p < b->npreds; p++)
+        if (seen[b->preds[p]] != stamp) {
+          seen[b->preds[p]] = stamp;
+          work[nwork++] = b->preds[p];
+        }
+    if (!nwork) return true;
+    bi = work[--nwork];
+    at = f->blocks[bi].ninsts;
+  }
+}
+
 /* Where an access reads or writes.  A native address is made by mem_ptr, or
    of mem_base, or of another native one; every other address is an index,
-   counted from its memory's base.  An element's in an array, which only a
-   vector access takes that says so (VMEM_ELEMS), is made by elem_ptr.  The back ends tell which of the two a
+   counted from its memory's base.  The back ends tell which of the two a
    load or a store has by the instructions that make it, a mem_ptr or a
    mem_addr of a mem_base, and add the base to any other.  So a merge, a copy
    or a sum of native addresses serves a vector access, which takes native
    ones alone, and no load or store; and the offset of a load's or a store's
-   own, imm, is read only beside a mem_ptr.  Off unless WARMC_VERIFY_SSA is
-   set. */
+   own, imm, is read only beside a mem_ptr.  An address in an array is made
+   by elem_ptr, for the vector accesses that say so (VMEM_ELEMS), or by
+   array.data, for a call, and no safepoint comes between it and what reads
+   it: the collector may move the array there.  Off unless WARMC_VERIFY_SSA
+   is set. */
 static void ir_verify_addrs(IrFunc *f, const char *stage) {
-  enum { AT_MEM = 1, AT_ELEM = 2 };
+  enum { AT_MEM = 1, AT_ELEM = 2, AT_DATA = 4 };
   uint8_t *native = xcalloc(f->ninsts ? f->ninsts : 1, 1);
 #define NATIVE(x_) native[ir_resolve(f, (x_))]
   for (bool again = true; again;) {
@@ -2783,6 +2806,7 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
         switch (in->op) {
           case I_MEM_PTR: case I_MEM_BASE: n = AT_MEM; break;
           case I_ELEM_PTR: n = AT_ELEM; break;
+          case I_ARRAY_DATA: n = AT_DATA; break;
           case I_MEM_ADDR: n = in->nargs == 2 ? NATIVE(a[1]) : 0; break;
           case I_ADD: case I_SELECT: n = NATIVE(a[0]) | NATIVE(a[1]); break;
           case I_SUB: n = NATIVE(a[1]) ? 0 : NATIVE(a[0]); break;
@@ -2829,6 +2853,26 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
                     f->m->funcs[f->func_index].sym, ir_op_name(in->op), bad, at, ir_op_name(ai->op));
     }
   }
+  uint32_t *seen = xcalloc(f->nblocks ? f->nblocks : 1, sizeof *seen), stamp = 0;
+  uint32_t *work = xmalloc((f->nblocks ? f->nblocks : 1) * sizeof *work);
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    uint32_t bi = f->order[oi];
+    const Block *b = &f->blocks[bi];
+    for (uint32_t i = 0; i < b->ninsts + b->nsuccs; i++) {
+      const Edge *e = i < b->ninsts ? NULL : &b->succs[i - b->ninsts];
+      const Ref *a = e ? e->args : ir_args(f, b->insts[i]);
+      uint32_t na = e ? e->nargs : f->insts[b->insts[i]].nargs;
+      for (uint32_t j = 0; j < na; j++) {
+        Ref x = ir_resolve(f, a[j]);
+        if ((native[x] & (AT_ELEM | AT_DATA)) &&
+            !ir_no_safepoint_since(f, x, bi, e ? b->ninsts : i, seen, ++stamp, work))
+          warmc_fatal("ir_verify(%s): b%u of %s reads v%u, an address in an array, behind a "
+                      "safepoint", stage, bi, f->m->funcs[f->func_index].sym, x);
+      }
+    }
+  }
+  xfree(work);
+  xfree(seen);
 #undef NATIVE
   xfree(native);
 }

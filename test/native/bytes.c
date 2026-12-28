@@ -24,6 +24,10 @@ void nb_fill(uint8_t *p, size_t n, int32_t c) {
   for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(c + (int32_t)i);
 }
 
+void nb_add(uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
+  for (size_t i = 0; i < an && i < bn; i++) a[i] = (uint8_t)(a[i] + b[i]);
+}
+
 /* as memcmp, then the shorter first */
 int32_t nb_cmp(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
   size_t n = an < bn ? an : bn;
