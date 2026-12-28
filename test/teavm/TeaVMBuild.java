@@ -128,7 +128,7 @@ public final class TeaVMBuild {
             for (var p : s.filter(p -> p.toString().endsWith(".class")).collect(Collectors.toList())) {
                 var name = patched.relativize(p).toString().replace(File.separatorChar, '/');
                 var url = loader.getResource(name);
-                if (url == null || !url.getProtocol().equals("file") || !Path.of(url.toURI()).equals(p)) {
+                if (url == null || !url.getProtocol().equals("file") || !Files.isSameFile(Path.of(url.toURI()), p)) {
                     System.err.println(name + " comes from " + url + ", not " + patched
                             + ": put it ahead of TeaVM's jars on the class path");
                     System.exit(1);
