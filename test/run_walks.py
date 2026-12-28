@@ -40,8 +40,11 @@ of them does:
   arrays   10000 arrays, all of them live while 1200 more are made: the
            collector's list of roots at each (isel_core.inc add_gcroot,
            module_data.c sort_roots)
+  tests    850 tests of one value in a row: a way out of one is decided at
+           all that follow (opt.c pass_thread)
   loops    3200 loops in a row that run in vectors: which blocks are a
-           loop's (opt.c vs_loop), who reads what it makes (readers_of)
+           loop's (opt.c vs_loop), who reads what it makes (readers_of), and
+           the order of the blocks after each (ir.c order_spliced)
   bytes    8000 byte shuffles, no two alike, that take two instructions
            each or a table: which two (isel.c sh_plan)
 
@@ -373,6 +376,23 @@ def arrays():
     return [f], [("arrays", (x,), model(x)) for x in (0, 3, short - 1, short, -1)]
 
 
+def tests():
+    n, values = 850, 500
+    f = ('  (func (export "tests") (param $x i32) (result i32) (local $s i32)\n' +
+         "".join("    (if (i32.eq (local.get $x) (i32.const %d))\n"
+                 "      (then (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3)) (i32.const %d)))))\n"
+                 % (q % values, q + 1) for q in range(n)) +
+         "    (local.get $s))\n")
+
+    def model(x):
+        s = 0
+        for q in range(n):
+            if x == q % values:
+                s = s * 3 + q + 1
+        return s
+    return [f], [("tests", (x,), model(x)) for x in (0, 5, 199, 200, values - 1, values, -1)]
+
+
 def loops():
     n, at = 3200, 8192
     f = ('  (func (export "loops") (param $p i32) (param $n i32) (result i32) (local $s i32) (local $i i32)\n' +
@@ -404,7 +424,7 @@ def loops():
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
-    "array": array, "arrays": arrays, "loops": loops, "bytes": bytes_,
+    "array": array, "arrays": arrays, "tests": tests, "loops": loops, "bytes": bytes_,
 }
 
 
