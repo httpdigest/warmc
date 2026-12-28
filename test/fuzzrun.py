@@ -14,9 +14,35 @@ import sys
 import tempfile
 
 import hostbuild
+import run_combos
 
-COMPILE_LIMIT = 60      # seconds
+COMPILE_LIMIT = 10      # seconds: a module of a few functions takes some hundredths of one
 RUN_LIMIT = 30
+
+# the compiler's checks of its own work: the IR's form after each pass, the
+# registers handed out, the use counts, and what a gate says need not be done
+VERIFY = {"WARMC_" + v: "1" for v in ("VERIFY_SSA", "VERIFY_RA", "VERIFY_UC", "VERIFY_GATES", "THREAD_VERIFY")}
+# with one processor's code to run, the other's is made too, and thrown away
+OTHER = ["-c", "--target", "macos" if hostbuild.WINDOWS else "windows"]
+SETTINGS = run_combos.pairs_array(len(run_combos.PASSES))[1:]
+
+
+def some_off(r, passes):
+    """-f flags that turn one to three of the passes off, or now and then the
+    half of all there are that one of test/run_combos.py's settings does"""
+    off = r.sample(passes, r.randint(1, 3))
+    if r.random() < .25:
+        off = [p for p, no in zip(run_combos.PASSES, r.choice(SETTINGS)) if no]
+    return " ".join("-fno-" + p for p in off)
+
+
+def beside(seed):
+    """the collector's settings for a cycle after about every kilobyte, on its
+    own thread: it sleeps once a mark is on and dawdles here and there, so
+    that the program runs, reads and moves references meanwhile"""
+    return {"WARMC_GC_" + k: v for k, v in (
+        ("MIN_KB", "1"), ("FIRST_KB", "1"), ("MARK_STALL", "40"), ("JITTER", "64"),
+        ("JITTER_SEED", str(seed)), ("VERIFY", "1"))}
 
 
 class Wrong(Exception):
@@ -34,29 +60,41 @@ class Runner:
     def __init__(self, a):
         self.a = a
         self.warmc = [hostbuild.exe(os.path.join(a.build, "warmc"))] + hostbuild.host_flags(a.build)
+        jit = hostbuild.exe(os.path.join(a.build, "warmrun"))
+        self.warmrun = jit if os.path.isfile(jit) else None     # (`make jit` makes it)
 
-    def compile(self, wat, exe, flags, check=False, env={}):
+    def compile(self, wat, exe, flags, check=False, warmc=None, env={}):
         """with `check`, a program that tests what the optimiser took for
         granted; `env`, more of the compiler's environment"""
         at = flags + (" WARMC_CHECK_TYPES=1" if check else "")
-        env = dict(os.environ, WARMC_VERIFY_SSA="1", WARMC_VERIFY_RA="1", **env)
+        env = dict(os.environ, **VERIFY, **env)
         env.pop("WARMC_CHECK_TYPES", None)
         if check:
             env["WARMC_CHECK_TYPES"] = "1"
         try:
-            q = hostbuild.run_program(self.warmc + ["-o", exe, wat] + flags.split(), COMPILE_LIMIT, env=env)
+            q = hostbuild.run_program((warmc or self.warmc) + ["-o", exe, wat] + flags.split(), COMPILE_LIMIT, env=env)
         except subprocess.TimeoutExpired:
             raise Wrong("does not compile at " + at, "no end after %d s" % COMPILE_LIMIT)
         if q.returncode:
             raise Wrong("does not compile at " + at, q.stderr.strip()[:600] or "exit code %d" % q.returncode)
 
-    def run(self, argv, gc={}, **more):
-        """a program with the collector's settings `gc` and none of the
-        caller's, or None if it does not end"""
+    def other(self, wat, exe, flags):
+        """that the module compiles for the other processor as well"""
+        self.compile(wat, exe + ".obj", " ".join([flags] + OTHER), warmc=self.warmc[:1])
+
+    def jit(self, wat, flags, calls, env={}):
+        """what the JIT's runner prints of calls, up to the first trap, which
+        ends it, or None if it does not end"""
+        return self.run([self.warmrun, "-j1"] + flags.split() + [wat] + calls, dict(VERIFY, **env),
+                        stderr=subprocess.STDOUT)
+
+    def run(self, argv, gc={}, limit=RUN_LIMIT, **more):
+        """a program with the settings `gc`, the collector's and others, and
+        none of the caller's for the collector, or None if it does not end"""
         env = {k: v for k, v in os.environ.items() if not k.startswith("WARMC_GC_")}
         env.update(gc)
         try:
-            return hostbuild.run_program(argv, RUN_LIMIT, env=env, **more)
+            return hostbuild.run_program(argv, limit, env=env, **more)
         except subprocess.TimeoutExpired:
             return None
 

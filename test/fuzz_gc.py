@@ -37,8 +37,10 @@ type, that an access left without its check needs none -- so a wrong
 assumption fails though no answer changes; and one program runs again with a
 collection at every allocation, dead objects poisoned and in most of the
 programs every other one moved, where a reference the code did not tell the
-collector about is a wrong answer.  With
---wasmtime each -O0 answer is held against wasmtime's too.
+collector about is a wrong answer.  The compiler checks its own work
+throughout (fuzzrun.py's VERIFY), and half of the modules compile for the
+other processor, too.  With --wasmtime each -O0 answer is held against
+wasmtime's.
 
 A failure prints its seed and leaves the module in --out; the same seed makes
 the same module.  This is a soak tool like test/fuzz.py, not part of `make
@@ -52,7 +54,7 @@ import re
 import sys
 
 import fuzzrun
-from fuzzrun import Wrong
+from fuzzrun import Wrong, some_off
 
 CALLS = [(e, a) for e in ("e0", "e1") for a in ((0, 0), (1, 5), (5, 5), (-128, 127), (128, -129), (1000, 2))]
 
@@ -952,7 +954,7 @@ def levels(seed):
     the program checks what was taken for granted, and the collector's
     settings it runs with a second time, or None"""
     r = random.Random(seed ^ 0x5a5a)
-    off = " ".join("-fno-" + p for p in r.sample(OFF, r.randint(1, 3)))
+    off = some_off(r, OFF)
     # a collection at every allocation, the heap verified after it and what is
     # dead poisoned, and in most programs every object moved: a reference the
     # code did not tell the collector about is gone at the next read
@@ -1003,6 +1005,8 @@ class Gc(fuzzrun.Runner):
             self.against_wasmtime(wat, want)
         for flags, check, gc in levels(seed):
             self.compile(wat, exe, flags, check)
+            if seed % 2:
+                self.other(wat, exe, flags)
             for env in [{}] + [gc] * (gc is not None):
                 got = self.answers(exe, env)
                 if got != want:

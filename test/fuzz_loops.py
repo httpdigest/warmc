@@ -9,12 +9,16 @@ instruction.  A module is made of
 
   * a kind: whole numbers of every width in one linear memory (now and then
     two memories, or one with 64-bit addresses), f32 or f64 alone in it, or
-    GC arrays of i8, i16, i32, i64, f32, f64 and of references to boxes;
+    GC arrays of i8, i16, i32, i64, f32, f64 and of references to boxes, held
+    in globals, in the fields of one object, in locals -- where two names
+    may stand for one array, or one for none -- made by the function itself
+    or handed to it;
   * two to four functions of (n, k), each a loop -- counted up or down, by
     one or more, compared signed or not, tested at the top or the bottom or
-    at the bottom alone, wherever the bound lies, a pointer in place of the
-    counter, a counter of 64 bits whose addresses are wrapped, one loop in
-    another -- a search and nothing else, or a run of neighbouring stores.
+    at the bottom alone, wherever the bound lies, a fixed number of times, to
+    the end of an array, a pointer in place of the counter, a counter of 64
+    bits whose addresses are wrapped, one loop in another -- a search and
+    nothing else, or a run of neighbouring stores.
     What a loop does is a few of: a store of a random expression, a
     reduction, a value carried to the next round, a store or an exit on a
     condition, or one of the shapes compilers know by name: copies up and
@@ -24,8 +28,8 @@ instruction.  A module is made of
     a test and stored.  Half of the functions on whole numbers are plain:
     one element type, and only what vectors can do.  Some leave early by
     their counter, as a bounds check does, some loops over references only
-    move them, and some functions have a handler around their loops, for a
-    call beside them that throws;
+    move them, and some functions have a handler around their loops, or one
+    in them, for a call that throws in some round;
   * accesses that leave the memory or the array at some round, in a share of
     them;
   * `state`, a hash of all there is in memory, arrays and globals.
@@ -35,7 +39,9 @@ in one process.  What the calls answer, and the state, must be what -O0 has;
 and where one traps, which trap, and with -fexact-trap the state after it.
 Without that flag the state after a trap is not specified, so a run counts up
 to its first.  With --wasmtime, -O0 itself is held against wasmtime, the
-state after traps included.
+state after traps included.  The compiler checks its own work throughout
+(fuzzrun.py's VERIFY), half of the programs over arrays test what it took for
+granted, and half of the modules compile for the other processor, too.
 
 The specification leaves a NaN's sign and payload open.  Memory that holds
 floats is therefore never read as whole numbers, and `state` takes every NaN
@@ -53,7 +59,7 @@ import subprocess
 import sys
 
 import fuzzrun
-from fuzzrun import Wrong
+from fuzzrun import Wrong, some_off
 
 PAGE = 65536
 
@@ -113,9 +119,15 @@ class Module:
         self.turn = None                        # (start, step) of a loop that steps by a power of two
         self.long = False                       # the loop's counter is an i64
         self.throws = False                     # a function has a handler
+        self.pokes = False                      # a loop calls what writes
+        self.lists = False                      # an object holds the arrays
+        self.many = r.random() < .15            # hundreds of rounds: vectors four at a time, again and again
 
     def p(self, q):
         return self.r.random() < q
+
+    def length(self):
+        return self.r.randrange(310, 600) if self.many else self.r.randrange(90, 130)
 
     def lit(self, t, v=None):
         return "(%s.const %s)" % (t, self.r.choice(CONST[t]) if v is None else v)
@@ -127,17 +139,20 @@ class Module:
         elements e if it matters: a dict that elem and put take"""
         r = self.r
         if self.gc:
-            e = e or (r.choice(ARRS + ("ref",) * 2) if self.p(.7) or not f["types"] else r.choice(f["types"]))
+            e = e or f["plain"] or (r.choice(ARRS + ("ref",) * 2) if self.p(.7) or not f["types"] else r.choice(f["types"]))
             f["types"].append(e)
             a = ("r" if e == "ref" else ELEMS[e][4]) + str(r.randrange(2))
             if a not in self.arrs:
-                self.arrs[a] = r.choice((0, 1, 5, 16, 33, 64)) if self.p(self.bad) else r.randrange(90, 130)
+                self.arrs[a] = r.choice((0, 1, 5, 16, 33, 64)) if self.p(self.bad) else self.length()
             how = r.random()
             v = "(global.get $%s)" % a          # read again in every round
-            if how < .85:
+            if how < .8:
                 v = "(local.get $%s)" % a
-                f["init"][a] = "(local.set $%s (global.get $%s))" % (a, a)
-                f["locals"][a] = "(ref null $%s)" % a[0]
+                if a not in f["init"]:
+                    f["init"][a] = "(local.set $%s %s)" % (a, self.held(a))
+                    f["locals"][a] = "(ref null $%s)" % a[0]
+            elif how < .92:
+                v = "(struct.get $list $%s %s)" % (a, self.list(f))
             return {"e": e, "arr": a, "v": v}
         turn = self.turn if self.p(.5) else None
         if self.kind == "int":
@@ -174,6 +189,31 @@ class Module:
             f["init"][m["l"]] = "(local.set $%s %s)" % (m["l"], b)
         return m
 
+    def held(self, a):
+        """the array a function calls a: a's own, a new one, or for some k the
+        other one of the type, which has a name of its own there too, or none"""
+        r = self.r
+        w = r.random()
+        if w < .1:
+            n = "(i32.const %d)" % self.length() if self.p(.6) else "(i32.and (local.get $n) (i32.const 511))"
+            return "(array.new_default $%s %s)" % (a[0], n)
+        if w < .7:
+            return "(global.get $%s)" % a
+        b = a[0] + "10"[int(a[1])]
+        if w < .95:
+            self.arrs.setdefault(b, self.length())
+        return "(select (result (ref null $%s)) (global.get $%s) %s (i32.and (local.get $k) (i32.const %d)))" % (
+            a[0], a, "(global.get $%s)" % b if w < .95 else "(ref.null $%s)" % a[0], r.choice((1, 2, 4, 8)))
+
+    def list(self, f):
+        """the object that holds every array and a number of elements"""
+        self.lists = True
+        if self.p(.3):
+            return "(global.get $list)"
+        f["init"]["list"] = "(local.set $list (global.get $list))"
+        f["locals"]["list"] = "(ref null $list)"
+        return "(local.get $list)"
+
     def index(self, f, wild=True):
         """an element's number in this round, as (text of an i32, constant to add)"""
         r = self.r
@@ -199,7 +239,9 @@ class Module:
         i, c = ix
         r = self.r
         if "arr" in m:
-            if c:
+            if c and i == LONG and self.p(.5):
+                i = "(i32.wrap_i64 (i64.add (local.get $i) (i64.const %d)))" % c
+            elif c:
                 i = "(i32.add %s (i32.const %d))" % (i, c) if c > 0 or self.p(.5) else \
                     "(i32.sub %s (i32.const %d))" % (i, -c)
             return "%s %s" % (m["v"], i)
@@ -447,6 +489,8 @@ class Module:
             c = "(i32.%s %s %s)" % ({"g": "l", "l": "g"}.get(op[0], op[0]) + op[1:], y, x)
         if self.p(.2):
             c = "(i32.or (i32.lt_s %s (i32.const 0)) %s)" % (i, c)
+        if f["handled"] and self.p(.4):
+            return ["(if %s (then (throw $out %s)))" % (c, i)]
         w = r.random()
         if w < .7:
             return ["(br_if $%s %s)" % (f["exit"], c)]
@@ -468,10 +512,41 @@ class Module:
         s = ["(array.set $r %s %s)" % (self.where(d, (f["i"], r.choice((0, 0, 0, 0, 1, 7)))), v)]
         return self.st_limit(f) + s if self.p(.4) else s
 
+    def st_push(self, f):
+        """one more element behind the last, while there is room, or another
+        array in a's place"""
+        r = self.r
+        m = self.place(f, False)
+        l = self.list(f)
+        if self.p(.2):
+            b = m["arr"][0] + str(r.randrange(2))
+            self.arrs.setdefault(b, self.length())
+            return ["(struct.set $list $%s %s (global.get $%s))" % (m["arr"], l, b)]
+        m["v"] = "(struct.get $list $%s %s)" % (m["arr"], l)
+        size = "(struct.get $list $size %s)" % l
+        return ["(if (i32.lt_%s %s (array.len %s)) (then %s (struct.set $list $size %s (i32.add %s (i32.const 1)))))" % (
+            r.choice("su"), size, m["v"], self.put(m, (size, 0), self.expr(f, self.vt(m), 1)), l, size)]
+
     def st_global(self, f):
+        if self.gc and self.p(.5):
+            return self.st_push(f)
         t = self.r.choice(("i32", "i64"))
         return ["(global.set $g%s (%s.%s (global.get $g%s) %s))" % (
             t[1:], t, self.r.choice(("add", "xor")), t[1:], self.expr(f, t, 1))]
+
+    def st_call(self, f):
+        """a call that throws in some round, to the handler around the loop or
+        to one of its own in it, or one that writes what loops do"""
+        w = self.r.random()
+        if w < .4 and f["handled"]:
+            return ["(call $may %s)" % f["i"]]
+        if w < .6:
+            self.throws = True
+            v = self.acc(f, "i32")
+            return ["(local.set $%s (i32.add (local.get $%s) (block $c (result i32)\n        "
+                    "(try_table (catch $out $c) (call $may %s)) (i32.const 1))))" % (v, v, f["i"])]
+        self.pokes = True
+        return ["(call $poke %s)" % f["i"]]
 
     def st_known(self, f):
         """the shapes compilers know by name"""
@@ -602,8 +677,10 @@ class Module:
             s += self.st_limit(f)
         for _ in range(self.r.choice((1, 1, 1, 2, 2, 3, 4))):
             s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
-                                 self.st_exit, self.st_global, self.st_sixteen),
-                                (6, 5, 5, 2) + ((0, 0, 0, 0) if f["plain"] else (1.5, .8, .5, self.kind == "int")))[0](f)
+                                 self.st_exit, self.st_global, self.st_call, self.st_sixteen),
+                                (6, 5, 5, 2) + ((0,) * 5 if f["plain"] else (1.5, .8, .5, 2, self.kind == "int")))[0](f)
+        if self.p(.25 if f["handled"] else .04):
+            s += self.st_call(f)
         return s
 
     # ---- the loops
@@ -619,6 +696,13 @@ class Module:
         start = r.choice((0, 0, 0, 0, 1, 2, 5)) if name == "i" else 0
         start, step = by or (start, step)
         su = r.choice("su")
+        if n == "(local.get $n)" and self.p(.1):                    # as often as it says here
+            n = "(i32.const %d)" % r.choice((1, 3, 4, 7, 8, 12, 15, 16, 17, 23, 24, 31, 32, 33, 40, 64, 80))
+        elif self.gc and n == "(local.get $n)" and self.p(.25):     # to the end of an array, or of a list
+            n = "(struct.get $list $size %s)" % self.list(f) if self.p(.4) else \
+                "(array.len %s)" % self.place(f, True)["v"]
+            if n[1] == "a" and self.p(.6):      # what lies past it is read, too
+                n = "(i32.sub %s (i32.const %d))" % (n, r.choice((4, 8, 40)))
         if su == "u" and n == "(local.get $n)":
             self.unsigned.add(self.idx)
         if self.long:
@@ -685,8 +769,10 @@ class Module:
         r = self.r
         f = {"types": [], "bases": [], "locals": {}, "init": {}, "src": [], "carry": [], "out": [],
              "i": "(local.get $i)", "exit": "d_i",
+             "handled": self.p(.15),            # a handler around it all
              # elements of one type, and nothing that keeps a loop scalar
-             "plain": self.kind == "int" and self.p(.5) and r.choice(INTS)}
+             "plain": (self.kind == "int" and self.p(.5) and r.choice(INTS)) or
+                      (self.gc and self.p(.7) and r.choice(ARRS))}
         f["home"] = {"f32": "f32", "f64": "f64"}.get(self.kind) or r.choice(("i32", "i32", "i64")) \
             if not self.gc else r.choice(("i32", "i32", "i64", "f32", "f64"))
         if f["plain"]:
@@ -704,7 +790,7 @@ class Module:
         if shape < .12:                         # neighbours, one after the other
             text = self.block(f)
         elif shape < .27:                       # rows of c elements
-            c = r.choice((3, 4, 5, 8, 10, 16))
+            c = r.choice((3, 4, 5, 8, 10, 16) + (24, 32, 40, 64) * self.many)
             f["locals"]["j"] = "i32"
             f["i"] = "(i32.add (i32.mul (local.get $j) (i32.const %d)) (local.get $i))" % c
             inner = self.body(f)
@@ -717,7 +803,7 @@ class Module:
         elif shape < .33 and self.kind == "int":
             text = self.search(f)
         else:
-            if self.kind != "gc" and not self.mem64 and self.p(.15):
+            if not self.mem64 and self.p(.15):
                 self.long, f["i"], f["locals"]["i"] = True, LONG, "i64"
             text = self.loop(f, "i", self.body(f))
             if self.p(.15):                     # a second loop behind it
@@ -726,7 +812,7 @@ class Module:
         if self.kind == "int" and self.p(.25):  # behind the loops, where no pass takes a constant out
             f["i"], f["src"] = "(i32.and (local.get $k) (i32.const 15))", []
             text += "\n    " + "\n    ".join(self.st_sixteen(f))
-        if self.p(.15):                         # and a handler around it all, for a call ahead of it or behind it
+        if f["handled"]:                        # for a call ahead of it or behind it, too
             i = LONG if self.long else "(local.get $i)"
             may = ["(call $may %s)" % r.choice(("(local.get $k)", i)) if self.p(q) else "" for q in (.4, .8)]
             text = """(local.set $caught (block $h (result i32)
@@ -745,9 +831,23 @@ class Module:
             v = {"i32": "(i64.extend_i32_u %s)", "i64": "%s", "f32": "(call $hf (f64.promote_f32 %s))",
                  "f64": "(call $hf %s)"}[t] % v
             out = "(i64.add (i64.mul %s (i64.const 1099511628211)) %s)" % (out, v)
-        return '  (func (export "e%d") (param $n i32) (param $k i32) (result i64)\n    %s\n    %s\n    %s\n    %s)' % (
-            idx, " ".join("(local $%s %s)" % x for x in f["locals"].items()), "\n    ".join(f["init"].values()),
-            text, out)
+        own = [a for a in f["init"] if a in self.arrs and "$n" not in f["init"][a] and "$k" not in f["init"][a]]
+        for a in own:                           # a new array is there for `state` to see
+            if "array.new" in f["init"][a] and self.p(.7):
+                text += "\n    (global.set $%s (local.get $%s))" % (a, a)
+        name, tail = '(export "e%d")' % idx, ""
+        if own and self.p(.2):                  # the arrays are handed to it, now and then twice over
+            name, args = "$f%d" % idx, [f["init"].pop(a).split(" ", 2)[2][:-1] for a in own]
+            for a in own:
+                f["locals"].pop(a)
+            call = "(call $f%d (local.get $n) (local.get $k) %%s)" % idx
+            tail = '\n  (func (export "e%d") (param $n i32) (param $k i32) (result i64)\n    %s)' % (
+                idx, call % " ".join(args) if self.p(.7) else
+                "(i64.add %s %s)" % (call % " ".join(args), call % " ".join(args)))
+        own = " ".join("(param $%s (ref null $%s))" % (a, a[0]) for a in own) if tail else ""
+        return "  (func %s (param $n i32) (param $k i32) %s (result i64)\n    %s\n    %s\n    %s\n    %s)%s" % (
+            name, own, " ".join("(local $%s %s)" % x for x in f["locals"].items()), "\n    ".join(f["init"].values()),
+            text, out, tail)
 
     def block(self, f):
         """two to eight stores to neighbours, alike but for a few, in a loop
@@ -792,6 +892,25 @@ class Module:
 
     # ---- the module
 
+    def poke(self):
+        """in some rounds a write that other loops see, or their arrays change places"""
+        x = "(local.get $x)"
+        if not self.gc:
+            at = "(i32.and (i32.mul %s (i32.const 264)) (i32.const 0xfff8))" % x
+            v = x if self.kind == "int" else "(%s.convert_i32_s %s)" % (self.kind, x)
+            return "(%s.store %s %s)" % ("i32" if self.kind == "int" else self.kind,
+                                         "(i64.extend_i32_u %s)" % at if self.mem64 else at, v)
+        a = self.r.choice(sorted(self.arrs))
+        t, b = a[0], a[0] + "10"[int(a[1])]
+        v = {"l": "(i64.extend_i32_s %s)", "f": "(f32.convert_i32_s %s)", "d": "(f64.convert_i32_s %s)",
+             "r": "(struct.new $box %s)"}.get(t, "%s") % x
+        s = "(if (i32.lt_u (i32.and %s (i32.const 31)) (array.len (global.get $%s)))\n      " \
+            "(then (array.set $%s (global.get $%s) (i32.and %s (i32.const 31)) %s)))" % (x, a, t, a, x, v)
+        if b in self.arrs:
+            s += "\n    (if (i32.eq (i32.and %s (i32.const 15)) (i32.const %d)) (then (global.set $%s (global.get $%s))))" % (
+                x, self.r.randrange(16), a, b)
+        return s
+
     def module(self):
         fns = []
         for self.idx in range(self.r.randint(2, 4)):
@@ -802,6 +921,10 @@ class Module:
             out.append("""  (type $box (struct (field $v (mut i32))))
   (type $b (array (mut i8))) (type $h (array (mut i16))) (type $w (array (mut i32))) (type $l (array (mut i64)))
   (type $f (array (mut f32))) (type $d (array (mut f64))) (type $r (array (mut (ref null $box))))""")
+            if self.lists:
+                out.append("  (type $list (struct (field $size (mut i32))%s))" % "".join(
+                    " (field $%s (mut (ref null $%s)))" % (a, a[0]) for a in sorted(self.arrs)))
+                out.append("  (global $list (mut (ref null $list)) (ref.null $list))")
         elif self.mem64:
             out.append("  (memory i64 1 1)")
         else:
@@ -810,6 +933,8 @@ class Module:
             out.append("""  (tag $out (param i32))
   (func $may (param $x i32)
     (if (i32.eq (i32.and (local.get $x) (i32.const 3)) (i32.const 1)) (then (throw $out (local.get $x)))))""")
+        if self.pokes:
+            out.append("  (func $poke (param $x i32)\n    %s)" % self.poke())
         out.append("  (global $g32 (mut i32) (i32.const 1)) (global $g64 (mut i64) (i64.const 2))")
         out.append("  (global $x (mut i32) (i32.const %d))" % self.r.randrange(1, 1 << 30))
         for a in sorted(self.arrs):
@@ -857,9 +982,9 @@ class Module:
                 g = {"l": "%s", "f": "(call $hf (f64.promote_f32 %s))", "d": "(call $hf %s)",
                      "r": "(call $hr %s)"}.get(t, "(i64.extend_i32_u %s)") % g
                 hash_.append("(local.set $i (i32.const 0))\n"
-                             "    (block $d (loop $l (br_if $d (i32.ge_u (local.get $i) (i32.const %d)))\n"
+                             "    (block $d (loop $l (br_if $d (i32.ge_u (local.get $i) (array.len (global.get $%s))))\n"
                              "      (local.set $h (call $mix (local.get $h) %s))\n"
-                             "      (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l)))" % (n, g))
+                             "      (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l)))" % (a, g))
         else:
             at = "(i64.extend_i32_u (local.get $i))" if self.mem64 else "(local.get $i)"
             size = 8 if self.kind != "f32" else 4
@@ -876,6 +1001,10 @@ class Module:
                 hash_.append("(local.set $i (i32.const 0)) (loop $l\n      (local.set $h (call $mix (local.get $h) %s))"
                              "\n      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const %d))) "
                              "(i32.const %d))))" % (ld, size, PAGE))
+        if self.lists:
+            init.append("(global.set $list (struct.new $list (i32.const %d) %s))" % (
+                self.r.choice((0, 1, 7, 16, 40, 60, 90)), " ".join("(global.get $%s)" % a for a in sorted(self.arrs))))
+            hash_.append("(local.set $h (call $mix (local.get $h) (i64.extend_i32_u (struct.get $list $size (global.get $list)))))")
         out.append("  (func $init (local $i i32)\n    %s)\n  (start $init)" % "\n    ".join(init))
         out.append('  (func (export "state") (result i64) (local $i i32) (local $h i64)\n'
                    "    (local.set $h (i64.add (global.get $g64) (i64.extend_i32_u (global.get $g32))))\n"
@@ -892,7 +1021,8 @@ def make(seed, kind):
     for _ in range(5):
         calls = []
         for _ in range(2):
-            n = r.choice((0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 40, 63, 64, 65, 70, -1))
+            n = r.choice((0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 40, 63, 64, 65, 70, -1) +
+                         (127, 128, 129, 200, 255, 257, 300) * (2 * m.many))
             k = r.choice((0, 1, 2, 3, 5, 8, 100, 200, 255, 1 << 20, -1, -7, 0x7fffffff))
             order = list(range(m.nfn))
             r.shuffle(order)
@@ -901,15 +1031,17 @@ def make(seed, kind):
     return text, runs
 
 
-def levels(seed):
-    """what a module is compiled with beside the reference: the flags, and the
-    collector's settings it runs with"""
+def levels(seed, gc):
+    """what a module is compiled with beside the reference: the flags, whether
+    a program over objects (gc) tests what the optimiser took for granted, and
+    the collector's settings it runs with"""
     r = random.Random(seed ^ 0x5a5a)
-    off = " ".join("-fno-" + p for p in r.sample(OFF, r.randint(1, 3)))
-    return [("-O2", {}), ("-O2 -fexact-trap", {}),
-            (r.choice((EXACT_O3, EXACT_O3 + " -fexact-trap", "-O1", "-O2 -fno-guard-pages",
-                       "-O2 -fexact-trap -fno-guard-pages", "-O2 " + off, "-O2 -fexact-trap " + off)),
-             {"WARMC_GC_STRESS": "1", "WARMC_GC_RELOCATE_ALL": "1"} if r.random() < .3 else {})]
+    off = some_off(r, OFF)
+    more = (r.choice((EXACT_O3, EXACT_O3 + " -fexact-trap", "-O1", "-O2 -fno-guard-pages",
+                      "-O2 -fexact-trap -fno-guard-pages", "-O2 " + off, "-O2 -fexact-trap " + off)),
+            {"WARMC_GC_STRESS": "1", "WARMC_GC_RELOCATE_ALL": "1"} if r.random() < .3 else {})
+    return [("-O2", False, {}), ("-O2 -fexact-trap", gc and r.random() < .5, {}),
+            (more[0], gc and r.random() < .5, more[1])]
 
 
 REFERENCE = "-O0 -fexact-trap"
@@ -962,8 +1094,10 @@ class Loops(fuzzrun.Runner):
                 raise Wrong(REFERENCE + " does not answer", "%s\n%s" % (c, "\n".join(ws[-3:])))
         if self.a.wasmtime:
             self.against_wasmtime(text, runs, want, wat + ".wast")
-        for flags, gc in levels(seed):
-            self.compile(wat, exe, flags)
+        for flags, check, gc in levels(seed, "(type $box " in text):
+            self.compile(wat, exe, flags, check)
+            if seed % 2:
+                self.other(wat, exe, flags)
             for c, ws in zip(runs, want):
                 got = self.answers(exe, c, gc)
                 if "-fexact-trap" not in flags:     # up to the first trap
@@ -972,7 +1106,8 @@ class Loops(fuzzrun.Runner):
                 if got != ws:
                     i = next((i for i, (x, y) in enumerate(zip(got, ws)) if x != y), min(len(got), len(ws)))
                     e, n, k = c[min(i // 2, len(c) - 1)]
-                    raise Wrong("wrong at " + " ".join([flags] + ["%s=%s" % kv for kv in gc.items()]),
+                    raise Wrong("wrong at " + " ".join([flags] + ["WARMC_CHECK_TYPES=1"] * check +
+                                                       ["%s=%s" % kv for kv in gc.items()]),
                                 "%s e%d(%d, %d), call %d of %s: %s, -O0 %s" % (
                                     "the state after" if i % 2 else "the answer of", e, n, k, i // 2,
                                     " ".join("e%d(%d,%d)" % x for x in c),
