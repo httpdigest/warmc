@@ -8,8 +8,15 @@
 ;;   nest      three rounds of a loop of up to 15 in every round of a third: the
 ;;             three laid out one after the other
 ;;   inside    the call in the loop: that one stays as it is
+;;   walk      either's, over a list, whose object the handler reads past an
+;;             allocation
+;;   again     behind's in every round of another loop, which the handler goes
+;;             on with
+;;   alone     around's, whose handler alone reads what the loop leaves; the
+;;             calls go through a table, so that they stay calls
 ;;
-;; stats -O2: bce_versioned=3 unswitched=1
+;; stats -O2: bce_versioned=4 unswitched=2
+;; flags: WARMC_GC_STRESS=1 -O2
 ;; shape: nest \smadd\s=15
 ;; run: behind 0 9 0 => i64:1000006000009000
 ;; run: behind 0 9 1 => i64:7000042000063
@@ -105,10 +112,49 @@
 ;; run: inside 5 -1 5 => trap: null reference
 ;; run: inside 5 -1 69 => trap: null reference
 ;; run: inside 5 -1 -7 => trap: null reference
+;; run: walk 1 0 1 => i64:1001006007009017
+;; run: walk 1 0 -7 => i64:7000043000071
+;; run: walk 1 1 1 => i64:1001006006009014
+;; run: walk 1 1 -7 => i64:7000042000068
+;; run: walk 2 0 2 => i64:1002006017009039
+;; run: walk 2 1 -7 => i64:7000043000072
+;; run: walk 9 0 9 => i64:1009020811053365
+;; run: walk 9 0 -7 => i64:7014799044347
+;; run: walk 9 1 9 => i64:1015059516169426
+;; run: walk 9 1 -7 => i64:13053504160408
+;; run: walk 70 0 70 => i64:3140829847461349
+;; run: walk 70 1 -7 => i64:235458150372406
+;; run: again 0 9 0 => i64:892071352407028607
+;; run: again 0 9 3 => i64:4456362738059107037
+;; run: again 0 9 -7 => i64:891071346407019607
+;; run: again 5 9 0 => i64:-8238921827043681739
+;; run: again 5 9 2 => i64:3912055078489676397
+;; run: again 5 9 -7 => i64:6156492938799408132
+;; run: again 6 9 3 => i64:1585604726108206557
+;; run: again 7 9 3 => trap: out of bounds array access
+;; run: again 7 9 -7 => trap: out of bounds array access
+;; run: again 70 90 1 => i64:-4136221772910991547
+;; run: again 70 73 3 => i64:2324212696106088157
+;; run: again 70 72 3 => trap: out of bounds array access
+;; run: alone 0 0 => i64:1000006005009015
+;; run: alone 0 -1 => i64:999005999009006
+;; run: alone 1 1 => i64:1001006051009145
+;; run: alone 1 0 => i64:1000006005009015
+;; run: alone 9 9 => i64:2942310962906417
+;; run: alone 9 8 => i64:1008006053009087
+;; run: alone 9 7 => i64:7
+;; run: alone 70 70 => i64:5364602811760224
+;; run: alone 70 69 => i64:1069006419009636
+;; run: alone -3 -3 => i64:997005987008988
+;; run: alone -3 -4 => i64:996005981008979
 (module
   (type $ints (array (mut i32)))
+  (type $n (struct (field $v i32) (field $next (ref null $n))))
+  (type $may (func (param i32 i32)))
   (tag $out (param i32))
   (memory 1)
+  (table $calls (export "calls") 1 1 funcref)
+  (elem (table $calls) (i32.const 0) func $may)
   (func $ints (param $n i32) (result (ref null $ints)) (local $a (ref null $ints)) (local $i i32)
     (if (i32.eq (local.get $n) (i32.const -1)) (then (return (ref.null $ints))))
     (local.set $a (array.new_default $ints (local.get $n)))
@@ -118,7 +164,7 @@
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br $l)))
     (local.get $a))
-  (func $may (param $x i32) (param $k i32)
+  (func $may (type $may) (param $x i32) (param $k i32)
     (if (i32.eq (local.get $x) (local.get $k)) (then (throw $out (i32.add (local.get $x) (i32.const 1000))))))
   (func $two (param $a i32) (param $b i32) (param $c i32) (result i64)
     (i64.add (i64.mul (i64.add (i64.mul (i64.extend_i32_u (local.get $a)) (i64.const 1000003)) (i64.extend_i32_u (local.get $b))) (i64.const 1000003)) (i64.extend_i32_u (local.get $c))))
@@ -188,4 +234,55 @@
       (i32.const 7)) (local.get $s) (local.get $i)))
   (func (export "inside") (param $n i32) (param $la i32) (param $k i32) (result i64)
     (call $inside (call $ints (local.get $la)) (local.get $n) (local.get $k)))
+
+  (func $list (param $k i32) (result (ref null $n)) (local $o (ref null $n))
+    (loop $l
+      (local.set $o (struct.new $n (local.get $k) (local.get $o)))
+      (br_if $l (i32.gt_s (local.tee $k (i32.sub (local.get $k) (i32.const 1))) (i32.const 0))))
+    (local.get $o))
+  (func $walk (param $o (ref null $n)) (param $n i32) (param $z i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (loop $l
+          (if (local.get $z)
+            (then (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 9)) (local.get $i))))
+            (else (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3)) (struct.get $n $v (local.get $o))))))
+          (local.set $o (struct.get $n $next (local.get $o)))
+          (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+        (call $may (local.get $n) (local.get $k)))
+      (i32.const 7)) (local.get $s)
+      (i32.add (array.len (call $ints (i32.const 3))) (struct.get $n $v (local.get $o)))))
+  (func (export "walk") (param $n i32) (param $z i32) (param $k i32) (result i64)
+    (call $walk (call $list (i32.add (local.get $n) (i32.const 1))) (local.get $n) (local.get $z) (local.get $k)))
+
+  (func $again (param $a (ref null $ints)) (param $n i32) (param $k i32) (result i64) (local $i i32) (local $j i32) (local $s i32)
+    (loop $next
+      (block $done
+        (block $h (result i32)
+          (try_table (catch $out $h)
+            (local.set $i (i32.const 0))
+            (block $x (loop $l
+              (br_if $x (i32.ge_s (local.get $i) (i32.add (local.get $n) (local.get $j))))
+              (local.set $s (i32.add (local.get $s) (array.get $ints (local.get $a) (local.get $i))))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $l)))
+            (call $may (local.get $j) (local.get $k)))
+          (br $done))
+        (local.set $s (i32.add (i32.add (i32.mul (local.get $s) (i32.const 5)) (local.get $i))))
+        )
+      (br_if $next (i32.lt_s (local.tee $j (i32.add (local.get $j) (i32.const 1))) (i32.const 4))))
+    (call $two (local.get $s) (local.get $i) (local.get $j)))
+  (func (export "again") (param $n i32) (param $la i32) (param $k i32) (result i64)
+    (call $again (call $ints (local.get $la)) (local.get $n) (local.get $k)))
+
+  (func (export "alone") (param $n i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (local.set $s (i32.const 5))
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (call_indirect $calls (type $may) (i32.sub (local.get $n) (i32.const 1)) (local.get $k) (i32.const 0))
+        (block $x (loop $l
+          (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
+          (local.set $s (i32.xor (i32.mul (local.get $s) (i32.const 9)) (local.get $i)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $l)))
+        (call_indirect $calls (type $may) (local.get $n) (local.get $k) (i32.const 0)))
+      (return (i64.const 7))) (local.get $s) (local.get $i)))
 )

@@ -1,7 +1,8 @@
 """Loops in functions that have a handler, none in the loop (opt.c
 pass_bce_version, pass_unswitch, pass_unroll_nest): each of the three takes
-them as it does any other.  Killed by test/cases_opt/loops_handler.wat's
-counts and shape.
+them as it does any other; and what one turned round (rotate_one) leaves to the
+handler.  Killed by test/cases_opt/loops_handler.wat's counts, shape and
+answers.
 
 Not mutated: that a loop with a handler's way in it stays as it is, which is
 a choice."""
@@ -14,5 +15,9 @@ M = {
                    '  if (f->npads) return false;\n'),
  'nest_not': m('  if (warmc_getenv("WARMC_NO_UNROLL_NEST")) return false;\n',
                '  if (f->npads) return false;\n'),
+ # (what a turned loop leaves reaches the handler by the way of a call that throws)
+ 'turned_unasked': m('        ROT_ESCAPE(b->succs[s].args[j], bi);\n', '        if (!b->succs[s].eh) ROT_ESCAPE(b->succs[s].args[j], bi);\n'),
+ 'turned_unread': m('          if (b->succs[s2].args[j] == esc[e]) b->succs[s2].args[j] = np;\n',
+                    '          if (b->succs[s2].args[j] == esc[e] && !b->succs[s2].eh) b->succs[s2].args[j] = np;\n'),
 }
 SUITES = (('optcases', ['python3', 'test/run_optcases.py', 'loops_handler'], {}),)
