@@ -40,6 +40,8 @@ of them does:
   arrays   10000 arrays, all of them live while 1200 more are made: the
            collector's list of roots at each (isel_core.inc add_gcroot,
            module_data.c sort_roots)
+  loops    3200 loops in a row that run in vectors: which blocks are a
+           loop's (opt.c vs_loop), who reads what it makes (readers_of)
   bytes    8000 byte shuffles, no two alike, that take two instructions
            each or a table: which two (isel.c sh_plan)
 
@@ -371,10 +373,38 @@ def arrays():
     return [f], [("arrays", (x,), model(x)) for x in (0, 3, short - 1, short, -1)]
 
 
+def loops():
+    n, at = 3200, 8192
+    f = ('  (func (export "loops") (param $p i32) (param $n i32) (result i32) (local $s i32) (local $i i32)\n' +
+         "".join("    (local.set $i (i32.const 0))\n    (loop $l\n" +
+                 ("      (i32.store offset=%d (i32.shl (local.get $i) (i32.const 2)) (i32.add (local.get $s) (local.get $i)))\n"
+                  % (at + k % 64 * 4) if k & 1 else
+                  "      (local.set $s (i32.add (local.get $s) (i32.load offset=%d (i32.add (local.get $p)"
+                  " (i32.shl (local.get $i) (i32.const 2))))))\n" % (k % 16)) +
+                 "      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))\n"
+                 for k in range(n)) +
+         "".join("    (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3)) (i32.load offset=%d (i32.const 0))))\n"
+                 % (at + 4 * k) for k in range(80)) +
+         "    (local.get $s))\n")
+
+    def model(p, m):
+        s, w = 0, [0] * 200
+        for k in range(n):
+            for i in range(m):
+                if k & 1:
+                    w[k % 64 + i] = s + i
+                else:
+                    s += u16(p + k % 16 + 4 * i) | u16(p + k % 16 + 4 * i + 2) << 16
+        for x in w[:80]:
+            s = s * 3 + x
+        return sx(s, 32)
+    return [f], [("loops", a, model(*a)) for a in ((0, 1), (3, 4), (0, 19), (40, 11))]
+
+
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
-    "array": array, "arrays": arrays, "bytes": bytes_,
+    "array": array, "arrays": arrays, "loops": loops, "bytes": bytes_,
 }
 
 

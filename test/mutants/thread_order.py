@@ -25,7 +25,7 @@ I = 'src/ir.c'
 O = 'src/opt.c'
 def mi(old, new): return (I, [(old, new)])
 def mo(old, new): return (O, [(old, new)])
-NOTE1 = '  ir_thread_copy(f, x, B);\n  ir_thread_edge(f, pi, was, x);\n  td_push(made, x);\n  g_stats.branch_simplified++;\n  return true;\n}\n\nstatic void thread_repair(IrFunc *f, uint32_t B, TdVec *made);'
+NOTE1 = '  ir_thread_copy(f, x, B);\n  ir_thread_edge(f, pi, was, x);\n  td_push(made, x);\n  g_stats.branch_simplified++;\n  return true;\n}\n\n/* The blocks this threading gave reads'
 NOTE2 = '  f->blocks[x].cold = f->blocks[pi].cold;\n  f->blocks[pi].succs[s].target = x;\n  ir_thread_copy(f, x, B);\n  ir_thread_edge(f, pi, was, x);'
 NOTE3 = '  ir_thread_copy(f, y2, Y);\n  ir_thread_copy(f, b2, B);\n  ir_thread_edge(f, P, Y, y2);'
 KEY = '    uint32_t kk = f->blocks[C[2 * k + 1]].rpo, j = k;'

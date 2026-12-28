@@ -74,7 +74,7 @@ M = {
  'into_merge': m('        if (f->blocks[cur].nparams || f->blocks[cur].npreds != 1) VREJ("a test leads into a merge");\n', ''),
  # ---- the rotation
  'rot_one_way': m('''      esc[nesc] = esc[e];
-      escs[nesc++] = owner[q];
+      escs[nesc++] = own;
 ''', ''),
  'rot_first_edge': m('        if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);\n',
                      '        if (f->blocks[q].succs[s].target == tb) { edge_push_arg_at(f, q, s, esc[e]); break; }\n'),
@@ -87,8 +87,8 @@ M = {
  'rot_outside': m('      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||', '      if (f->blocks[q].term != T_BRIF ||'),
  'rot_pad': m('    if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }\n', ''),
  'rot_flags': m('    f->insts[vmap[src]].flags = fl;\n', '    (void)fl;\n'),
- 'rot_search': m("          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||\n", ''),
- 'rot_header': m("          !rot_counted(f, hb, owner, h->term_arg, 6)) {\n", '          0) {\n'),
+ 'rot_search': m("          !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||\n", ''),
+ 'rot_header': m("          !rot_counted(f, hb, h->term_arg, 6))\n", '          0)\n'),
  'rot_any_param': m('  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n', '  if (in->op == I_PARAM) return true;\n'),
  'rot_header_param': m('  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n', '  if (in->op == I_PARAM) return in->block == hb;\n'),
  'rot_any_op': m('    default: return false;\n  }\n  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted(', '    default: break;\n  }\n  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted('),

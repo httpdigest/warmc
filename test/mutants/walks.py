@@ -46,6 +46,7 @@ M = {
  'array_start': m('  return q->blk == f->entry && q->pos == 0;\n', '  return false;\n', O),
  'arrays_site': m('  s->gcroot_site++;\n', '', 'src/isel_core.inc'),
  'arrays_sort': m('  if (n > 32) { qsort(a, n, sizeof *a, root_cmp); return; }\n', '', 'src/module_data.c'),
+ 'loops_lists': m('  if (!R->noted) {\n    R->n = 0;', '  if (true) {\n    R->n = 0;', O),
  'bytes_first': m('      if (m[t->a][at[j]] != want[0]) continue;\n', '', 'src/isel.c'),
 }
 EQUIVALENT = {}

@@ -6917,6 +6917,133 @@ static void td_push(TdVec *x, uint32_t b) {
   x->v[x->n++] = b;
 }
 
+/* ---- which blocks read a value ------------------------------------------
+
+   Jump threading, loop rotation and the loop vectoriser change one place at
+   a time, and ask each time which blocks elsewhere read what a few blocks
+   make.  Reading the whole function for the answer makes a pass over a
+   function of many such places take the square of its length.  The readers'
+   lists are made once, when a pass first asks (readers_of), and kept by it:
+   a block given a read it did not have is noted again (readers_note), a new
+   block too.  A block listed may read the value no more, so whoever asks
+   looks through the blocks it is given; none that reads one is missing
+   (readers_check, with WARMC_VERIFY_GATES). */
+typedef struct {
+  uint32_t *first, nval;                    /* by value: its latest entry, or UINT32_MAX */
+  struct { uint32_t block, next; } *e;
+  uint32_t n, cap;
+  uint32_t *seen, nseen, stamp;             /* by block: the last question it answered */
+  uint32_t noted;                           /* the blocks below are listed; 0: none made yet */
+  TdVec out;
+} Readers;
+
+#define READS_EACH(b, X) do {                                                   \
+    const Block *rb_ = (b);                                                  \
+    for (uint32_t i_ = 0; i_ < rb_->ninsts; i_++) {                          \
+      const Ref *a_ = ir_args(f, rb_->insts[i_]);                            \
+      for (uint32_t j_ = 0; j_ < f->insts[rb_->insts[i_]].nargs; j_++) X(a_[j_]); \
+    }                                                                        \
+    if (rb_->term == T_BRIF || rb_->term == T_BRTABLE) X(rb_->term_arg);     \
+    for (uint32_t j_ = 0; j_ < rb_->nret; j_++) X(rb_->ret_args[j_]);        \
+    for (uint32_t s_ = 0; s_ < rb_->nsuccs; s_++)                            \
+      for (uint32_t j_ = 0; j_ < rb_->succs[s_].nargs; j_++) X(rb_->succs[s_].args[j_]); \
+  } while (0)
+
+/* block b's reads, listed */
+static void readers_note(IrFunc *f, Readers *R, uint32_t b) {
+  if (!R->noted) return;
+  if (f->ninsts > R->nval) {
+    uint32_t nv = f->ninsts + f->ninsts / 4 + 64;
+    R->first = xrealloc(R->first, nv * sizeof(uint32_t));
+    for (uint32_t v = R->nval; v < nv; v++) R->first[v] = UINT32_MAX;
+    R->nval = nv;
+  }
+#define RD_PUT(r) do {                                                       \
+    Ref r_ = (r);                                                            \
+    if (r_ < f->ninsts && (R->first[r_] == UINT32_MAX || R->e[R->first[r_]].block != b)) { \
+      if (R->n == R->cap) {                                                  \
+        R->cap = R->cap ? 2 * R->cap : 256;                                  \
+        R->e = xrealloc(R->e, R->cap * sizeof *R->e);                        \
+      }                                                                      \
+      R->e[R->n].block = b;                                                  \
+      R->e[R->n].next = R->first[r_];                                        \
+      R->first[r_] = R->n++;                                                 \
+    }                                                                        \
+  } while (0)
+  READS_EACH(&f->blocks[b], RD_PUT);
+#undef RD_PUT
+}
+
+/* the blocks made since the last note */
+static void readers_new(IrFunc *f, Readers *R) {
+  if (!R->noted) return;
+  for (uint32_t b = R->noted; b < f->nblocks; b++) readers_note(f, R, b);
+  R->noted = f->nblocks;
+}
+
+static void readers_forget(Readers *R) { R->noted = 0; }
+
+static void readers_free(Readers *R) {
+  xfree(R->first); xfree(R->e); xfree(R->seen); xfree(R->out.v);
+}
+
+static void readers_check(IrFunc *f, const Readers *R) {
+  for (uint32_t b = 0; b < f->nblocks; b++) {
+    if (!f->blocks[b].reachable) continue;
+#define RD_IS(r) do {                                                        \
+      Ref r_ = (r);                                                          \
+      if (r_ >= f->ninsts) break;                                            \
+      uint32_t k_ = r_ < R->nval ? R->first[r_] : UINT32_MAX;                \
+      while (k_ != UINT32_MAX && R->e[k_].block != b) k_ = R->e[k_].next;    \
+      if (k_ == UINT32_MAX)                                                  \
+        warmc_fatal("WARMC_VERIFY_GATES: block %u reads value %u and is not among its readers", b, r_); \
+    } while (0)
+    READS_EACH(&f->blocks[b], RD_IS);
+#undef RD_IS
+  }
+}
+
+static int rd_by_number(const void *a, const void *b) {
+  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+  return (x > y) - (x < y);
+}
+
+/* The blocks that may read what the nd blocks of def make, their parameters
+   and their instructions, rising by number, each once and those of def
+   among them if they do; good until the next question. */
+static const TdVec *readers_of(IrFunc *f, Readers *R, const uint32_t *def, uint32_t nd) {
+  if (!R->noted) {
+    R->n = 0;
+    for (uint32_t v = 0; v < R->nval; v++) R->first[v] = UINT32_MAX;
+    R->noted = 1;
+    readers_note(f, R, 0);
+  }
+  readers_new(f, R);
+  if (verify_gates()) readers_check(f, R);
+  if (f->nblocks > R->nseen) {
+    uint32_t nn = f->nblocks + f->nblocks / 4 + 16;
+    R->seen = xrealloc(R->seen, nn * sizeof(uint32_t));
+    memset(R->seen + R->nseen, 0, (nn - R->nseen) * sizeof(uint32_t));
+    R->nseen = nn;
+  }
+  R->stamp++;
+  R->out.n = 0;
+  for (uint32_t k = 0; k < nd; k++) {
+    const Block *b = &f->blocks[def[k]];
+    for (uint32_t i = 0; i < b->nparams + b->ninsts; i++) {
+      Ref v = i < b->nparams ? b->params[i] : b->insts[i - b->nparams];
+      for (uint32_t x = R->first[v]; x != UINT32_MAX; x = R->e[x].next) {
+        uint32_t y = R->e[x].block;
+        if (R->seen[y] == R->stamp) continue;
+        R->seen[y] = R->stamp;
+        td_push(&R->out, y);
+      }
+    }
+  }
+  if (R->out.n > 1) qsort(R->out.v, R->out.n, sizeof(uint32_t), rd_by_number);
+  return &R->out;
+}
+
 /* Dominance frontiers of the CFG ir_order last saw -- block x's are
    df[df_at[x]] up to df[df_at[x + 1]], rising; the blocks it does not
    reach that branch somewhere; and td_repair's working arrays, each entry
@@ -6927,10 +7054,12 @@ typedef struct {
   uint32_t stamp, *st_live, *st_inwl, *st_phi, *st_def, *st_cur, *st_done;
   Ref *phi, *def, *cur;
   uint32_t *wl, *path;
+  Readers *rd;                                /* told of the blocks td_repair gives reads, or NULL */
 } TdDom;
 
-static void td_dom_build(IrFunc *f, TdDom *d) {
+static void td_dom_build(IrFunc *f, TdDom *d, Readers *rd) {
   uint32_t nb = d->nb = f->nblocks;
+  d->rd = rd;
   /* Each block with two ways in is in the frontier of every block from a
      predecessor up to its own dominator.  A walk up that meets a block an
      earlier one from the same block passed stops: that one went on to the
@@ -7097,6 +7226,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
       for (uint32_t q = 0; q < e->nargs; q++)
         if (e->args[q] == p) e->args[q] = c;
     }
+    if (d->rd) readers_note(f, d->rd, x);
   }
   /* the edges into merges: from the blocks the tree reaches, what reaches
      their end; from the others, which nothing reaches, the zero.  A second
@@ -7119,6 +7249,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
           undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
         edge_push_arg_at(f, x, s, c != REF_NONE ? c : undef);
       }
+      if (d->rd) readers_note(f, d->rd, x);
     }
   }
   for (uint32_t k = 0; k < d->nunreached && nphi; k++) {
@@ -7131,6 +7262,7 @@ static void td_repair(IrFunc *f, Ref p, const uint32_t *defb, const Ref *def,
       if (undef == REF_NONE) undef = ir_emit_at_end(f, f->entry, I_CONST, t, NULL, 0, 0, 0);
       edge_push_arg_at(f, x, s, undef);
     }
+    if (d->rd) readers_note(f, d->rd, x);
   }
 #undef TD_ISDEF
   xfree(phib);
@@ -7269,10 +7401,17 @@ static bool thread_edge(IrFunc *f, uint32_t B, uint32_t was, uint32_t pi, uint32
   return true;
 }
 
-static void thread_repair(IrFunc *f, uint32_t B, TdVec *made);
+/* The blocks this threading gave reads, before an ordering forgets which
+   edges it sent elsewhere */
+static void thread_note(IrFunc *f, Readers *R) {
+  for (uint32_t k = 0; k < f->nthr_edges; k += 3) readers_note(f, R, f->thr_edges[k]);
+  readers_new(f, R);
+}
+
+static void thread_repair(IrFunc *f, uint32_t B, TdVec *made, Readers *R);
 
 static bool thread_dispatch(IrFunc *f, uint32_t B, const uint32_t *nread,
-                            uint32_t nnread) {
+                            uint32_t nnread, Readers *R) {
   Block *b = &f->blocks[B];
   if (!b->reachable || b->is_pad || B == f->entry) return false;
   if (b->term != T_BRTABLE && b->term != T_BRIF) return false;
@@ -7297,9 +7436,14 @@ static bool thread_dispatch(IrFunc *f, uint32_t B, const uint32_t *nread,
     if (!td_param_ok((ValType)f->insts[b->params[q]].type)) return false;
 
   TdVec made = {0};
-  uint32_t nb0 = f->nblocks;
-  for (uint32_t pi = 0; pi < nb0; pi++) {
-    if (!f->blocks[pi].reachable || pi == B) continue;
+  /* (its ways in, each block once, rising) */
+  uint32_t np0 = f->blocks[B].npreds;
+  uint32_t *preds = xmalloc((np0 ? np0 : 1) * sizeof(uint32_t));
+  memcpy(preds, f->blocks[B].preds, np0 * sizeof(uint32_t));
+  if (np0 > 1) qsort(preds, np0, sizeof(uint32_t), rd_by_number);
+  for (uint32_t pk = 0; pk < np0; pk++) {
+    uint32_t pi = preds[pk];
+    if (!f->blocks[pi].reachable || pi == B || (pk && preds[pk - 1] == pi)) continue;
     for (uint32_t s = 0; s < f->blocks[pi].nsuccs; s++) {
       Edge *e = &f->blocks[pi].succs[s];
       Block *bb = &f->blocks[B];
@@ -7315,19 +7459,21 @@ static bool thread_dispatch(IrFunc *f, uint32_t B, const uint32_t *nread,
       thread_edge(f, B, B, pi, s, pick, &made);
     }
   }
+  xfree(preds);
   if (!made.n) return false;
   if (warmc_getenv("WARMC_THREAD_STATS"))
     fprintf(stderr, "thread %s b%u: %s on a parameter, %u edge(s)\n",
             f->m->funcs[f->func_index].sym ? f->m->funcs[f->func_index].sym : "?", B,
             f->blocks[B].term == T_BRIF ? "brif" : "br_table", made.n);
-  thread_repair(f, B, &made);
+  thread_repair(f, B, &made, R);
   return true;
 }
 
 /* The edges made fresh blocks of, and every read beyond B of B's parameters
    put back into SSA form. */
-static void thread_repair(IrFunc *f, uint32_t B, TdVec *mv) {
+static void thread_repair(IrFunc *f, uint32_t B, TdVec *mv, Readers *R) {
   TdVec made = *mv;
+  thread_note(f, R);
   ir_order_threaded(f);
 
   uint32_t nb = f->nblocks, np = f->blocks[B].nparams;
@@ -7346,7 +7492,9 @@ static void thread_repair(IrFunc *f, uint32_t B, TdVec *mv) {
           break;                                                              \
         }                                                                     \
   } while (0)
-  for (uint32_t x = 0; x < nb; x++) {
+  const TdVec *rd = readers_of(f, R, &B, 1);
+  for (uint32_t k = 0; k < rd->n; k++) {
+    uint32_t x = rd->v[k];
     Block *xb = &f->blocks[x];
     if (x == B || fresh[x] || !xb->reachable) continue;
     for (uint32_t i = 0; i < xb->ninsts; i++) {
@@ -7362,7 +7510,7 @@ static void thread_repair(IrFunc *f, uint32_t B, TdVec *mv) {
 
   if (any) {
     TdDom d;
-    td_dom_build(f, &d);
+    td_dom_build(f, &d, R);
     /* B and the fresh blocks define each parameter, in the order made */
     uint32_t *defb = xmalloc((made.n + 1) * sizeof(uint32_t));
     Ref *defv = xmalloc((made.n + 1) * sizeof(Ref));
@@ -7390,7 +7538,8 @@ typedef struct { uint32_t orig, nin; TdVec made, cps; } TeGroup;
 /* every parameter and instruction of a group's original that is read
    anywhere but in it and its copies, made by each of them, put back into
    SSA form as thread_repair does B's parameters */
-static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng) {
+static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng, Readers *R) {
+  thread_note(f, R);
   ir_order_threaded(f);
   uint32_t nb = f->nblocks, nv = 0;
   for (uint32_t k = 0; k < ng; k++) nv += f->blocks[g[k].orig].nparams + g[k].nin;
@@ -7412,6 +7561,10 @@ static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng) {
   uint8_t *need = xcalloc(nv ? nv : 1, 1);
   TdVec *uses = xcalloc(nv ? nv : 1, sizeof(TdVec));
   bool any = false;
+  uint32_t *origs = xmalloc((ng ? ng : 1) * sizeof(uint32_t));
+  for (uint32_t k = 0; k < ng; k++) origs[k] = g[k].orig;
+  const TdVec *rd = readers_of(f, R, origs, ng);
+  xfree(origs);
 #define TE_READ(r) do {                                                       \
     Ref r_ = (r);                                                             \
     if (r_ != REF_NONE && r_ < f->ninsts) {                                   \
@@ -7425,7 +7578,8 @@ static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng) {
           }                                                                   \
     }                                                                         \
   } while (0)
-  for (uint32_t x = 0; x < nb; x++) {
+  for (uint32_t ri = 0; ri < rd->n; ri++) {
+    uint32_t x = rd->v[ri];
     Block *xb = &f->blocks[x];
     if (!xb->reachable) continue;
     for (uint32_t i = 0; i < xb->ninsts; i++) {
@@ -7440,7 +7594,7 @@ static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng) {
 #undef TE_READ
   if (any) {
     TdDom d;
-    td_dom_build(f, &d);
+    td_dom_build(f, &d, R);
     uint32_t mx = 1;
     for (uint32_t k = 0; k < ng; k++) if (g[k].made.n + 1 > mx) mx = g[k].made.n + 1;
     uint32_t *defb = xmalloc(mx * sizeof(uint32_t));
@@ -7469,9 +7623,9 @@ static void thread_repair_groups(IrFunc *f, TeGroup *g, uint32_t ng) {
 
 /* thread_repair for copies of B (thread_edge_copy): cps a row of B's
    instructions' copies to a made block */
-static void thread_repair_copies(IrFunc *f, uint32_t B, TdVec *mv, const Ref *cps) {
+static void thread_repair_copies(IrFunc *f, uint32_t B, TdVec *mv, const Ref *cps, Readers *R) {
   TeGroup g = { B, f->blocks[B].ninsts, *mv, { (Ref *)cps, mv->n * f->blocks[B].ninsts, 0 } };
-  thread_repair_groups(f, &g, 1);
+  thread_repair_groups(f, &g, 1, R);
   xfree(mv->v);
 }
 
@@ -8474,7 +8628,7 @@ static uint32_t kt_pick_n(IrFunc *f, uint32_t B, int nul, const KtNulls *ni, uin
 }
 
 static bool thread_known(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t nnread,
-                         const KtNulls *ni) {
+                         const KtNulls *ni, Readers *R) {
   Block *b = &f->blocks[B];
   if (!b->reachable || b->is_pad || B == f->entry || ir_block_has_eh(f, B)) return false;
   if (b->term != T_BRIF && b->term != T_BRTABLE) return false;
@@ -8621,7 +8775,7 @@ static bool thread_known(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t 
             f->m->funcs[f->func_index].sym ? f->m->funcs[f->func_index].sym : "?", B,
             f->blocks[B].term == T_BRIF ? "brif" : "br_table", made.n);
   g_stats.threaded_known += made.n;
-  thread_repair(f, B, &made);
+  thread_repair(f, B, &made, R);
   return true;
 }
 
@@ -9016,7 +9170,7 @@ static bool te_longer(const IrFunc *f, const Block *b, uint32_t max) {
 }
 
 static bool thread_eval(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t nnread,
-                        const KtNulls *ni, uint32_t *budget) {
+                        const KtNulls *ni, uint32_t *budget, Readers *R) {
   Block *b = &f->blocks[B];
   if (!b->reachable || b->is_pad || B == f->entry || b->term != T_BRIF || ir_block_has_eh(f, B))
     return false;
@@ -9118,7 +9272,7 @@ static bool thread_eval(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t n
     fprintf(stderr, "thread %s b%u: brif worked out on the way in, %u edge(s)\n",
             f->m->funcs[f->func_index].sym ? f->m->funcs[f->func_index].sym : "?", B, made.n);
   g_stats.threaded_eval += made.n;
-  thread_repair_copies(f, B, &made, cps.v);
+  thread_repair_copies(f, B, &made, cps.v, R);
   xfree(cps.v);
   return true;
 }
@@ -9245,7 +9399,7 @@ static bool thread_path_copy(IrFunc *f, uint32_t Y, uint32_t sy, uint32_t B, uin
    TP_COPY instructions of the two (WARMC_NO_TPATH). */
 #define TP_COPY 16
 static bool thread_path(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t nnread,
-                        const KtNulls *ni, uint32_t *budget) {
+                        const KtNulls *ni, uint32_t *budget, Readers *R) {
   uint32_t nc;
   if (f->blocks[B].term != T_BRIF || !te_copyable(f, B, nread, nnread, &nc, TE_COPY) ||
       f->blocks[B].term_arg >= nnread)
@@ -9294,7 +9448,7 @@ static bool thread_path(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t n
              them: a copy of another of B's predecessors may be a new way
              into Y -- rstests/intarith, b543 reached from a copy of b540,
              its constant put in b540) */
-          if (ng > 1 || gs[0].made.n) ir_order(f);
+          if (ng > 1 || gs[0].made.n) { thread_note(f, R); ir_order(f); }
           if (!consts_to_idom(f, Y)) break;
           gi = ng++;
           gs[gi].orig = Y;
@@ -9313,7 +9467,7 @@ static bool thread_path(IrFunc *f, uint32_t B, const uint32_t *nread, uint32_t n
       fprintf(stderr, "thread %s b%u: brif worked out along two blocks, %u way(s)\n",
               f->m->funcs[f->func_index].sym ? f->m->funcs[f->func_index].sym : "?", B, nmade);
     g_stats.threaded_path += nmade;
-    thread_repair_groups(f, gs, ng);
+    thread_repair_groups(f, gs, ng, R);
   }
   for (uint32_t k = 0; k < ng; k++) { xfree(gs[k].made.v); xfree(gs[k].cps.v); }
   xfree(gs);
@@ -9443,6 +9597,7 @@ static bool thread_decided(IrFunc *f) {
   return any;
 }
 
+#define TD_ROOM 2
 static bool pass_thread(IrFunc *f) {
   if (f->npads) return false;
   /* (the threadings move constants to a block's idom: up to date) */
@@ -9475,15 +9630,25 @@ static bool pass_thread(IrFunc *f) {
   bool tpath = teval && !warmc_getenv("WARMC_NO_TPATH");
   if (tnull) kt_nulls_make(f, &nulls);
   uint32_t budget = TE_BUDGET;
-  for (uint32_t bi = 0, n = f->nblocks; bi < n; bi++)
-    if (thread_dispatch(f, bi, nread, nnread) ||
-        (known && thread_known(f, bi, nread, nnread, tnull ? &nulls : NULL)) ||
-        (teval && thread_eval(f, bi, nread, nnread, tnull ? &nulls : NULL, &budget)) ||
-        (tpath && thread_path(f, bi, nread, nnread, tnull ? &nulls : NULL, &budget))) {
+  /* Every edge threaded makes a block, and is then a way into the next
+     test: of a row of tests of one value -- if (x == 1) ..; if (x == 2) ..;
+     -- each hands on all the ways out of the ones before it, so that the
+     row's blocks grow by its square, and each repair orders all there are:
+     five hundred tests are four seconds' work.  So many blocks to a pass,
+     far more than code whose tests lead to each other but a few times
+     makes; the rest of the row is tested as it stands. */
+  uint32_t room = TD_ROOM * f->norder + 1024;
+  Readers rd = {0};
+  for (uint32_t bi = 0, n = f->nblocks; bi < n && f->nblocks - n < room; bi++)
+    if (thread_dispatch(f, bi, nread, nnread, &rd) ||
+        (known && thread_known(f, bi, nread, nnread, tnull ? &nulls : NULL, &rd)) ||
+        (teval && thread_eval(f, bi, nread, nnread, tnull ? &nulls : NULL, &budget, &rd)) ||
+        (tpath && thread_path(f, bi, nread, nnread, tnull ? &nulls : NULL, &budget, &rd))) {
       changed = true;
       if (debug) { ir_print(f, "thread"); ir_verify(f, "thread"); }
       else if (tverify) { ir_order(f); ir_verify(f, "thread"); }
     }
+  readers_free(&rd);
   xfree(nulls.first);
   xfree(nulls.next);
   xfree(nread);
@@ -9614,7 +9779,7 @@ static uint32_t escaping_values(IrFunc *f, const uint8_t *in, uint32_t nb0, uint
 static void repair_copies(IrFunc *f, uint32_t ni0, const uint8_t *esc, const uint32_t *slot,
                           const TdVec *use, const uint32_t *bcopy, const Ref *map) {
   TdDom d;
-  td_dom_build(f, &d);
+  td_dom_build(f, &d, NULL);
   for (uint32_t v = 0; v < ni0; v++) {
     if (!esc[v] || map[v] == REF_NONE) continue;
     /* the copy is made after its original */
@@ -15199,6 +15364,15 @@ static bool global_dse(IrFunc *f) {
   return changed;
 }
 
+/* Whether a pending store is at a constant address inside the memory's
+   smallest size: it has no trap that would go with it. */
+static bool pend_in_bounds(const IrFunc *f, const PendStore *p) {
+  const Inst *a = &f->insts[p->addr];
+  uint64_t have = mem_guaranteed_bytes(f->m, p->mem), w = 1ull << p->size;
+  return a->op == I_CONST && p->off <= have && w <= have - p->off &&
+         a->imm <= have - p->off - w;
+}
+
 static bool pass_memopt(IrFunc *f, const OptOpts *o) {
   bool changed = false;
   MemEnt ent[MEMOPT_ENTS];
@@ -15337,11 +15511,16 @@ static bool pass_memopt(IrFunc *f, const OptOpts *o) {
       Ref *a = ir_args(f, v);
       /* A store that a later one overwrites goes with its trap, which that
          one has too: but past what traps with another code, that would be
-         the first to trap.  -fexact-trap: a store before a trap has happened,
-         so none is dead that anything after it can trap before -- a load, a
-         division, a check, a GC access.  A store has its own test, below. */
-      if (npend && (o->exact_trap ? in->op != I_STORE && lh_can_trap(f, v) : traps_otherwise(in)))
-        npend = 0;
+         the first to trap, and only one that cannot trap goes.
+         -fexact-trap: a store before a trap has happened, so none is dead
+         that anything after it can trap before -- a load, a division, a
+         check, a GC access.  A store has its own test, below. */
+      if (npend && (o->exact_trap ? in->op != I_STORE && lh_can_trap(f, v) : traps_otherwise(in))) {
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < npend && !o->exact_trap; k++)
+          if (pend_in_bounds(f, &pend[k])) pend[n++] = pend[k];
+        npend = n;
+      }
       MemRan ran = { ent, nent, pend, npend, o->addr_nowrap };
       if (in->op == I_LOAD) {
         uint32_t size = (uint32_t)MEMF_SIZE(in->imm2);
@@ -22127,7 +22306,25 @@ static uint32_t rot_esc_cap(void) {
   return g_rot_esc_cap;
 }
 
-enum { ROT_NO_OWNER = UINT32_MAX, ROT_OWNER_UNSET = UINT32_MAX - 1 };
+enum { ROT_NO_OWNER = UINT32_MAX };
+
+/* Which of header hb's successors block b lies past, the nearest that b is
+   or that dominates it, unless the header comes nearer: its index, or
+   ROT_NO_OWNER.  By the dominators' intervals: asked of the few blocks that
+   read what the header makes, not of every block of the function. */
+static uint32_t rot_owner(IrFunc *f, uint32_t hb, uint32_t b) {
+  const Block *h = &f->blocks[hb];
+  if (b == hb || !f->blocks[b].reachable) return ROT_NO_OWNER;
+  bool under = dominates(f, hb, b);
+  uint32_t best = ROT_NO_OWNER;
+  for (uint32_t s = 0; s < h->nsuccs; s++) {
+    uint32_t t = h->succs[s].target;
+    if (t == hb || !dominates(f, t, b) || (under && dominates(f, t, hb))) continue;
+    if (best == ROT_NO_OWNER || (t != h->succs[best].target && dominates(f, h->succs[best].target, t)))
+      best = s;
+  }
+  return best;
+}
 
 /* Whether p, a param of loop header hb, is one of its counters: a constant
    more or less each time round, whichever way it goes, or the same. */
@@ -22152,12 +22349,11 @@ static bool rot_counter(IrFunc *f, uint32_t hb, Ref p) {
 }
 
 /* Whether v, of a loop with header hb, is made of the loop's counters and of
-   what comes from before it (owner, rotate_one's), and of no more loads than
-   an array's length. */
-static bool rot_counted(IrFunc *f, uint32_t hb, const uint32_t *owner, Ref v, int depth) {
+   what comes from before it, and of no more loads than an array's length. */
+static bool rot_counted(IrFunc *f, uint32_t hb, Ref v, int depth) {
   const Inst *in = &f->insts[v];
   if (in->op == I_CONST) return true;
-  if (in->block != hb && owner[in->block] == ROT_NO_OWNER) return true;
+  if (in->block != hb && rot_owner(f, hb, in->block) == ROT_NO_OWNER) return true;
   if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);
   if (depth <= 0) return false;
   switch (in->op) {
@@ -22169,11 +22365,11 @@ static bool rot_counted(IrFunc *f, uint32_t hb, const uint32_t *owner, Ref v, in
     default: return false;
   }
   for (uint32_t i = 0; i < f->insts[v].nargs; i++)
-    if (!rot_counted(f, hb, owner, ir_args(f, v)[i], depth - 1)) return false;
+    if (!rot_counted(f, hb, ir_args(f, v)[i], depth - 1)) return false;
   return true;
 }
 
-static bool rotate_one(IrFunc *f, uint32_t hb) {
+static bool rotate_one(IrFunc *f, uint32_t hb, Readers *R) {
   Block *h = &f->blocks[hb];
 #define RJ(w) do { if (warmc_getenv("WARMC_ROT_DEBUG")) fprintf(stderr, "rot %s b%u reject: %s\n", f->m->funcs[f->func_index].sym, hb, w); return false; } while (0)
 
@@ -22204,21 +22400,21 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
 
   uint32_t nb = f->nblocks;
 
+  /* the loop: lst holds its blocks, the header aside */
   uint8_t *inl = xcalloc(nb ? nb : 1, 1);
   uint32_t *lst = xmalloc((nb ? nb : 1) * sizeof(uint32_t));
-  uint32_t lsp = 0;
+  uint32_t nl = 0;
   inl[hb] = 1;
   for (uint32_t p = 0; p < h->npreds; p++) {
     uint32_t pb = h->preds[p];
-    if (f->blocks[pb].rpo >= h->rpo && !inl[pb]) { inl[pb] = 1; lst[lsp++] = pb; }
+    if (f->blocks[pb].rpo >= h->rpo && !inl[pb]) { inl[pb] = 1; lst[nl++] = pb; }
   }
-  while (lsp) {
-    Block *b = &f->blocks[lst[--lsp]];
+  for (uint32_t k = 0; k < nl; k++) {
+    Block *b = &f->blocks[lst[k]];
     for (uint32_t p = 0; p < b->npreds; p++)
-      if (!inl[b->preds[p]]) { inl[b->preds[p]] = 1; lst[lsp++] = b->preds[p]; }
+      if (!inl[b->preds[p]]) { inl[b->preds[p]] = 1; lst[nl++] = b->preds[p]; }
   }
-  xfree(lst);
-  if (inl[f->entry]) { xfree(inl); RJ("cycle has a second way in"); }
+  if (inl[f->entry]) { xfree(inl); xfree(lst); RJ("cycle has a second way in"); }
 
   /* Rotation copies the header's test into the latch, which keeps one way
      into the loop only if the test leaves it on one side.  A header whose
@@ -22229,15 +22425,15 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
   uint32_t nstay = 0;
   for (uint32_t s = 0; s < h->nsuccs; s++)
     if (inl[h->succs[s].target]) nstay++;
-  if (nstay != 1) { xfree(inl); RJ("header test does not leave the loop"); }
+  xfree(inl);
+  if (nstay != 1) { xfree(lst); RJ("header test does not leave the loop"); }
   bool body_calls = false;
-  for (uint32_t bi = 0; bi < nb; bi++) {
-    if (!inl[bi] || !f->blocks[bi].reachable) continue;
-    Block *b = &f->blocks[bi];
+  for (uint32_t k = 0; k < nl && !body_calls; k++) {
+    Block *b = &f->blocks[lst[k]];
     for (uint32_t i = 0; i < b->ninsts; i++)
       if (is_call_op(f->insts[b->insts[i]].op)) body_calls = true;
   }
-  xfree(inl);
+  xfree(lst);
 
   bool rot_all = warmc_getenv("WARMC_ROT_ALL") != NULL;
   if (body_calls && !rot_all) RJ("body makes a call");
@@ -22257,79 +22453,43 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
         f->blocks[h->preds[p]].term == T_JUMP) jump_latch = true;
   if (!jump_latch) RJ("no latch ends in a jump");
 
-  /* Which of the header's successors dominates each block.  Climbing the
-     dominator tree from every block separately is the same walk over and
-     over: everything on one climb shares its answer with the block it
-     started from, so recording it on the way back down makes the whole map
-     linear in the function rather than linear times its dominator depth.  On
-     a large function full of small loops that is the difference between
-     minutes and seconds -- see the budget on pass_rotate. */
-  enum { NO_OWNER = ROT_NO_OWNER, OWNER_UNSET = ROT_OWNER_UNSET };
-  uint32_t *owner = xmalloc((nb ? nb : 1) * sizeof(uint32_t));
-  uint32_t *opath = xmalloc((nb ? nb : 1) * sizeof(uint32_t));
-  for (uint32_t bi = 0; bi < nb; bi++) owner[bi] = OWNER_UNSET;
-  for (uint32_t bi = 0; bi < nb; bi++) {
-    if (owner[bi] != OWNER_UNSET) continue;
-    if (bi == hb || !f->blocks[bi].reachable) { owner[bi] = NO_OWNER; continue; }
-
-    uint32_t np = 0, res = NO_OWNER, d = bi;
-    for (;;) {
-      if (d == hb) break;
-      if (owner[d] != OWNER_UNSET) { res = owner[d]; break; }
-      bool found = false;
-      for (uint32_t s = 0; s < h->nsuccs && !found; s++)
-        if (h->succs[s].target == d) { res = s; found = true; }
-      if (found) break;
-      opath[np++] = d;
-      if (d == f->entry) break;
-      uint32_t nd = f->blocks[d].idom;
-      if (nd == REF_NONE || nd == d) break;
-      d = nd;
-    }
-    for (uint32_t k = 0; k < np; k++) owner[opath[k]] = res;
-    if (owner[bi] == OWNER_UNSET) owner[bi] = res;
-  }
-  xfree(opath);
+  /* (what reads the header's values: as many blocks at most as f has) */
+  const TdVec *rd = readers_of(f, R, &hb, 1);
+  uint32_t nrd = rd->n;
+  uint32_t *rdb = xmalloc((nrd ? nrd : 1) * sizeof(uint32_t));
+  memcpy(rdb, rd->v, nrd * sizeof(uint32_t));
+#define RJ_RD(w) do { xfree(rdb); RJ(w); } while (0)
 
   Ref esc[ROT_MAX_ESCAPES];
   uint32_t escs[ROT_MAX_ESCAPES], nesc = 0;
   bool rej = false, toomany = false;
-#define ROT_ESCAPE(v, bi) do {                                                 \
+#define ROT_ESCAPE(v) do {                                                     \
     Ref v_ = (v);                                                              \
     if (f->insts[v_].block == hb) {                                            \
-      if (owner[bi] == NO_OWNER) { rej = true; }                               \
+      if (own == ROT_NO_OWNER) { rej = true; }                                 \
       else {                                                                   \
         bool have = false;                                                     \
         for (uint32_t e_ = 0; e_ < nesc; e_++)                                 \
-          if (esc[e_] == v_ && escs[e_] == owner[bi]) have = true;             \
+          if (esc[e_] == v_ && escs[e_] == own) have = true;                   \
         if (!have) {                                                           \
-          if (nesc == rot_esc_cap()) { rej = true; toomany = true; }            \
-          else { esc[nesc] = v_; escs[nesc] = owner[bi]; nesc++; }             \
+          if (nesc == rot_esc_cap()) { rej = true; toomany = true; }           \
+          else { esc[nesc] = v_; escs[nesc] = own; nesc++; }                   \
         }                                                                      \
       }                                                                        \
     }                                                                          \
   } while (0)
 
-  for (uint32_t bi = 0; bi < nb && !rej; bi++) {
-    if (bi == hb) continue;
+  for (uint32_t k = 0; k < nrd && !rej; k++) {
+    uint32_t bi = rdb[k];
     Block *b = &f->blocks[bi];
-    if (!b->reachable) continue;
-    for (uint32_t i = 0; i < b->ninsts; i++) {
-      Inst *in = &f->insts[b->insts[i]];
-      Ref *a = ir_args(f, b->insts[i]);
-      for (uint32_t j = 0; j < in->nargs; j++) ROT_ESCAPE(a[j], bi);
-    }
-    if (b->term == T_BRIF || b->term == T_BRTABLE) ROT_ESCAPE(b->term_arg, bi);
-    for (uint32_t i = 0; i < b->nret; i++) ROT_ESCAPE(b->ret_args[i], bi);
-    for (uint32_t s = 0; s < b->nsuccs; s++)
-      for (uint32_t j = 0; j < b->succs[s].nargs; j++)
-        ROT_ESCAPE(b->succs[s].args[j], bi);
+    if (bi == hb || !b->reachable) continue;
+    uint32_t own = rot_owner(f, hb, bi);
+    READS_EACH(b, ROT_ESCAPE);
   }
 #undef ROT_ESCAPE
   if (rej) {
-    xfree(owner);
-    if (toomany) RJ("too many values escape");
-    RJ("value escapes past a merge point");
+    if (toomany) RJ_RD("too many values escape");
+    RJ_RD("value escapes past a merge point");
   }
 
   /* A successor other blocks lead to as well -- where a break goes, too --
@@ -22341,25 +22501,27 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
      the same child, took 5% longer (rsbench/btreemap, dfs_defer_exit). */
   for (uint32_t e = 0; e < nesc; e++) {
     const Block *t = &f->blocks[h->succs[escs[e]].target];
-    if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }
+    if (t->is_pad) RJ_RD("successor is a landing pad");
     for (uint32_t k = 0; k < t->npreds; k++) {
       uint32_t q = t->preds[k];
       if (q == hb) continue;
-      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||
-          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||
-          !rot_counted(f, hb, owner, h->term_arg, 6)) {
-        xfree(owner);
-        RJ("successor has other predecessors");
-      }
+      uint32_t own = rot_owner(f, hb, q);
+      if (own == ROT_NO_OWNER || f->blocks[q].term != T_BRIF ||
+          !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||
+          !rot_counted(f, hb, h->term_arg, 6))
+        RJ_RD("successor has other predecessors");
       bool have = false;
-      for (uint32_t i = 0; i < nesc; i++) have |= esc[i] == esc[e] && escs[i] == owner[q];
+      for (uint32_t i = 0; i < nesc; i++) have |= esc[i] == esc[e] && escs[i] == own;
       if (have) continue;
-      if (nesc == rot_esc_cap()) { xfree(owner); RJ("too many values escape"); }
+      if (nesc == rot_esc_cap()) RJ_RD("too many values escape");
       esc[nesc] = esc[e];
-      escs[nesc++] = owner[q];
+      escs[nesc++] = own;
     }
   }
+#undef RJ_RD
 
+  /* the blocks that read them, those told to hand them on now among them */
+  TdVec rw = { rdb, nrd, nrd ? nrd : 1 };
   Ref escp[ROT_MAX_ESCAPES];
   for (uint32_t e = 0; e < nesc; e++) {
     uint32_t tb = f->blocks[hb].succs[escs[e]].target;
@@ -22370,13 +22532,15 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
       if (j < k) continue;
       for (uint32_t s = 0; s < f->blocks[q].nsuccs; s++)
         if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);
+      td_push(&rw, q);
     }
   }
   for (uint32_t e = 0; e < nesc; e++) {
     uint32_t s = escs[e];
     Ref np = escp[e];
-    for (uint32_t bi = 0; bi < nb; bi++) {
-      if (bi == hb || owner[bi] != s || !f->blocks[bi].reachable) continue;
+    for (uint32_t k = 0; k < rw.n; k++) {
+      uint32_t bi = rw.v[k];
+      if (bi == hb || !f->blocks[bi].reachable || rot_owner(f, hb, bi) != s) continue;
       Block *b = &f->blocks[bi];
       for (uint32_t i = 0; i < b->ninsts; i++) {
         Inst *in = &f->insts[b->insts[i]];
@@ -22392,7 +22556,8 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
           if (b->succs[s2].args[j] == esc[e]) b->succs[s2].args[j] = np;
     }
   }
-  xfree(owner);
+  for (uint32_t k = 0; k < rw.n; k++) readers_note(f, R, rw.v[k]);
+  xfree(rw.v);
   h = &f->blocks[hb];
 
   uint32_t nparams = h->nparams, ninsts = h->ninsts, nsuccs = h->nsuccs;
@@ -22447,19 +22612,18 @@ static bool rotate_one(IrFunc *f, uint32_t hb) {
       if (b->succs[s].target == hb) b->succs[s].target = h2;
   }
 
+  readers_new(f, R);
   xfree(insts); xfree(ptypes); xfree(pold); xfree(vmap);
   g_stats.rotated++;
   return true;
 }
 
-/* Deciding one header costs a walk over every block: the owner map climbs the
-   dominator tree from each of them, and the escape scan reads every
-   instruction.  Trying every header is therefore quadratic in the function,
-   which is invisible until a function is large and full of small loops --
-   test/run_adapter.py's abicover generates exactly that, and warmc took
-   minutes on it while never compiling it in any suite.  Rotation is an
-   optimisation and stopping early only costs speed, so it gets a budget, the
-   way the occupancy walk in regalloc.inc does. */
+/* Each header turned round has the function ordered anew, and each one
+   looked at a mark for every block cleared: a function of many thousand
+   loops -- test/run_adapter.py's abicover generates one -- would take the
+   square of its length.  Rotation is an optimisation and stopping early
+   only costs speed, so it gets a budget, the way the occupancy walk in
+   regalloc.inc does. */
 #define ROT_BUDGET ((uint64_t)24 * 1024 * 1024)
 
 static bool pass_rotate(IrFunc *f) {
@@ -22467,18 +22631,20 @@ static bool pass_rotate(IrFunc *f) {
   uint32_t norig = f->nblocks;
   uint8_t *done = xcalloc(norig ? norig : 1, 1);
   uint64_t budget = ROT_BUDGET;
+  Readers rd = {0};
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t hb = f->order[oi];
     if (hb >= norig || done[hb]) continue;
     if (budget < f->nblocks) break;
     budget -= f->nblocks;
     done[hb] = 1;
-    if (rotate_one(f, hb)) {
+    if (rotate_one(f, hb, &rd)) {
       changed = true;
       ir_order(f);
       oi = 0;
     }
   }
+  readers_free(&rd);
   xfree(done);
   return changed;
 }
@@ -25812,7 +25978,7 @@ static int v_live_slot(IrFunc *f, const uint8_t *inloop, Ref v, const Ref *back,
    values as before, one that both do can read none. */
 static bool v_exit_live(IrFunc *f, const uint8_t *inloop, uint32_t latch,
                         uint32_t xsucc, const Ref *back, uint32_t np,
-                        const uint8_t *past, uint8_t *need) {
+                        const uint8_t *past, const TdVec *rd, uint8_t *need) {
   const Edge *ex = &f->blocks[latch].succs[xsucc];
   const Block *xb = &f->blocks[ex->target];
   if (ex->eh || xb->is_pad || inloop[ex->target]) return false;
@@ -25823,8 +25989,8 @@ static bool v_exit_live(IrFunc *f, const uint8_t *inloop, uint32_t latch,
 #define V_LIVE(x) do { int p_ = v_live_slot(f, inloop, (x), back, np);      \
     if (p_ < 0 || (p_ < (int)np && both)) ok = false;                      \
     else if (p_ < (int)np) need[p_] = 1; } while (0)
-  for (uint32_t oi = 0; oi < f->norder && ok; oi++) {
-    uint32_t b = f->order[oi];
+  for (uint32_t k = 0; k < rd->n && ok; k++) {
+    uint32_t b = rd->v[k];
     if (inloop[b] || (past && !(past[b] & 1))) continue;
     bool both = past && (past[b] & 2);
     V_EACH_USE(&f->blocks[b], V_LIVE);
@@ -25860,7 +26026,7 @@ static void v_past(IrFunc *f, const uint8_t *inloop, uint32_t from, uint8_t bit,
    it was never made: the next loop added garbage, or ran out of memory on
    a bound it never had.  The preheader is above both paths; where a call
    with a handler ends it, they go ahead of the call (ir_emit_at_end). */
-static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
+static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, const TdVec *rd, uint32_t pre) {
   bool raises = ir_block_has_eh(f, pre);
 #define V_HOIST(x) do {                                                       \
     Ref r_ = (x);                                                             \
@@ -25879,8 +26045,8 @@ static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
       }                                                                       \
     }                                                                         \
   } while (0)
-  for (uint32_t oi = 0; oi < f->norder; oi++) {
-    uint32_t bi = f->order[oi];
+  for (uint32_t k = 0; k < rd->n; k++) {
+    uint32_t bi = rd->v[k];
     Block *b = &f->blocks[bi];
     if (inloop[bi]) {
       /* what the loop's exits hand on, which the vector exit hands on too */
@@ -25904,15 +26070,14 @@ static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
 }
 
 /* Every read of back[p] outside the loop now reads the exit block's
-   parameter par[p]: in the blocks v_exit_live looked at, the ones reached
-   before the vector loop was made (f->order is not yet redone). */
+   parameter par[p]: in the blocks v_exit_live looked at. */
 static void v_exit_rewrite(IrFunc *f, const uint8_t *inloop, const Ref *back,
-                           uint32_t np, const uint8_t *past, const Ref *par) {
+                           uint32_t np, const uint8_t *past, const TdVec *rd, const Ref *par) {
 #define V_SWAP(x) do { for (uint32_t p_ = 0; p_ < np; p_++)                 \
     if (par[p_] != REF_NONE && (x) == back[p_]) { (x) = par[p_]; break; } \
   } while (0)
-  for (uint32_t oi = 0; oi < f->norder; oi++) {
-    uint32_t b = f->order[oi];
+  for (uint32_t k = 0; k < rd->n; k++) {
+    uint32_t b = rd->v[k];
     if (!inloop[b] && !(past && !(past[b] & 1))) V_EACH_USE(&f->blocks[b], V_SWAP);
   }
 #undef V_SWAP
@@ -26233,7 +26398,7 @@ static bool v_group_rise(const VAcc *acc, const uint32_t *pick, uint32_t kG, uin
    faults: a guard page would take a whole vector's trap ahead of the scalar
    iterations before it. */
 static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloop,
-                          uint32_t *want, bool exact, bool fre) {
+                          uint32_t *want, bool exact, bool fre, Readers *rx) {
 #define VREJ(w) do { if (warmc_getenv("WARMC_VEC_DEBUG")) \
     fprintf(stderr, "vec %s b%u reject: %s\n", \
             f->m->funcs[f->func_index].sym, hb, w); return false; } while (0)
@@ -27286,8 +27451,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   uint8_t *past = NULL;
   if (nxit) {
     uint32_t *work = xmalloc(f->nblocks * sizeof *work);
-    past = ir_alloc(f, f->nblocks);
-    memset(past, 0, f->nblocks);
+    past = xcalloc(f->nblocks, 1);
     v_past(f, inloop, xb, 1, past, work);
     for (uint32_t i = 0; i < nbl; i++) {
       if (bl[i] == latch) continue;
@@ -27296,9 +27460,21 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     }
     xfree(work);
   }
-  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, xneed);
-  v_hoist_out_consts(f, inloop, pre);
+  /* the blocks those look at: the loop's, and the ones that read what it
+     makes, in the function's order */
+  TdVec rd = {0};
+  {
+    const TdVec *r = readers_of(f, rx, bl, nbl);
+    for (uint32_t i = 0; i < r->n; i++)
+      if (f->blocks[r->v[i]].reachable && !inloop[r->v[i]]) td_push(&rd, f->blocks[r->v[i]].rpo);
+    for (uint32_t i = 0; i < nbl; i++) td_push(&rd, f->blocks[bl[i]].rpo);
+    qsort(rd.v, rd.n, sizeof(uint32_t), rd_by_number);
+    for (uint32_t i = 0; i < rd.n; i++) rd.v[i] = f->order[rd.v[i]];
+  }
+  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, &rd, xneed);
+  v_hoist_out_consts(f, inloop, &rd, pre);
 
+  uint32_t nb0 = f->nblocks;
   uint32_t vguard = ir_new_block(f);
   uint32_t vbody = ir_new_block(f);
   uint32_t vexit = ir_new_block(f);
@@ -27674,7 +27850,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           if (accval[r][c][v] == REF_NONE) bad = true;
         }
       if (bad) {
-
+        xfree(rd.v); xfree(past);
         VREJ_OP2("body is not vectorisable", ctx.fail ? ctx.fail : "no reason recorded");
       }
 
@@ -27706,7 +27882,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                                    keep_new ? old[v] : stored[g][c][v], 0, lane);
         }
       }
-      if (bad) VREJ("conditional store");
+      if (bad) { xfree(rd.v); xfree(past); VREJ("conditional store"); }
     }
 
     for (uint32_t g = 0; g < ctx.ngrp; g++) {
@@ -28127,7 +28303,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       edge_push_arg_at(f, latch, xsucc, back_args[p]);
       xargs[nx++] = exit_args[p];
     }
-    v_exit_rewrite(f, inloop, back_args, np, past, xpar);
+    v_exit_rewrite(f, inloop, back_args, np, past, &rd, xpar);
     if (U == 1 && !nlim) {
       f->blocks[vexit].term = T_JUMP;
       ir_add_edge(f, vexit, xb, xargs, nx);
@@ -28152,6 +28328,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
             " copies=%u past=%d tests=%u\n",
             f->m->funcs[f->func_index].sym, hb, lane, width, k, U, ctx.ngrp, nred,
             R, (int)skip, ntest);
+  for (uint32_t i = 0; i < rd.n; i++) readers_note(f, rx, rd.v[i]);
+  readers_note(f, rx, pre);
+  readers_new(f, rx);
+  xfree(rd.v); xfree(past);
+  ir_order_spliced(f, nb0, pre, bl, nbl);
   if (refs) g_stats.ref_moves++;
   else g_stats.vectorized++;
   return true;
@@ -28221,8 +28402,15 @@ static bool vs_invariant(IrFunc *f, const uint8_t *inloop, Ref r) {
     fprintf(stderr, "vecsearch %s b%u reject: %s\n", \
             f->m->funcs[f->func_index].sym, hb, w); return false; } while (0)
 
-static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
+/* The loop of header hb if one value goes round it, from one latch, and one
+   way leads in: S->latch and S->entry, and in inloop, which is all zero
+   before, the *n blocks from the header to the latch in f->order, which are
+   the loop's if no other way leads into them -- *n is 0 where the header is
+   not such a one.  The caller clears them again (vs_unmark): a function of
+   many loops is not walked for each. */
+static bool vs_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S, uint32_t *n) {
   Block *h = &f->blocks[hb];
+  *n = 0;
   if (h->nparams != 1 || h->is_pad) VSREJ("header does not carry exactly one value");
   if (h->term != T_BRIF || h->nsuccs != 2) VSREJ("header does not end in a two-way branch");
 
@@ -28235,16 +28423,23 @@ static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
     else { S->entry = p; nfwd++; }
   }
   if (nback != 1 || nfwd != 1) VSREJ("more than one way in or round");
-  uint32_t lrpo = f->blocks[S->latch].rpo;
-  for (uint32_t b = 0; b < f->nblocks; b++)
-    inloop[b] = f->blocks[b].reachable && f->blocks[b].rpo >= h->rpo &&
-                f->blocks[b].rpo <= lrpo;
-  for (uint32_t b = 0; b < f->nblocks; b++) {
-    if (!inloop[b] || b == hb) continue;
-    for (uint32_t p = 0; p < f->blocks[b].npreds; p++)
-      if (!inloop[f->blocks[b].preds[p]]) VSREJ("a body block has a second way in");
-  }
+  *n = f->blocks[S->latch].rpo - h->rpo + 1;
+  const uint32_t *o = &f->order[h->rpo];
+  for (uint32_t i = 0; i < *n; i++) inloop[o[i]] = 1;
+  for (uint32_t i = 1; i < *n; i++)
+    for (uint32_t p = 0; p < f->blocks[o[i]].npreds; p++)
+      if (!inloop[f->blocks[o[i]].preds[p]]) VSREJ("a body block has a second way in");
+  return true;
+}
 
+static void vs_unmark(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t n) {
+  const uint32_t *o = &f->order[f->blocks[hb].rpo];
+  for (uint32_t i = 0; i < n; i++) inloop[o[i]] = 0;
+}
+
+static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t n, VSearch *S) {
+  Block *h = &f->blocks[hb];
+  const uint32_t *o = &f->order[h->rpo];
   uint32_t t = h->succs[0].target, e = h->succs[1].target;
   uint32_t cont;
   if (inloop[t] && !inloop[e]) { cont = t; S->exit_on_true = false; }
@@ -28260,9 +28455,8 @@ static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
     if (!inloop[cur]) VSREJ("body leaves the loop early");
   }
 
-  for (uint32_t b = 0; b < f->nblocks; b++) {
-    if (!inloop[b]) continue;
-    Block *bb = &f->blocks[b];
+  for (uint32_t k = 0; k < n; k++) {
+    Block *bb = &f->blocks[o[k]];
     for (uint32_t i = 0; i < bb->ninsts; i++)
       if (!vs_pure(f->insts[bb->insts[i]].op)) VSREJ("body does something besides compute");
   }
@@ -28350,9 +28544,8 @@ static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
     }
   }
 
-  for (uint32_t b = 0; b < f->nblocks; b++) {
-    if (!inloop[b]) continue;
-    Block *bb = &f->blocks[b];
+  for (uint32_t k = 0; k < n; k++) {
+    Block *bb = &f->blocks[o[k]];
     for (uint32_t i = 0; i < bb->ninsts; i++)
       if (f->insts[bb->insts[i]].op == I_LOAD && bb->insts[i] != ld)
         VSREJ("the loop loads something besides the element it searches");
@@ -28367,29 +28560,9 @@ static bool vs_match(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S) {
    loop at that block's first byte, where the unrolled tests say which byte
    it was -- so U has to divide sixteen, for the vector loop's counter to be
    one the scalar loop reaches too. */
-static bool vs_match_unrolled(IrFunc *f, uint32_t hb, uint8_t *inloop,
+static bool vs_match_unrolled(IrFunc *f, uint32_t hb, const uint8_t *inloop,
                               VSearch *S) {
   Block *h = &f->blocks[hb];
-  if (h->nparams != 1 || h->is_pad || h->term != T_BRIF || h->nsuccs != 2)
-    return false;
-  uint32_t nback = 0, nfwd = 0;
-  S->latch = S->entry = UINT32_MAX;
-  for (uint32_t i = 0; i < h->npreds; i++) {
-    uint32_t p = h->preds[i];
-    if (!f->blocks[p].reachable) continue;
-    if (f->blocks[p].rpo >= h->rpo) { S->latch = p; nback++; }
-    else { S->entry = p; nfwd++; }
-  }
-  if (nback != 1 || nfwd != 1) return false;
-  uint32_t lrpo = f->blocks[S->latch].rpo;
-  for (uint32_t b = 0; b < f->nblocks; b++)
-    inloop[b] = f->blocks[b].reachable && f->blocks[b].rpo >= h->rpo &&
-                f->blocks[b].rpo <= lrpo;
-  for (uint32_t b = 0; b < f->nblocks; b++) {
-    if (!inloop[b] || b == hb) continue;
-    for (uint32_t p = 0; p < f->blocks[b].npreds; p++)
-      if (!inloop[f->blocks[b].preds[p]]) VSREJ("unrolled: a body block has a second way in");
-  }
   S->iv = h->params[0];
   if ((ValType)f->insts[S->iv].type != VT_I32) VSREJ("unrolled: counter is not i32");
 
@@ -28628,13 +28801,24 @@ static bool pass_vec_search(IrFunc *f) {
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t hb = f->order[oi];
     if (hb >= norig) continue;
-    if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); }
-    VSearch S;
-    memset(&S, 0, sizeof S);
-    if (!vs_match(f, hb, inloop, &S)) {
-      memset(&S, 0, sizeof S);
-      if (!vs_match_unrolled(f, hb, inloop, &S)) continue;
+    if (f->nblocks > lcap) {
+      inloop = xrealloc(inloop, f->nblocks);
+      memset(inloop + lcap, 0, f->nblocks - lcap);
+      lcap = f->nblocks;
     }
+    VSearch S, L;
+    uint32_t n;
+    memset(&L, 0, sizeof L);
+    bool is = vs_loop(f, hb, inloop, &L, &n);
+    if (is) {
+      S = L;
+      if (!vs_match(f, hb, inloop, n, &S)) {
+        S = L;
+        is = vs_match_unrolled(f, hb, inloop, &S);
+      }
+    }
+    vs_unmark(f, hb, inloop, n);
+    if (!is) continue;
     if (warmc_getenv("WARMC_VEC_DEBUG"))
       fprintf(stderr, "vecsearch %s b%u: width=%u lanes=%u\n",
               f->m->funcs[f->func_index].sym, hb, S.width, 16u / S.width);
@@ -28660,16 +28844,19 @@ static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
      there is still a way into. */
   uint8_t *done = xcalloc(norig ? norig : 1, 1);
   uint32_t rcap = 0, lcap = 0;
+  Readers rd = {0};
+  /* (the first loop's ordering is made from the last one only if nothing
+     has changed since) */
+  if (!ir_order_current(f)) f->order_whole = false;
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t hb = f->order[oi];
     if (hb >= norig || done[hb]) continue;
     if (f->ninsts > rcap) { rcap = f->ninsts; reach = xrealloc(reach, rcap); }
     if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); }
     uint32_t want = 0, nh = hb;
-    if (vectorize_one(f, hb, reach, inloop, &want, exact, fre)) {
+    if (vectorize_one(f, hb, reach, inloop, &want, exact, fre, &rd)) {
       done[hb] = 1;
       changed = true;
-      ir_order(f);
       oi = 0;
     } else if (want && unroll_by(f, hb, want, &nh)) {
       /* Unrolled to a whole number of vectors, the loop goes on; whatever
@@ -28679,10 +28866,12 @@ static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
       if (f->ninsts > rcap) { rcap = f->ninsts; reach = xrealloc(reach, rcap); }
       if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); }
       uint32_t w2 = 0;
-      if (vectorize_one(f, nh, reach, inloop, &w2, exact, fre)) ir_order(f);
+      readers_forget(&rd);
+      vectorize_one(f, nh, reach, inloop, &w2, exact, fre, &rd);
       oi = 0;
     }
   }
+  readers_free(&rd);
   xfree(reach); xfree(inloop); xfree(done);
   return changed;
 }
