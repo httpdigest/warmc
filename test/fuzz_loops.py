@@ -16,9 +16,9 @@ instruction.  A module is made of
   * two to four functions of (n, k), each a loop -- counted up or down, by
     one or more, compared signed or not, tested at the top or the bottom or
     at the bottom alone, wherever the bound lies, a fixed number of times, to
-    the end of an array, a pointer in place of the counter, a counter of 64
-    bits whose addresses are wrapped, one loop in another -- a search and
-    nothing else, or a run of neighbouring stores.
+    the end of an array, a pointer in place of the counter, a second counter
+    beside it, a counter of 64 bits whose addresses are wrapped, one loop in
+    another -- a search and nothing else, or a run of neighbouring stores.
     What a loop does is a few of: a store of a random expression, a
     reduction, a value carried to the next round, a store or an exit on a
     condition, or one of the shapes compilers know by name: copies up and
@@ -218,6 +218,8 @@ class Module:
         """an element's number in this round, as (text of an i32, constant to add)"""
         r = self.r
         i = f["i"]
+        if f["beside"] and wild and self.p(.4):
+            i = f["beside"]
         if f["plain"]:
             return i, r.choice((0,) * 14 + (1, 2, -1, 4)) if wild else 0
         c = r.choice((0, 0, 0, 0, 0, 1, 1, 2, 3, 4, 7, -1, -1, -2)) if wild else 0
@@ -473,6 +475,8 @@ class Module:
         """a way out by the counter: a bounds check, a second end"""
         r = self.r
         i = f["i"]
+        if f["beside"] and self.p(.4):
+            i = f["beside"]
         x = r.choice((i,) * 5 + ("(i32.add %s (i32.const %d))" % (i, r.choice((1, 2, 3, -1, -4))),
                                  "(i32.shl %s (i32.const %d))" % (i, r.choice((1, 2))),
                                  "(i32.sub (local.get $n) %s)" % i,
@@ -683,6 +687,22 @@ class Module:
             s += self.st_call(f)
         return s
 
+    def counted(self, f):
+        """the loop's body, now and then with a counter of its own beside the
+        loop's: the end of what is written, or where the other way begins"""
+        r = self.r
+        if self.p(.85):
+            return self.body(f)
+        v, by = f["tmp"]("i32"), r.choice((1, 1, 1, 2, 4, -1, -1, -2))
+        f["beside"] = "(local.get $%s)" % v
+        f["init"][v] = "(local.set $%s %s)" % (v, r.choice((
+            "(i32.const %d)" % r.choice((0, 1, 3, 8, 80)), "(i32.and (local.get $k) (i32.const 15))",
+            "(i32.sub (local.get $n) (i32.const 1))")))
+        s, at = self.body(f), r.choice((0, 1))
+        s.insert(at * len(s), "(local.set $%s (i32.add %s (i32.const %d)))" % (v, f["beside"], by))
+        f["beside"] = None
+        return s
+
     # ---- the loops
 
     def loop(self, f, name, body, n="(local.get $n)", by=None):
@@ -768,7 +788,7 @@ class Module:
     def function(self, idx):
         r = self.r
         f = {"types": [], "bases": [], "locals": {}, "init": {}, "src": [], "carry": [], "out": [],
-             "i": "(local.get $i)", "exit": "d_i",
+             "i": "(local.get $i)", "exit": "d_i", "beside": None,
              "handled": self.p(.15),            # a handler around it all
              # elements of one type, and nothing that keeps a loop scalar
              "plain": (self.kind == "int" and self.p(.5) and r.choice(INTS)) or
@@ -805,7 +825,7 @@ class Module:
         else:
             if not self.mem64 and self.p(.15):
                 self.long, f["i"], f["locals"]["i"] = True, LONG, "i64"
-            text = self.loop(f, "i", self.body(f))
+            text = self.loop(f, "i", self.counted(f))
             if self.p(.15):                     # a second loop behind it
                 f["src"] = []
                 text += "\n    " + self.loop(f, "i", self.body(f)).replace("$d_i", "$d2").replace("$l_i", "$l2")
