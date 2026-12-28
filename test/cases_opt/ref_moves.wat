@@ -25,7 +25,7 @@
 ;;               array.copy, array.new and array.fill themselves, by the
 ;;               runtime: every length, from every place
 ;;
-;; stats -O2: ref_moves=55
+;; stats -O2: ref_moves=56
 ;; flags: -O2 -fexact-trap
 ;; flags: WARMC_GC_FIRST_KB=64 WARMC_GC_MIN_KB=64 -O2
 ;; flags: WARMC_GC_STRESS=1 WARMC_GC_VERIFY=1 -O2
@@ -1140,9 +1140,11 @@
     (loop $o
       (local.set $b (array.new_default $refs (i32.add (local.get $n) (i32.const 1))))
       (local.set $i (i32.const 0))
-      (loop $l
+      (block $x (loop $l
+        (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
         (array.set $refs (local.get $b) (local.get $i) (array.get $refs (local.get $a) (local.get $i)))
-        (br_if $l (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
       (array.set $refs (local.get $b) (i32.rem_u (local.get $r) (local.get $n)) (array.new $box (local.get $r) (i32.const 1)))
       (local.set $a (local.get $b))
       (br_if $o (i32.lt_s (local.tee $r (i32.add (local.get $r) (i32.const 1))) (local.get $rounds))))
