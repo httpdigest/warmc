@@ -125,14 +125,14 @@ def main():
 ;; takes in another order than wasm's: in vector lanes, each a partial
 ;; result added (multiplied) together at the loop's end, -0 (1) their
 ;; start -- sum64, sum32, dot64, dot32, prod64, three64, and negzero, whose
-;; -0s from -0 sum to -0 -- and, where no vectors are made (-fno-vectorize),
-;; a chain of three terms onto the sum made the terms' sum first, then the
-;; sum's add (three64).  Straight-line sums and products take their deepest
-;; term last (chainadd, chainmul).  A difference keeps wasm's order (diff64,
-;; chainsub).  -O2 does none of it.  The values are small integers and
-;; powers of two, so every order gives one answer, the one worked out by
-;; test/gen_floatreassoc.py; a float answer, and an argument, is given as
-;; its bits.
+;; -0s from -0 sum to -0 -- and a chain of three terms onto the sum made the
+;; terms' sum first, then the sum's add (three64 again, in its vectors and
+;; in the loop for what is left).  Straight-line sums and products take their
+;; deepest term last (chainadd, chainmul).  A difference keeps wasm's order
+;; (diff64, chainsub).  -O2 does none of it.  The values
+;; are small integers and powers of two, so every order gives one answer,
+;; the one worked out by test/gen_floatreassoc.py; a float answer, and an
+;; argument, is given as its bits.
 ;;
 ;; stats -O2: vectorised=0 reassoc=0
 ;; stats -O3: vectorised=7 reassoc=9

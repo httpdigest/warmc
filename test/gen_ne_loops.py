@@ -166,7 +166,7 @@ def cases():
     F.loop("ahead64", "last", NE_I, [(9, 0, 8), (9, 0, 9), (9, 3, 3), (9, -2, 3)], t="i64", off=1, grid=False)
     F.loop("while64", "last", "(i32.eqz (i64.eqz {i}))", [(9, 9, 5), (9, 10, 5), (9, 0, 5)], t="i64", down=True, off=-1, grid=False)
     # what else is in the loop
-    F.loop("window", "first", "({t}.ne {m} {c})", [(9, 1, 7), (9, 1, 8), (9, 0, 5), (9, 3, 2)], grid=False, vec=False,
+    F.loop("window", "first", "({t}.ne {m} {c})", [(9, 1, 7), (9, 1, 8), (9, 0, 5), (9, 3, 2)], grid=False,
            body=" ".join(READ % x for x in ("(i32.sub {c} (i32.const 1))", "{c}", "(i32.add {c} (i32.const 1))")))
     F.loop("write", "first", NE_C, UP_C[:4],
            body="(array.set $i32 (local.get $b) {x} (i32.xor (array.get $i32 (local.get $a) {x}) (i32.const 5)))")

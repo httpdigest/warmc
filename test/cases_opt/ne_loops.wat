@@ -35,7 +35,7 @@
 ;; to_99 to_100 at_99 from_101 are loops of an array of 100 whose tests the
 ;; compiler decides: the shapes count the checks of the one loop that stays.
 ;; from_len goes down from the length of n, as the copy may, to m.
-;; stats -O2 -fno-inline: bce_versioned=32 vectorised=26 bce_version_sym=2
+;; stats -O2 -fno-inline: bce_versioned=32 vectorised=27 bce_version_sym=2
 ;; shape: to_99 b\.hs=0
 ;; shape: to_100 b\.hs=1
 ;; shape: at_99 b\.hs=0
