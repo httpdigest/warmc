@@ -1535,32 +1535,12 @@ static void emit_inst(Isel *s, Ref v) {
           }
           break;
 
-        case I_VSMAX: case I_VSMIN: case I_VUMAX: case I_VUMIN: {
-          bool sgn = in->op == I_VSMAX || in->op == I_VSMIN;
-          bool mx = in->op == I_VSMAX || in->op == I_VUMAX;
-          if (sz < 3) {
-            res = wr(s, v, F2);
-            if (sgn && mx) x64_vpmaxs(B, sz, res, x, y);
-            else if (sgn) x64_vpmins(B, sz, res, x, y);
-            else if (mx) x64_vpmaxu(B, sz, res, x, y);
-            else x64_vpminu(B, sz, res, x, y);
-            break;
-          }
-          /* no 64-bit min/max: compare and blend (unsigned biases first) */
-          int cx = x, cy = y;
-          if (!sgn) {
-            vsplat_const(s, FTMP, 3, 0x8000000000000000ull);
-            x64_vpxor(B, F2, x, FTMP);
-            x64_vpxor(B, FTMP, y, FTMP);
-            cx = F2; cy = FTMP;
-          }
-          int m = sgn ? FTMP : F1;
-          x64_vpcmpgt(B, 3, m, cx, cy);
-          res = wr(s, v, F2);
-          if (mx) x64_vpblendvb(B, res, y, x, m);
-          else x64_vpblendvb(B, res, x, y, m);
-          break;
-        }
+        /* never of 64-bit lanes: wasm has none, and the optimiser makes a
+           compare and a choice of them (opt.c v_combine) */
+        case I_VSMAX: res = wr(s, v, F2); x64_vpmaxs(B, sz, res, x, y); break;
+        case I_VSMIN: res = wr(s, v, F2); x64_vpmins(B, sz, res, x, y); break;
+        case I_VUMAX: res = wr(s, v, F2); x64_vpmaxu(B, sz, res, x, y); break;
+        case I_VUMIN: res = wr(s, v, F2); x64_vpminu(B, sz, res, x, y); break;
 
         case I_VZIP1: case I_VZIP2: {
           int g = (int)in->imm;
