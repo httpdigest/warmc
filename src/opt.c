@@ -16063,7 +16063,8 @@ enum { RD_LE, RD_GE };
    length of the array b; RF_ACCO: the same keyed on the array a, b the
    index; RF_LENOF: b is the array a's length; RF_SQ: b is a * a, an i32
    widened and squared in an i64, which cannot wrap; RF_UGE: a + off at
-   least the constant k, unsigned. */
+   least the constant k, unsigned.  next: the fact on a before it that is
+   true where it is too, -1 for none (rp_index). */
 typedef struct {
   Ref a, b, orig;
   int64_t k, off;
@@ -16086,7 +16087,11 @@ typedef struct {
   IrFunc *f;
   RFact *fs;
   uint32_t nfs, cap;
-  int32_t *head;
+  /* of each value, the facts true everywhere (rp_always), the last made
+     first; and the rest, by[at[x], at[x + 1]), a block after those that
+     dominate it and a block's own as they were made (rp_index) */
+  int32_t *all;
+  uint32_t *at, *by;
   RFact tmp[RP_TMP];
   uint32_t ntmp;
   struct { Ref x; RTgt t; int64_t k; uint8_t dir; } as[RP_ASM];
@@ -16184,15 +16189,41 @@ static bool rp_valid(RP *p, const RFact *q, const RCtx *c) {
   return dominates(p->f, q->blk, c->blk);
 }
 
-/* the facts on x true at c */
+/* the facts on x true at c, the last made first: of those true at a point,
+   each block's dominate the next's, so past the first of them the others are
+   a chain (RFact.next).  That one is the last made in a block that dominates
+   c's, and the last ahead of c in the tree's walk or, where the walk has
+   left that one's block, up the chain from it.  20,000 accesses at x + k ask
+   20,000 times, each of what those before it say of x */
 #define RP_NF 32
 static uint32_t rp_facts(RP *p, const RCtx *c, Ref x, const RFact **out) {
-  uint32_t n = 0;
-  for (int32_t i = p->head[x]; i >= 0 && n < RP_NF; i = p->fs[i].next)
-    if (rp_valid(p, &p->fs[i], c)) out[n++] = &p->fs[i];
-  for (uint32_t i = c->tlo; i < c->thi && n < RP_NF; i++)
-    if (p->tmp[i].a == x) out[n++] = &p->tmp[i];
+  IrFunc *f = p->f;
+  uint32_t n = 0, first = p->at[x], lo = first, hi = p->at[x + 1];
+  uint32_t din = f->blocks[c->blk].dom_in;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    const RFact *q = &p->fs[p->by[mid]];
+    uint32_t qin = f->blocks[q->blk].dom_in;
+    if (qin < din || (qin == din && q->pos <= c->pos)) lo = mid + 1;
+    else hi = mid;
+  }
+  int32_t i = lo > first ? (int32_t)p->by[lo - 1] : -1, g = p->all[x];
+  while (i >= 0 && !dominates(f, p->fs[i].blk, c->blk)) i = p->fs[i].next;
+  while (n < RP_NF && (i >= 0 || g >= 0)) {
+    const RFact *q = &p->fs[i > g ? i : g];
+    out[n++] = q;
+    if (i > g) i = q->next;
+    else g = q->next;
+  }
+  for (uint32_t j = c->tlo; j < c->thi && n < RP_NF; j++)
+    if (p->tmp[j].a == x) out[n++] = &p->tmp[j];
   return n;
+}
+
+/* made at the function's start, though of what a later block has: the length
+   an array.len names, a square */
+static bool rp_always(const IrFunc *f, const RFact *q) {
+  return q->blk == f->entry && q->pos == 0;
 }
 
 static void rp_put(RP *p, bool tmp, uint8_t rel, Ref a, Ref b, Ref orig, int64_t k,
@@ -16206,9 +16237,43 @@ static void rp_put(RP *p, bool tmp, uint8_t rel, Ref a, Ref b, Ref orig, int64_t
     p->cap = p->cap ? p->cap * 2 : 256;
     p->fs = xrealloc(p->fs, p->cap * sizeof(RFact));
   }
-  q.next = p->head[a];
-  p->head[a] = (int32_t)p->nfs;
+  if (rp_always(p->f, &q)) {
+    q.next = p->all[a];
+    p->all[a] = (int32_t)p->nfs;
+  } else {
+    p->at[a + 1]++;
+  }
   p->fs[p->nfs++] = q;
+}
+
+/* Sorts the facts by value and block, the blocks as the dominator tree's
+   walk comes to them, and chains each to the one on its value before it in
+   its block or the nearest that dominates it.  from: of each block in the
+   function's order, the first fact made there. */
+static void rp_index(RP *p, const uint32_t *from) {
+  IrFunc *f = p->f;
+  uint32_t n = f->ninsts, nd = 2 * f->nblocks;
+  for (uint32_t x = 0; x < n; x++) p->at[x + 1] += p->at[x];
+  p->by = xmalloc((p->nfs ? p->nfs : 1) * sizeof(uint32_t));
+  uint32_t *end = xmalloc((n + 1) * sizeof(uint32_t));
+  memcpy(end, p->at, (n + 1) * sizeof(uint32_t));
+  uint32_t *walk = xmalloc(nd * sizeof(uint32_t));
+  memset(walk, 0xff, nd * sizeof(uint32_t));
+  for (uint32_t oi = 0; oi < f->norder; oi++) walk[f->blocks[f->order[oi]].dom_in] = oi;
+  for (uint32_t d = 0; d < nd; d++) {
+    if (walk[d] == UINT32_MAX) continue;
+    for (uint32_t i = from[walk[d]]; i < from[walk[d] + 1]; i++) {
+      RFact *q = &p->fs[i];
+      if (rp_always(f, q)) continue;
+      uint32_t e = end[q->a]++;
+      int32_t up = e > p->at[q->a] ? (int32_t)p->by[e - 1] : -1;
+      while (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;
+      q->next = up;
+      p->by[e] = i;
+    }
+  }
+  xfree(walk);
+  xfree(end);
 }
 
 /* a fact on a, and the same on a's base where a is base + c -- an unsigned
@@ -16357,11 +16422,14 @@ static void rp_cond(RP *p, bool tmp, Ref cond, bool taken, uint32_t blk, uint32_
 static void rp_init(RP *p, IrFunc *f) {
   memset(p, 0, sizeof *p);
   p->f = f;
-  p->head = xmalloc((f->ninsts ? f->ninsts : 1) * sizeof(int32_t));
-  memset(p->head, 0xff, (f->ninsts ? f->ninsts : 1) * sizeof(int32_t));
+  p->all = xmalloc((f->ninsts ? f->ninsts : 1) * sizeof(int32_t));
+  memset(p->all, 0xff, (f->ninsts ? f->ninsts : 1) * sizeof(int32_t));
+  p->at = xcalloc(f->ninsts + 1, sizeof(uint32_t));
+  uint32_t *from = xmalloc((f->norder + 1) * sizeof(uint32_t));
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t bi = f->order[oi];
     const Block *b = &f->blocks[bi];
+    from[oi] = p->nfs;
     if (b->npreds == 1) {
       uint32_t pb = b->preds[0];
       const Block *P = &f->blocks[pb];
@@ -16424,11 +16492,16 @@ static void rp_init(RP *p, IrFunc *f) {
       }
     }
   }
+  from[f->norder] = p->nfs;
+  rp_index(p, from);
+  xfree(from);
 }
 
 static void rp_free(RP *p) {
   xfree(p->fs);
-  xfree(p->head);
+  xfree(p->all);
+  xfree(p->at);
+  xfree(p->by);
 }
 
 static bool rp_tick(RP *p, int d) { return d > 0 && --p->budget >= 0; }

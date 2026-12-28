@@ -406,7 +406,8 @@ start bigtable python3 test/run_bigtable.py
 # an initialiser of 100000 constants in a compile's time, and root lists
 # that share their tails
 start pools python3 test/run_pools.py
-# what is known of a value behind tables of many ways, in a compile's time
+# what is known of a value behind tables of many ways, and functions with
+# thousands of one thing, in a compile's time
 start walks python3 test/run_walks.py
 # the slower ways behind a switch that find what the quicker ones do
 start same python3 test/run_same.py

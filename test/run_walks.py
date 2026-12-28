@@ -1,4 +1,5 @@
-"""The time the walks over the ways into a block take.
+"""The time the walks over the ways into a block take, and over a function
+that has very many of one thing.
 
 What is known of a value that a block is handed is what is known of it on
 every way in: how many copies of its sign it has, which of its bits may be
@@ -27,6 +28,15 @@ the square of their number.  Every compile here has the CPU time any has
   facts    two tables of 9000 ways in a loop, half of them to a block that
            tests what it is handed: what each way says of it (opt.c kw_in)
   known    as facts, of values a test before the table has bounded
+
+And a pass that goes through the function for each of the things it is about,
+or through all of them for each, takes the square of their number, unseen
+until a program has thousands of them in one function.  These take the
+compiler a fraction of its time, and ten times all of it or more where one
+of them does:
+
+  array    20000 writes of one array at a value plus as many constants: what
+           each says of the index of the next (opt.c rp_facts)
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -289,9 +299,30 @@ def facts_of(name, bounded):
     return [f], [(name, (p,), model(p)) for p in (0, 3, 11, 17, 60, 80)]
 
 
+ARRAY_TRAP = "trap: out of bounds array access"
+
+
+def array():
+    n, size, at = 20000, 20050, range(0, 20000, 97)
+    f = ('  (func (export "array") (param $x i32) (result i32) (local $s i32) (local $a (ref $A))\n'
+         "    (local.set $a (array.new_default $A (i32.const %d)))\n" % size +
+         "".join("    (array.set $A (local.get $a) (i32.add (local.get $x) (i32.const %d)) (i32.const %d))\n"
+                 % (k, k * 7 % 1000 + 1) for k in range(n)) +
+         "".join("    (local.set $s (i32.add (local.get $s) (array.get $A (local.get $a) (i32.const %d))))\n" % k
+                 for k in at) +
+         "    (local.get $s))\n")
+
+    def model(x):
+        if x < 0 or x + n > size:
+            return ARRAY_TRAP
+        return sum((k - x) * 7 % 1000 + 1 for k in at if 0 <= k - x < n)
+    return [f], [("array", (x,), model(x)) for x in (0, 1, size - n, size - n + 1, -1)]
+
+
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
+    "array": array,
 }
 
 
@@ -341,7 +372,7 @@ def main():
         print("FAIL[walks] " + f)
     if fails:
         return 1
-    print("walks: %d shapes of many ways into a block compile in a compile's time, %d answers right"
+    print("walks: %d shapes of very many of one thing compile in a compile's time, %d answers right"
           % (len(names), runs))
     return 0
 

@@ -1,10 +1,14 @@
 """What bounds the walks over the ways into a block: one entry of a table's
 block among the predecessors taken for all of them (kb_compute, sign_ge,
 ir_value_max, bv_mono, kw_in), an end where no way can add more (kb_compute,
-kw_in), a parameter asked once, and so many of them (bv_mono).  Killed by
+kw_in), a parameter asked once, and so many of them (bv_mono).  And what
+keeps a pass from going through a function with thousands of one thing for
+each of them (M's second half), with what each finds there where it has
+rules of its own (array_: rp_facts, rp_index).  Killed by
 test/run_walks.py, whose modules take the compiler far more than its time
 without them, and by test/cases_opt/merge_walks.wat, which has what the
-walks are to find for all that."""
+walks are to find for all that; what rp_facts and rp_index find, by
+bound_facts.wat and gc_range_bounds.wat."""
 I, O = 'src/ir.c', 'src/opt.c'
 def m(old, new, path=I): return (path, [(old, new)])
 ONCE = '        if (pi && b->preds[pi] == b->preds[pi - 1]) continue;\n'
@@ -30,7 +34,17 @@ M = {
  # what each way says
  'facts_each': m('    while (pk + 1 < yb->npreds && yb->preds[pk + 1] == q) pk++;\n', '', O),
  'facts_all': m('      if (acc.hi[0] - acc.lo[0] == w->mask) break;\n', '', O),
+ # thousands of one thing
+ 'array_in_turn': m('    uint32_t mid = lo + (hi - lo) / 2;\n    const RFact *q', '    uint32_t mid = lo;\n    const RFact *q', O),
+ 'array_later': m('    if (qin < din || (qin == din && q->pos <= c->pos)) lo = mid + 1;', '    if (qin <= din) lo = mid + 1;', O),
+ 'array_over': m('  while (i >= 0 && !dominates(f, p->fs[i].blk, c->blk)) i = p->fs[i].next;\n', '', O),
+ 'array_over_once': m('  while (i >= 0 && !dominates(f, p->fs[i].blk, c->blk)) i = p->fs[i].next;\n',
+                      '  if (i >= 0 && !dominates(f, p->fs[i].blk, c->blk)) i = p->fs[i].next;\n', O),
+ 'array_up': m('      while (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;\n', '', O),
+ 'array_up_once': m('      while (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;\n',
+                    '      if (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;\n', O),
+ 'array_start': m('  return q->blk == f->entry && q->pos == 0;\n', '  return false;\n', O),
 }
 EQUIVALENT = {}
 SUITES = (('walks', ['python3', 'test/run_walks.py'], {}),
-          ('optcases', ['python3', 'test/run_optcases.py', 'merge_walks'], {}))
+          ('optcases', ['python3', 'test/run_optcases.py', 'merge_walks', 'bound_facts', 'gc_range_bounds'], {}))
