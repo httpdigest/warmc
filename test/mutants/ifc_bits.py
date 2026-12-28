@@ -24,8 +24,8 @@ M = {
  'bit_and': m('  return in->op == I_AND && in->nargs == 2 && is_const', '  return in->nargs == 2 && is_const'),
  # decided compares
  'never_off': m('  replace_with_const(f, v, in->op == I_NE);\n  return true;', '  return false;'),
- 'never_eq': m('        else if (in->op == I_EQ && fold_cmp_never(f, v)) { changed = true; g_stats.folded++; }\n', ''),
- 'never_ne': m('        else if (in->op == I_NE && fold_cmp_never(f, v)) { changed = true; g_stats.folded++; }\n', ''),
+ 'never_eq': m('        else if (in->op == I_EQ ? fold_cmp_never(f, v) : fold_cmp_most(f, v)) { changed = true; g_stats.folded++; }\n', ''),
+ 'never_ne': m('        else if (in->op == I_NE ? fold_cmp_never(f, v) : fold_cmp_most(f, v)) { changed = true; g_stats.folded++; }\n', ''),
  'never_bits': m('!(c & ~ir_known_bits(f, a[0], KB_DEPTH))', '!(c & ~ir_known_bits(f, a[0], KB_DEPTH) & 0xffffffffu)'),
  'never_any': m('!(c & ~ir_known_bits(f, a[0], KB_DEPTH))', '!(c & ~0ull)'),
  'never_val': m('  replace_with_const(f, v, in->op == I_NE);', '  replace_with_const(f, v, in->op == I_EQ);'),

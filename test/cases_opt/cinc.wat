@@ -7,7 +7,7 @@
 ;; carried round a loop; and the near misses that keep their csets.
 ;; Made by test/gen_cinc.py, which works out every answer.
 ;;
-;; stats -O2 a64: cincs=105
+;; stats -O2 a64: cincs=106
 ;;
 ;; shape: l_eq_0 \scinc\s=1
 ;; shape: l_eq_0 \scset\s=0
@@ -228,8 +228,8 @@
 ;; shape: sub \scset\s=1
 ;; shape: shifted \scinc\s=0
 ;; shape: shifted \scset\s=1
-;; shape: sext \scinc\s=0
-;; shape: sext \scset\s=1
+;; shape: sext \scinc\s=1
+;; shape: sext \scset\s=0
 ;;
 ;; run: l_eq_0 0 0 100 0 0 0 0x0000000000000000 0x0000000000000000 => i32:101
 ;; run: l_eq_0 0 1 -1 0 0 0 0x0000000000000000 0x0000000000000000 => i32:-1
@@ -1262,7 +1262,7 @@
   ;; a shifted addend the add takes as its operand: the shift stays the add's
   (func $shifted (export "shifted") (param $a i32) (param $b i32) (param $k i32) (param $x i64) (param $y i64) (param $z i64) (param $p f64) (param $q f64) (result i32)
     (i32.add (i32.shl (local.get $k) (i32.const 3)) (i32.lt_s (local.get $a) (local.get $b))))
-  ;; a sign extension, which no cinc takes
+  ;; an extension by the sign, which 0 and 1 have none of
   (func $sext (export "sext") (param $a i32) (param $b i32) (param $k i32) (param $x i64) (param $y i64) (param $z i64) (param $p f64) (param $q f64) (result i64)
     (i64.add (local.get $z) (i64.extend_i32_s (i32.lt_s (local.get $a) (local.get $b)))))
 )

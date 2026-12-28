@@ -469,6 +469,9 @@ typedef struct {
   /* the instructions the fold pass's use counts cover: those there were
      when it started (opt.c pass_fold) */
   uint32_t fold_n;
+  /* the divisions whose sign has been asked for are below this one (opt.c
+     pass_div_sign) */
+  uint32_t div_n;
   int uc_pass;
   /* which opcodes the function's instructions have, made at ops_gen; the
      cleanup pass the round is running (run_pass), -1 outside */
@@ -987,6 +990,7 @@ typedef struct {
   uint64_t gc_nullchk_removed;
   /* GC bounds checks the ranges of their indices removed (opt.c rp_inbounds) */
   uint64_t bce_ranges;
+  uint64_t div_signs; /* signed divisions of numbers that are not negative (pass_div_sign) */
   /* runs of reads of one array at base + c whose greatest and least were
      moved first, for the others' checks to go (opt.c gc_smear) */
   uint64_t bce_smeared;

@@ -2833,6 +2833,36 @@ static bool fold_cmp_never(IrFunc *f, Ref v) {
   return true;
 }
 
+/* x rel c where the least and the most that x can be are on one side of c: a
+   byte is below 256, a length not below 0 */
+static bool fold_cmp_most(IrFunc *f, Ref v) {
+  const Inst *in = &f->insts[v];
+  const Ref *a = ir_args(f, v);
+  uint64_t c;
+  if (in->nargs != 2 || !is_const(f, a[1], &c)) return false;
+  const ValType t = (ValType)f->insts[a[0]].type;
+  if (t != VT_I32 && t != VT_I64) return false;
+  const uint64_t all = t == VT_I32 ? 0xffffffffu : ~0ull, sign = (all >> 1) + 1;
+  uint64_t lo = 0, hi = ir_value_max(f, a[0], KB_DEPTH);
+  c &= all;
+  if (in->op == I_LTS || in->op == I_LES || in->op == I_GTS || in->op == I_GES) {
+    /* (the signed order is the unsigned one of what is sign more) */
+    if (hi >= sign) { lo = sign; hi = sign - 1; }
+    lo ^= sign; hi ^= sign; c ^= sign;
+  }
+  bool is, not;
+  switch (in->op) {
+    case I_LTU: case I_LTS: is = hi < c; not = lo >= c; break;
+    case I_LEU: case I_LES: is = hi <= c; not = lo > c; break;
+    case I_GTU: case I_GTS: is = lo > c; not = hi <= c; break;
+    case I_GEU: case I_GES: is = lo >= c; not = hi < c; break;
+    default: return false;
+  }
+  if (!is && !not) return false;
+  replace_with_const(f, v, is);
+  return true;
+}
+
 static bool fold_bool_cmp(IrFunc *f, Ref v) {
   Inst *in = &f->insts[v];
   Ref *a = ir_args(f, v);
@@ -4391,7 +4421,7 @@ static bool fold_block(IrFunc *f, uint32_t bi, const OptOpts *o, const uint32_t 
       }
       case I_EQ: case I_LES: case I_LEU: case I_GES: case I_GEU:
         if (in->nargs == 2 && a[0] == a[1]) { replace_with_const(f, v, 1); changed = true; g_stats.folded++; }
-        else if (in->op == I_EQ && fold_cmp_never(f, v)) { changed = true; g_stats.folded++; }
+        else if (in->op == I_EQ ? fold_cmp_never(f, v) : fold_cmp_most(f, v)) { changed = true; g_stats.folded++; }
         else if (fold_order_cmp(f, bi, &i, v)) {
           in = &f->insts[v]; a = ir_args(f, v);
           changed = true; g_stats.folded++;
@@ -4419,7 +4449,7 @@ static bool fold_block(IrFunc *f, uint32_t bi, const OptOpts *o, const uint32_t 
         break;
       case I_NE: case I_LTS: case I_LTU: case I_GTS: case I_GTU:
         if (in->nargs == 2 && a[0] == a[1]) { replace_with_const(f, v, 0); changed = true; g_stats.folded++; }
-        else if (in->op == I_NE && fold_cmp_never(f, v)) { changed = true; g_stats.folded++; }
+        else if (in->op == I_NE ? fold_cmp_never(f, v) : fold_cmp_most(f, v)) { changed = true; g_stats.folded++; }
         else if (fold_order_cmp(f, bi, &i, v)) {
           in = &f->insts[v]; a = ir_args(f, v);
           changed = true; g_stats.folded++;
@@ -17374,17 +17404,57 @@ static bool rp_ge(RP *p, const RCtx *c, Ref x, int64_t k, int d) {
   return false;
 }
 
-/* Is idx in bounds for obj (pr: gc_phi_root's) before instruction pos of
-   block bi? */
-static bool rp_inbounds(RP *p, uint32_t bi, uint32_t pos, Ref obj, Ref pr, Ref idx) {
+/* Is x at least 0 before instruction pos of block bi? */
+static bool rp_not_negative(RP *p, uint32_t bi, uint32_t pos, Ref x) {
   RCtx c = { bi, pos, 0, 0 };
   p->ntmp = 0;
   p->nas = 0;
   p->budget = RP_BUDGET;
-  if (!rp_ge(p, &c, idx, 0, RP_DEPTH)) return false;
+  return rp_ge(p, &c, x, 0, RP_DEPTH);
+}
+
+/* Is idx in bounds for obj (pr: gc_phi_root's) there? */
+static bool rp_inbounds(RP *p, uint32_t bi, uint32_t pos, Ref obj, Ref pr, Ref idx) {
+  RCtx c = { bi, pos, 0, 0 };
+  if (!rp_not_negative(p, bi, pos, idx)) return false;
   RTgt t = { TK_LEN, REF_NONE, obj, pr };
   p->budget = RP_BUDGET;
   return rp_le(p, &c, idx, &t, -1, RP_DEPTH);
+}
+
+/* A signed division, or its remainder, of numbers neither of which can be
+   negative is the unsigned one: i / 8 and i % 8 of a counter up from 0 are a
+   shift and a mask, where the signed forms, which round toward zero, take
+   three instructions and four; and there is no least number to test for ahead
+   of a division by what the program computes.  Asked of the ranges, once for
+   each division, as it comes from the parser or the inliner: ahead of the
+   fold that writes one by a constant out. */
+static bool pass_div_sign(IrFunc *f) {
+  const uint32_t from = f->div_n;
+  bool any = false, changed = false;
+  for (uint32_t v = from; v < f->ninsts && !any; v++)
+    any = f->insts[v].op == I_DIVS || f->insts[v].op == I_REMS;
+  f->div_n = f->ninsts;
+  if (!any) return false;
+  if (!ir_order_current(f)) ir_order(f);
+  RP rp;
+  rp_init(&rp, f);
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    const uint32_t bi = f->order[oi];
+    for (uint32_t i = 0; i < f->blocks[bi].ninsts; i++) {
+      const Ref v = f->blocks[bi].insts[i];
+      Inst *in = &f->insts[v];
+      if (v < from || (in->op != I_DIVS && in->op != I_REMS) || in->nargs != 2) continue;
+      const Ref n = ir_resolve(f, ir_args(f, v)[0]), d = ir_resolve(f, ir_args(f, v)[1]);
+      /* (the divisor first: a constant, most often) */
+      if (!rp_not_negative(&rp, bi, i, d) || !rp_not_negative(&rp, bi, i, n)) continue;
+      in->op = in->op == I_DIVS ? I_DIVU : I_REMU;
+      g_stats.div_signs++;
+      changed = true;
+    }
+  }
+  rp_free(&rp);
+  return changed;
 }
 
 /* What a dominating test or cast proved of an object: that it is null or an
@@ -29301,12 +29371,13 @@ static bool unroll_by(IrFunc *f, uint32_t hb, uint32_t want, uint32_t *newh);
 
    An if whose ways are the same block, and differ in what they hand it,
    becomes selects, and so does one inside another if whose ways compute
-   something at most; the blocks around it are one then.  And where a carried value comes to a merge or a
-   select as base + x + ... one way and as base + y + ... the other, it is
-   base + m, m being x + ... or y + ..., and 0 for a way that adds nothing;
-   so with and, or, xor, and under -ffloat-reassoc a float's sum and product.
-   A way that takes away counts with its sign turned, and where one way adds
-   1 and the other nothing m is the condition itself. */
+   something at most; the blocks around it are one then.  And where a carried
+   value comes to a merge or a select as base + x + ... one way and as
+   base + y + ... the other, it is base + m, m being x + ... or y + ..., and
+   0 for a way that adds nothing; so with and, or, xor, and under
+   -ffloat-reassoc a float's sum and product.  A way that takes away counts
+   with its sign turned, and where one way adds 1 and the other nothing m is
+   the condition itself. */
 #define VSH_CHAIN 4  /* the operations of one way */
 #define VSH_INSTS 64 /* the instructions made, and those changed */
 #define VSH_VAIN 2   /* in reach: of the carried value, and vsh_merge makes nothing of it */
@@ -32840,6 +32911,25 @@ static void pt_init(void) {
   g_print_fn = warmc_getenv("WARMC_PRINT_FN");
 }
 
+/* An i32 without a sign widened by its sign is widened without one, which on
+   arm64 costs nothing where a w register is written.  Not before now: the
+   passes above know two values widened alike by the one opcode. */
+static bool pass_ext_sign(IrFunc *f) {
+  bool changed = false;
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    const Block *b = &f->blocks[f->order[oi]];
+    for (uint32_t i = 0; i < b->ninsts; i++) {
+      Inst *in = &f->insts[b->insts[i]];
+      if (in->op != I_EXTENDS || in->nargs != 1 ||
+          ir_value_max(f, ir_args(f, b->insts[i])[0], KB_DEPTH) > 0x7fffffffu)
+        continue;
+      in->op = I_EXTENDU;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /* The cleanup rounds every inline is followed by: folding, forwarding and
    escape analysis until they stop finding work. */
 /* A pass that finds nothing to do finds nothing again while the function is
@@ -32851,6 +32941,7 @@ static void pt_init(void) {
 static void opt_cleanup(IrFunc *f, const OptOpts *o) {
   if (o->addr_nowrap && df_sp != UINT32_MAX && fx_is(f->m))
     TP("addr_nowrap", pass_addr_nowrap(f));
+  if (o->strength) TP("div_sign", pass_div_sign(f));
   /* whatever was done to the function before, its counts are not shared */
   f->ir_gen++;
   uint32_t ver = 1, done[17] = {0};
@@ -33932,6 +34023,7 @@ void ir_optimize(IrFunc *f, const OptOpts *o) {
   if (o->fma && TP("fma", pass_fma(f)) && o->dce) pass_dce(f);
   if (!warmc_getenv("WARMC_NO_FPELEM") && TP("fp_elems", pass_fp_elems(f)) && o->dce) pass_dce(f);
   if (o->wrap_params) TP("wrap_params", pass_wrap_params(f));
+  if (o->fold) TP("ext_sign", pass_ext_sign(f));
   if (o->bce) TP("bound_lens", pass_bound_lens(f));
   if (o->cmpsink && TP("cmp_sink", pass_cmp_sink(f)) && o->dce) {
     pass_dce(f);

@@ -278,7 +278,7 @@ static bool w_written(const IrFunc *f, Ref v) {
     case I_CLZ: case I_CTZ: case I_POPCNT: case I_EXT8S: case I_EXT16S:
     case I_EQ: case I_NE: case I_LTS: case I_LTU: case I_GTS: case I_GTU:
     case I_LES: case I_LEU: case I_GES: case I_GEU: case I_EQZ:
-    case I_LOAD: case I_CONST:
+    case I_LOAD: case I_FIELD_GET: case I_ARRAY_GET: case I_ARRAY_LEN: case I_CONST:
       return true;
     default:
       return false;

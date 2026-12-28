@@ -1224,7 +1224,7 @@ that level controls.
 |---|---|
 | `fold` | Fold constants and simplify expressions using known bits, value ranges and earlier branch conditions. |
 | `dce`, `cse` | Remove dead code and reuse common expressions in dominated blocks. |
-| `strength` | Simplify induction variables, combine counters that advance together and replace division by constants with multiplies and shifts. |
+| `strength` | Simplify induction variables, combine counters that advance together and replace division by constants with multiplies and shifts. Divide without a sign where neither number can be negative. |
 | `mulwide` | Recognise 64-bit multiplication written in 32-bit halves and emit the low and high products directly. Requires `fold`. |
 | `reassoc` | Rebalance integer expressions to shorten dependency chains, including those between loop iterations. |
 | `branch` | Fold constant branches, bypass empty blocks and merge blocks with a single predecessor. |

@@ -259,7 +259,7 @@ def main():
     case("sext", "    (i64.add (local.get $z) (i64.extend_i32_s (i32.lt_s (local.get $a) (local.get $b))))",
          [(dict(e, z=K64[i % 3]), "i64:%d" % signed(K64[i % 3] + lt(e), 64))
           for i, (e, _) in enumerate(ab_runs(lambda e: 0))],
-         0, 1, "a sign extension, which no cinc takes")
+         1, 0, "an extension by the sign, which 0 and 1 have none of")
 
     out = []
     w = out.append

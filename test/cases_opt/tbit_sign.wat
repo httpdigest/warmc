@@ -10,7 +10,7 @@
 ;; functions are one.
 ;; Made by test/gen_tbit_sign.py, which works out every answer.
 ;;
-;; stats -O2 a64: bit_brs=52
+;; stats -O2 a64: bit_brs=51
 ;;
 ;; shape: i32_lt_s_0 \stb(n)?z\s=1
 ;; shape: i32_lt_s_0 \scm(p|n)\s=0
@@ -166,7 +166,7 @@
 ;; shape: o_sbfx_top \stb(n)?z\s=1
 ;; shape: o_sbfx_top \stb(n)?z\s+w\d+, #0xb\b=1
 ;; shape: o_sbfx_top \ssbfx\s=0
-;; shape: o_ubfx_sign \stb(n)?z\s=1
+;; shape: o_ubfx_sign \stb(n)?z\s=0
 ;; shape: o_xor \stb(n)?z\s=0
 ;; shape: o64_shru63 \stb(n)?z\s=1
 ;; shape: o64_shru63 \stb(n)?z\s+x\d+, #0x3f\b=1
@@ -1801,7 +1801,7 @@
       (then (i32.store (i32.const 0) (i32.const 132)))
       (else (i32.store (i32.const 4) (i32.const 9))))
     (i32.add (i32.load (i32.const 0)) (i32.load (i32.const 4))))
-  ;; the sign of an unsigned field of bits 8 to 11: 0, the field's value tested
+  ;; the sign of an unsigned field of bits 8 to 11: 0, and nothing tested
   (func $o_ubfx_sign (export "o_ubfx_sign") (param $y i32) (result i32)
     (if (i32.lt_s (i32.shr_u (i32.shl (local.get $y) (i32.const 20)) (i32.const 28)) (i32.const 0))
       (then (i32.store (i32.const 0) (i32.const 133)))

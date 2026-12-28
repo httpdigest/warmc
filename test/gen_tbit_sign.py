@@ -197,8 +197,7 @@ def main():
          ("\\stb(n)?z\\s+w\\d+, #0xb\\b=1", "\\ssbfx\\s=0"))
     nbr[0] += 1
     case("o_ubfx_sign", "i32", "(i32.lt_s (i32.shr_u (i32.shl %s (i32.const 20)) (i32.const 28)) (i32.const 0))" % Y,
-         lambda y: False, 1, "the sign of an unsigned field of bits 8 to 11: 0, the field's value tested")
-    nbr[0] += 1
+         lambda y: False, 0, "the sign of an unsigned field of bits 8 to 11: 0, and nothing tested")
     case("o_xor", "i32", "(i32.xor (i32.and %s (i32.const 1)) (i32.const 1))" % Y,
          lambda y: not y & 1, 0, "a value of one bit no chain makes: its own value tested")
     case("o64_shru63", "i64", "(i32.wrap_i64 (i64.shr_u %s (i64.const 63)))" % Y,
