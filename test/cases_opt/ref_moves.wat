@@ -10,6 +10,8 @@
 ;;               where a round reads what an earlier one wrote it is no copy
 ;;   apart*      from p places away, of one array or two, known when it runs
 ;;   clear* fill a value from outside the loop, null or a box
+;;   renamed*    cast to the type it has by another name: values of two types
+;;               are in one array
 ;;   unnamed*    an array's type by a name that nothing makes one by, which
 ;;               the runtime has no description of: no move
 ;;   past        what the counter is behind the loop
@@ -23,7 +25,7 @@
 ;;               array.copy, array.new and array.fill themselves, by the
 ;;               runtime: every length, from every place
 ;;
-;; stats -O2: ref_moves=49
+;; stats -O2: ref_moves=55
 ;; flags: -O2 -fexact-trap
 ;; flags: WARMC_GC_FIRST_KB=64 WARMC_GC_MIN_KB=64 -O2
 ;; flags: WARMC_GC_STRESS=1 WARMC_GC_VERIFY=1 -O2
@@ -276,6 +278,31 @@
 ;; run: fill 0 33 90 0 0 => i64:3719663107965519172
 ;; run: fill 0 70 90 0 0 => i64:-2391445849532655629
 ;; run: fill 0 88 90 0 0 => trap: out of bounds array access
+;; run: renamed 0 23 90 90 0 => i64:8081750918498999988
+;; run: renamed 0 23 90 -2 0 => i64:8830486315711912071
+;; run: renamed 0 24 90 90 0 => i64:4087556300580161172
+;; run: renamed 0 24 90 -2 0 => i64:4039949729766090367
+;; run: renamed 0 60 90 90 0 => i64:-5890976189298177018
+;; run: renamed 0 60 90 -2 0 => i64:-2034296510555988949
+;; run: renamed 0 89 90 90 0 => i64:1312666534987100359
+;; run: renamed 0 89 90 -2 0 => i64:8877683392983171794
+;; run: renamed 0 90 90 90 0 => trap: out of bounds array access
+;; run: renamed_dn 22 23 90 90 0 => i64:5242784389751691254
+;; run: renamed_dn 22 23 90 -2 0 => i64:1433974090847362847
+;; run: renamed_dn 23 24 90 90 0 => i64:-5498970358342359876
+;; run: renamed_dn 23 24 90 -2 0 => i64:-5918909870615677511
+;; run: renamed_dn 59 60 90 90 0 => i64:4005159627011208265
+;; run: renamed_dn 59 60 90 -2 0 => i64:9086444182368188100
+;; run: renamed_dn 88 89 90 90 0 => i64:8629939843920864416
+;; run: renamed_dn 88 89 90 -2 0 => i64:-5216297777588634750
+;; run: renamed_ahead 0 23 90 0 0 => i64:2056279442682259838
+;; run: renamed_ahead 0 24 90 0 0 => i64:5276952358526543707
+;; run: renamed_ahead 0 60 90 0 0 => i64:6473990338877612655
+;; run: renamed_ahead 0 89 90 0 0 => i64:791886010570324542
+;; run: renamed_behind 0 23 90 0 0 => i64:7014246787304832698
+;; run: renamed_behind 0 24 90 0 0 => i64:-4988465391648843413
+;; run: renamed_behind 0 60 90 0 0 => i64:8067332866683947322
+;; run: renamed_behind 0 89 90 0 0 => i64:-8227409640152252782
 ;; run: unnamed 0 23 90 90 0 => i64:-1558119036560513554
 ;; run: unnamed 0 23 90 -2 0 => i64:-4383837595238664638
 ;; run: unnamed 0 24 90 90 0 => i64:6551040225172510853
@@ -800,6 +827,62 @@
     (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
     (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
       (call $fill (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
+    (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
+  (func $renamed (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
+    (block $x (loop $l
+      (br_if $x (i32.eqz (i32.lt_s (local.get $i) (local.get $e))))
+      (array.set $refs (local.get $b) (i32.add (local.get $i) (i32.const 1)) (ref.cast (ref null $box2) (array.get $refs (local.get $a) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.const 0))
+  (func (export "renamed") (param $i i32) (param $n i32) (param $la i32) (param $lb i32) (param $p i32) (result i64)
+    (local $a (ref null $refs)) (local $b (ref null $refs)) (local $h i64)
+    (local.set $a (call $new (local.get $la) (i32.const 1)))
+    (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
+    (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
+      (call $renamed (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
+    (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
+  (func $renamed_dn (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
+    (block $x (loop $l
+      (br_if $x (i32.eqz (i32.gt_s (local.get $i) (local.get $e))))
+      (array.set $refs (local.get $b) (local.get $i) (ref.cast (ref null $box2) (array.get $refs (local.get $a) (i32.add (local.get $i) (i32.const 1)))))
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.const 0))
+  (func (export "renamed_dn") (param $i i32) (param $n i32) (param $la i32) (param $lb i32) (param $p i32) (result i64)
+    (local $a (ref null $refs)) (local $b (ref null $refs)) (local $h i64)
+    (local.set $a (call $new (local.get $la) (i32.const 1)))
+    (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
+    (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
+      (call $renamed_dn (local.get $a) (local.get $b) (local.get $i) (i32.sub (local.get $i) (local.get $n)) (local.get $p))))))
+    (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
+  (func $renamed_ahead (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
+    (block $x (loop $l
+      (br_if $x (i32.eqz (i32.lt_s (local.get $i) (local.get $e))))
+      (array.set $refs (local.get $a) (local.get $i) (ref.cast (ref null $box2) (array.get $refs (local.get $a) (i32.add (local.get $i) (i32.const 1)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.const 0))
+  (func (export "renamed_ahead") (param $i i32) (param $n i32) (param $la i32) (param $lb i32) (param $p i32) (result i64)
+    (local $a (ref null $refs)) (local $b (ref null $refs)) (local $h i64)
+    (local.set $a (call $new (local.get $la) (i32.const 1)))
+    (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
+    (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
+      (call $renamed_ahead (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
+    (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
+  (func $renamed_behind (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
+    (block $x (loop $l
+      (br_if $x (i32.eqz (i32.lt_s (local.get $i) (local.get $e))))
+      (array.set $refs (local.get $a) (i32.add (local.get $i) (i32.const 1)) (ref.cast (ref null $box2) (array.get $refs (local.get $a) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.const 0))
+  (func (export "renamed_behind") (param $i i32) (param $n i32) (param $la i32) (param $lb i32) (param $p i32) (result i64)
+    (local $a (ref null $refs)) (local $b (ref null $refs)) (local $h i64)
+    (local.set $a (call $new (local.get $la) (i32.const 1)))
+    (local.set $b (if (result (ref null $refs)) (i32.eq (local.get $lb) (i32.const -2)) (then (local.get $a)) (else (call $new (local.get $lb) (i32.const 3)))))
+    (local.set $h (i64.extend_i32_u (block $c (result i32) (try_table (result i32) (catch $out $c)
+      (call $renamed_behind (local.get $a) (local.get $b) (local.get $i) (i32.add (local.get $i) (local.get $n)) (local.get $p))))))
     (call $held (local.get $b) (call $held (local.get $a) (local.get $h))))
   (func $unnamed (param $a (ref null $refs)) (param $b (ref null $refs)) (param $i i32) (param $e i32) (param $p i32) (result i32) (local $s i32) 
     (block $x (loop $l

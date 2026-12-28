@@ -26530,8 +26530,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       if (!A->store && !Bg->store) continue;
 
       if (!mem_may_be(f->m, A->mem, Bg->mem)) continue;
-      /* (no array holds numbers of two types) */
-      if (A->arr != REF_NONE &&
+      /* (no array holds numbers of two types.  Two of references may be one
+         for all their values' types say: a[i] cast on its way into b[i + 1],
+         to what the elements are by another name) */
+      if (A->arr != REF_NONE && !refs &&
           v_acc_type(f, A->member[0]) != v_acc_type(f, Bg->member[0])) continue;
 
       /* (two arrays are one, or have nothing in common) */

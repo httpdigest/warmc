@@ -118,6 +118,14 @@ def functions():
     fn("clear_dn", [put("a", I, "(ref.null $box)")], [(n - 1, n, 90, 0) for n in some if n] + [(60, 62, 90, 0)], down=True)
     fn("fill", [put("a", plus(I, 3), "(local.get $v)")], [(0, n, 90, 0) for n in some[:-1]] + [(0, 88, 90, 0)], extra="(local $v (ref null $box))")
     F.text[-1] = F.text[-1].replace("    (block $x (loop $l", "    (local.set $v (array.new $box (i32.const 4711) (i32.const 1)))\n    (block $x (loop $l", 1)
+    # what one array holds read and written as of two types, which are one: a
+    # copy of another array, and in one array what a round reads of the last
+    # one's
+    as2 = "(ref.cast (ref null $box2) %s)"
+    fn("renamed", [put("b", plus(I, 1), as2 % get("a", I))], [(0, n, 90, lb) for n in (23, 24, 60, 89) for lb in (90, -2)] + [(0, 90, 90, 90)])
+    fn("renamed_dn", [put("b", I, as2 % get("a", plus(I, 1)))], [(n - 1, n, 90, lb) for n in (23, 24, 60, 89) for lb in (90, -2)], down=True)
+    fn("renamed_ahead", [put("a", I, as2 % get("a", plus(I, 1)))], [(0, n, 90, 0) for n in (23, 24, 60, 89)])
+    fn("renamed_behind", [put("a", plus(I, 1), as2 % get("a", I))], [(0, n, 90, 0) for n in (23, 24, 60, 89)])
     # arrays by a name the runtime is not told of: no move
     fn("unnamed", ["(array.set $refs2 (local.get $b) %s (array.get $refs2 (local.get $a) %s))" % (I, I)], [(0, n, 90, lb) for n in (23, 24, 60) for lb in (90, -2)])
     fn("unnamed_clear", ["(array.set $refs2 (local.get $a) %s (ref.null $box))" % I], [(0, n, 90, 0) for n in (23, 24, 60)])
@@ -273,6 +281,8 @@ HEAD = """;; Loops that only move references, made one array.copy or array.fill 
 ;;               where a round reads what an earlier one wrote it is no copy
 ;;   apart*      from p places away, of one array or two, known when it runs
 ;;   clear* fill a value from outside the loop, null or a box
+;;   renamed*    cast to the type it has by another name: values of two types
+;;               are in one array
 ;;   unnamed*    an array's type by a name that nothing makes one by, which
 ;;               the runtime has no description of: no move
 ;;   past        what the counter is behind the loop
