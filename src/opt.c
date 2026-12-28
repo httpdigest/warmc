@@ -28225,12 +28225,17 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
         VGroup *G = &ctx.grp[g];
         if (!G->store || !G->spec) continue;
         /* what stays where the condition does not hold: of two ways each
-           way's lanes, as the new ones are until they are zipped below */
+           way's lanes, as the new ones are until they are zipped below.  A
+           loop that reads the place it may write has them already, as every
+           copy's stores come after all its loads (d[j] = t if t < d[j]). */
+        const VGroup *Q = &ctx.grp[gown[g]];
+        const bool have = !Q->store && Q->nv == G->nv;
         Ref old[VEC_MAX_VEC];
         for (uint32_t v = 0; v < G->nv; v++)
-          old[v] = vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
-                         (c * G->nv + v) * VEC_BYTES, lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0));
-        if (G->m > 1) {
+          old[v] = have ? Q->loaded[c][v]
+                        : vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
+                                (c * G->nv + v) * VEC_BYTES, lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0));
+        if (G->m > 1 && !have) {
           Ref o0 = old[0], o1 = old[1];
           old[0] = vemit(f, vb, I_VUZP1, VT_V128, o0, o1, gran, lane);
           old[1] = vemit(f, vb, I_VUZP2, VT_V128, o0, o1, gran, lane);

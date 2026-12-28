@@ -21,6 +21,10 @@
 ;;               nothing: asked for ahead, and loaded in no round
 ;;   beside      an i64 counter, and a test of one of 32 bits: the rounds that
 ;;               lets pass, up to 2^32, are no number below 0
+;;   nearer nearer2
+;;               a[i] = k + b[i] if that is less, as the shortest ways are found;
+;;               and in pairs, where the second gets b's second added: what the
+;;               loop has read of a is what stays, and is not read again
 ;;   front       d[i] = k going down, and a[i - 196] = 3 if the last i is no less
 ;;               than 196, which the loop asks in every round with -fno-licm:
 ;;               d, of another type, lies right ahead of a, and vectors that read
@@ -44,7 +48,9 @@
 ;; shape: known \scbz\s+x=1
 ;; shape: dropped \s(ldr|ldp)\s+q=0
 ;; shape: beside \ssxtw=0
-;; stats -O2: vectorised=15 ref_moves=2
+;; shape: nearer \sldp\s+q=4
+;; shape: nearer \sldr\s+q=2
+;; stats -O2: vectorised=17 ref_moves=2
 ;; flags: -O2 -fno-licm
 ;;
 ;; run: dropped_run 90 1 => i32:4005
@@ -52,6 +58,20 @@
 ;; run: dropped_run 0 0 => i32:0
 ;; run: beside_run 1000 5000 => i32:498884
 ;; run: beside_run 5000 1000 => i32:498884
+;; run: nearer_run 200 3 => i32:1624123127
+;; run: nearer_run 200 -9 => i32:-1220034480
+;; run: nearer_run 200 40 => i32:-744900186
+;; run: nearer_run 77 0 => i32:-1123253336
+;; run: nearer_run 3 0 => i32:1065943443
+;; run: nearer_run 100 1 => i32:-1751628514
+;; run: nearer_run 300 1 => i32:-681476810
+;; run: nearer2_run 200 3 => i32:571011383
+;; run: nearer2_run 200 -9 => i32:-1181764833
+;; run: nearer2_run 200 40 => i32:-744900186
+;; run: nearer2_run 77 0 => i32:-838100548
+;; run: nearer2_run 3 0 => i32:1911226263
+;; run: nearer2_run 100 1 => i32:-1022729791
+;; run: nearer2_run 300 1 => i32:-1022729791
 ;; run: front 0 7 => i32:1400
 ;; run: front 100 7 => i32:700
 ;; run: front 190 7 => i32:70
@@ -145,6 +165,47 @@
     (i32.xor (local.get $s) (local.get $i)))
   (func (export "beside_run") (param $n i32) (param $m i32) (result i32)
     (call $beside (i64.extend_i32_u (local.get $n)) (local.get $m)))
+  (func $nearer (export "nearer") (param $a (ref $i32s)) (param $b (ref $i32s)) (param $k i32) (param $n i32) (local $i i32) (local $t i32)
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))
+      (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $b))))
+      (local.set $t (i32.add (local.get $k) (array.get $i32s (local.get $b) (local.get $i))))
+      (if (i32.lt_s (local.get $t) (array.get $i32s (local.get $a) (local.get $i)))
+        (then (array.set $i32s (local.get $a) (local.get $i) (local.get $t))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.get $i) (local.get $n))))))
+  (func $nearer2 (param $a (ref $i32s)) (param $b (ref $i32s)) (param $k i32) (param $n i32) (local $i i32) (local $t i32) (local $j i32)
+    (block $x (loop $l
+      (local.set $j (i32.shl (local.get $i) (i32.const 1)))
+      (br_if $x (i32.ge_u (i32.add (local.get $j) (i32.const 1)) (array.len (local.get $a))))
+      (br_if $x (i32.ge_u (i32.add (local.get $j) (i32.const 1)) (array.len (local.get $b))))
+      (local.set $t (i32.add (local.get $k) (array.get $i32s (local.get $b) (local.get $j))))
+      (if (i32.lt_s (local.get $t) (array.get $i32s (local.get $a) (local.get $j)))
+        (then (array.set $i32s (local.get $a) (local.get $j) (local.get $t))
+              (array.set $i32s (local.get $a) (i32.add (local.get $j) (i32.const 1))
+                (i32.add (array.get $i32s (local.get $a) (i32.add (local.get $j) (i32.const 1)))
+                         (array.get $i32s (local.get $b) (i32.add (local.get $j) (i32.const 1)))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.get $i) (local.get $n))))))
+  (func $some (param $m i32) (param $of i32) (result (ref $i32s)) (local $a (ref $i32s)) (local $i i32)
+    (local.set $a (array.new_default $i32s (i32.const 200)))
+    (loop $l
+      (array.set $i32s (local.get $a) (local.get $i) (i32.rem_u (i32.mul (local.get $i) (local.get $m)) (local.get $of)))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 200))))
+    (local.get $a))
+  (func $mixed (param $a (ref $i32s)) (result i32) (local $i i32) (local $h i32)
+    (loop $l
+      (local.set $h (i32.add (i32.mul (local.get $h) (i32.const 31)) (array.get $i32s (local.get $a) (local.get $i))))
+      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 200))))
+    (local.get $h))
+  (func (export "nearer_run") (param $n i32) (param $k i32) (result i32) (local $a (ref $i32s))
+    (local.set $a (call $some (i32.const 7919) (i32.const 31)))
+    (call $nearer (local.get $a) (call $some (i32.const 7907) (i32.const 37)) (local.get $k) (local.get $n))
+    (call $mixed (local.get $a)))
+  (func (export "nearer2_run") (param $n i32) (param $k i32) (result i32) (local $a (ref $i32s))
+    (local.set $a (call $some (i32.const 7919) (i32.const 31)))
+    (call $nearer2 (local.get $a) (call $some (i32.const 7907) (i32.const 37)) (local.get $k) (local.get $n))
+    (call $mixed (local.get $a)))
   (func $front (param $a (ref $f32s)) (param $d (ref $i32s)) (param $lo i32) (param $k i32) (local $i i32)
     (if (i32.gt_u (array.len (local.get $d)) (array.len (local.get $a))) (then (return)))
     (if (i32.lt_s (local.get $lo) (i32.const 0)) (then (return)))

@@ -80,6 +80,10 @@ M = {
  'elems_ways': m('VLDN_IMM2(lane, v, G->m) | what);', 'VLDN_IMM2(lane, v, G->m));'),
  'elems_store': m('      uint64_t what = lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0);\n', '      uint64_t what = lane;\n'),
  'elems_kept': m('(c * G->nv + v) * VEC_BYTES, lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0));', '(c * G->nv + v) * VEC_BYTES, lane);'),
+ # ---- what stays where a condition does not hold
+ 'kept_again': m('        const bool have = !Q->store && Q->nv == G->nv;\n', '        const bool have = false;\n'),
+ 'kept_copy': m('          old[v] = have ? Q->loaded[c][v]\n', '          old[v] = have ? Q->loaded[0][v]\n'),
+ 'kept_ways': m('        if (G->m > 1 && !have) {\n', '        if (G->m > 1) {\n'),
  'elems_trap': m('memsz[g] == REF_NONE && G->arr == REF_NONE ? IRF_TRAPS : 0;', 'memsz[g] == REF_NONE ? IRF_TRAPS : 0;'),
  # ---- arrays that may be none
  'null_never': m('  if (nnul) {\n    vfirst = ir_new_block(f);', '  if (0) {\n    vfirst = ir_new_block(f);'),
