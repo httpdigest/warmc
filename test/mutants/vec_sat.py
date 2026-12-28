@@ -64,8 +64,8 @@ GOK = '  c->gok = c->gok == REF_NONE ? cond : vemit(c->f, c->vguard, I_AND, VT_I
 AND = '  if (ctx.gok != REF_NONE) ok = v_both(f, vguard, ok, ctx.gok);'
 CAP = '    while (R > 1 && nld * R > 4 * ir_vec_copies()) R >>= 1;'
 NARROW = '      int t = d == y ? FTMP : d;'
-CMP_US = '        us = us && v_fits_lane(f, aj[0], ml) && v_fits_lane(f, aj[1], ml);'
-CMP_SG = '        sg = sg && v_fits_lane_signed(f, aj[0], ml) && v_fits_lane_signed(f, aj[1], ml);'
+CMP_US = '          us = us && u; ug = ug && (u || all != REF_NONE);'
+CMP_SG = '          sg = sg && n; sgg = sgg && (n || all != REF_NONE);'
 CMP_MAP = ('        if (vop == I_GTS) vop = I_GTU;\n'
            '        else if (vop == I_GES) vop = I_GEU;')
 MM_US = '        us = us && v_fits_lane(f, aj[0], c->lane) && v_fits_lane(f, aj[1], c->lane);'
@@ -76,16 +76,16 @@ EXT_UP = '      out = vemit(f, c->vbody, I_VSHL, VT_V128, out, REF_NONE, lb - fr
 EXT_DN = '      out = vemit(f, c->vbody, I_VSHRS, VT_V128, out, REF_NONE, lb - from, c->lane);'
 M = {
  # a narrow lane's compares, min and max, and sign extensions (vec_narrow.wat)
- 'cmp_any': m('        if (!us) return REF_NONE;\n        if (vop == I_GTS) vop = I_GTU;', '        if (vop == I_GTS) vop = I_GTU;'),
- 'cmp_no_unsigned': m(CMP_US, '        us = false;'),
- 'cmp_no_signed': m(CMP_SG, '        sg = false;'),
- 'cmp_us_first': m(CMP_US, '        us = us && v_fits_lane(f, aj[0], ml);'),
- 'cmp_us_second': m(CMP_US, '        us = us && v_fits_lane(f, aj[1], ml);'),
- 'cmp_sg_first': m(CMP_SG, '        sg = sg && v_fits_lane_signed(f, aj[0], ml);'),
- 'cmp_sg_second': m(CMP_SG, '        sg = sg && v_fits_lane_signed(f, aj[1], ml);'),
+ 'cmp_any': m('        if (!ug && !sgg) return REF_NONE;\n', ''),
+ 'cmp_no_unsigned': m(CMP_US, '          us = ug = false;'),
+ 'cmp_no_signed': m(CMP_SG, '          sg = sgg = false;'),
+ 'cmp_us_first': m(CMP_US, CMP_US.replace('(u ||', '(u || s ||').replace('&& u;', '&& (u || s);')),
+ 'cmp_us_second': m(CMP_US, CMP_US.replace('(u ||', '(u || !s ||').replace('&& u;', '&& (u || !s);')),
+ 'cmp_sg_first': m(CMP_SG, CMP_SG.replace('(n ||', '(n || s ||').replace('&& n;', '&& (n || s);')),
+ 'cmp_sg_second': m(CMP_SG, CMP_SG.replace('(n ||', '(n || !s ||').replace('&& n;', '&& (n || !s);')),
  'cmp_gts_stays': m(CMP_MAP, '        if (vop == I_GES) vop = I_GEU;'),
  'cmp_ges_stays': m(CMP_MAP, '        if (vop == I_GTS) vop = I_GTU;'),
- 'cmp_map_signed': m('      if (!sg) {\n        if (!us) return REF_NONE;', '      if (!sg || us) {\n        if (!us) return REF_NONE;'),
+ 'cmp_map_signed': m('      if (!sg) {\n        if (vop == I_GTS) vop = I_GTU;', '      if (!sg || us) {\n        if (vop == I_GTS) vop = I_GTU;'),
  'mm_narrow_off': m('    vop = (flt || c->width > 4) ? I_NOP : v_minmax_of(f, tuple[0]);', '    vop = (flt || narrow || c->width > 4) ? I_NOP : v_minmax_of(f, tuple[0]);'),
  'mm_any': m('        else vop = I_NOP;\n      }\n    }\n    if (vop != I_NOP) {', '      }\n    }\n    if (vop != I_NOP) {'),
  'mm_no_unsigned': m(MM_US, '        us = false;'),

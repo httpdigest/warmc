@@ -1241,7 +1241,7 @@ that level controls.
 | `licm`, `rotate`, `unroll` | Move invariant work out of loops, rotate small loop headers and unroll loops. Small loops can unroll completely. |
 | `loopclose` | Build loop-closed SSA for values used after a loop. |
 | `edge-tests` | Eliminate tests settled by earlier loop branches. Requires `vectorize`, `guard-pages` and `branch`. |
-| `vectorize` | Vectorise loops over memory and GC arrays with contiguous or interleaved access, searches, reductions and tests that leave the loop early. Turn loops that only move references into one bulk copy or fill. Use runtime alias checks and a scalar fallback. |
+| `vectorize` | Vectorise loops over memory and GC arrays with contiguous or interleaved access, searches, reductions and tests that leave the loop early. A reduction may stand under an `if`, as a count of the elements that match or the greatest one so far does. Turn loops that only move references into one bulk copy or fill. Use runtime alias checks and a scalar fallback. |
 | `mem` | Forward stores to loads and remove redundant stores using per-function effect summaries. |
 | `bce` | Prove memory and GC array accesses in bounds using value ranges and dominating checks. Copy loops over GC arrays that count to a bound, while `i < n` or `i != n`, behind a test of the whole range. The copy has no bounds checks and, going on while `i != n`, none of the program's own index tests, as Kotlin's arrays have them. |
 | `addroff`, `memptr`, `ldcomb` | Fold offsets into addressing modes, reuse native pointers and combine narrow loads. The latter two require `guard-pages`. |

@@ -20,8 +20,9 @@
 ;; are no jump, and stay.  $nest's outer loop, too big to be small, goes
 ;; round through its inner loop, which is placed as a small one: the outer
 ;; loop's way round is no row of its own blocks, and it is not placed.
+;; The counts are those without vectors, which $live16 and $live32 become.
 ;;
-;; stats -O2 a64: hot_fits=3 dead_pads=2 next_jumps=2
+;; stats -O2 -fno-vectorize a64: hot_fits=3 dead_pads=2 next_jumps=2
 ;; shape: dead \sb\s=5
 ;;
 ;; run: dead 16 36 => i32:23930

@@ -9,7 +9,7 @@
 ;; select with one operand that is not, nor a parameter an edge hands
 ;; anything else.  Answers worked out in Python.
 ;;
-;; shape: minmax \ssxtw\s=0
+;; loop: minmax \ssxtw\s=0
 ;; shape: rewiden \ssxtw\s=0
 ;; shape: bits \ssxtw\s=0
 ;; shape: sel \ssxtw\s=0

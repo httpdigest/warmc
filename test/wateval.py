@@ -2,8 +2,10 @@
 generated module answers is worked out here, by nothing warmc has a part in.
 
 It knows what the generators write and no more: folded instructions, one result
-at most, arrays, tags, one memory of 32-bit addresses.  An integer is held as
-the unsigned number its bits are, a reference as a Python list or None.
+at most, arrays, tags, globals, one memory of 32-bit addresses.  An integer is
+held as the unsigned number its bits are, a reference as a Python list or None.
+A run finds the memory and the globals as the start function left them, and an
+array a global holds as the run before did.
 
   m = Module(text)
   m.answer("name", 1, -2)       "i64:17", as a run line has it, or "trap: ..."
@@ -61,12 +63,18 @@ def _ops():
             if not b:
                 raise Trap("integer divide by zero")
             return a % b
+
+        def rem_s(a, b, m=m, s=s):
+            if not b:
+                raise Trap("integer divide by zero")
+            r = abs(s(a)) % abs(s(b))
+            return (-r if s(a) < 0 else r) & m
         for name, fn in {
                 "add": lambda a, b, m=m: a + b & m, "sub": lambda a, b, m=m: a - b & m,
                 "mul": lambda a, b, m=m: a * b & m, "and": lambda a, b: a & b, "or": lambda a, b: a | b,
                 "xor": lambda a, b: a ^ b, "shl": lambda a, b, m=m, n=n: a << (b & n - 1) & m,
                 "shr_u": lambda a, b, n=n: a >> (b & n - 1),
-                "shr_s": lambda a, b, m=m, n=n, s=s: s(a) >> (b & n - 1) & m, "rem_u": rem_u,
+                "shr_s": lambda a, b, m=m, n=n, s=s: s(a) >> (b & n - 1) & m, "rem_u": rem_u, "rem_s": rem_s,
                 "eqz": lambda a: int(not a), "eq": lambda a, b: int(a == b), "ne": lambda a, b: int(a != b),
                 "lt_u": lambda a, b: int(a < b), "gt_u": lambda a, b: int(a > b),
                 "le_u": lambda a, b: int(a <= b), "ge_u": lambda a, b: int(a >= b),
@@ -85,7 +93,9 @@ def _ops():
         "i64.extend_i32_s": lambda a: signed(a, 32) & M64,
         "i32.reinterpret_f32": lambda a: cast("<f", "<I", a), "i64.reinterpret_f64": lambda a: cast("<d", "<Q", a),
         "f64.convert_i32_s": lambda a: float(signed(a, 32)), "f64.convert_i32_u": float,
-        "f32.convert_i32_s": lambda a: f32(signed(a, 32)), "ref.is_null": lambda a: int(a is None),
+        "f32.convert_i32_s": lambda a: f32(signed(a, 32)),
+        "f64.convert_i64_s": lambda a: float(signed(a, 64)), "f32.convert_i64_s": lambda a: f32(signed(a, 64)),
+        "ref.is_null": lambda a: int(a is None),
         "ref.eq": lambda a, b: int(a is b or (isinstance(a, tuple) and a == b)),
         "ref.i31": lambda a: ("i31", a & 0x7fffffff)})
 
@@ -121,8 +131,8 @@ class Module:
     def __init__(self, text):
         (mod,) = [x for x in parse(text) if x[0] == "module"]
         self.types, self.tags, self.funcs, self.exports = {}, {}, {}, {}
-        self.mem, self.start = bytearray(), None
-        fs = []
+        self.mem, self.start, self.globals = bytearray(), None, {}
+        fs, gs = [], []
         for x in mod[1:]:
             if x[0] == "type":
                 self.types[x[1]] = self.storage(x[2])
@@ -132,6 +142,8 @@ class Module:
                 self.mem = bytearray(PAGE * int([w for w in x if isinstance(w, str) and w.isdigit()][0]))
             elif x[0] == "start":
                 self.start = x[1]
+            elif x[0] == "global":
+                gs.append(x)
             elif x[0] == "func":
                 fs.append(x)
         for i, x in enumerate(fs):
@@ -152,9 +164,11 @@ class Module:
                         (fn.params if d[0] == "param" else fn.locals).append(t)
             fn.src, fn.run = rest, None
             self.funcs[fn.name] = fn
+        for x in gs:
+            self.globals[x[1]] = self.ins(x[-1], None, ())([])
         if self.start:
             self.call(self.funcs[self.start], ())
-        self.first = bytes(self.mem)
+        self.first, self.gfirst = bytes(self.mem), dict(self.globals)
 
     @staticmethod
     def storage(t):
@@ -180,6 +194,7 @@ class Module:
     def answer(self, name, *args):
         """what a program that calls one export and no other answers"""
         self.mem[:] = self.first
+        self.globals.update(self.gfirst)
         fn = self.exports[name]
         vals = [float(a) if t[0] == "f" else a & (M32 if t == "i32" else M64) for a, t in zip(args, fn.params)]
         try:
@@ -352,6 +367,12 @@ class Module:
                             raise Br(lab, t.vals[0] if t.vals else None)
                     raise
             return attempt
+        if op == "global.get":
+            G, g = self.globals, x[1]
+            return lambda L: G[g]
+        if op == "global.set":
+            G, g, v = self.globals, x[1], go(x[2])
+            return lambda L: G.__setitem__(g, v(L))
         if op.startswith("array."):
             return self.array(op, x, go)
         if op == "ref.null":

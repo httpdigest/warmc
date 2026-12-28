@@ -16228,7 +16228,7 @@ static bool gc_len_covers_in(IrFunc *f, Ref L, Ref obj, Ref alen, int depth, GcC
    in proves the first time through, and each way round the next time from
    the time before (coinduction; the target the same each time round). */
 
-#define RP_MAXLEN 0x7fffffffLL
+#define RP_MAXLEN ((int64_t)ARRAY_MAX_LEN)
 #define RP_DEPTH 18
 #define RP_BUDGET 1500
 
@@ -24012,6 +24012,8 @@ static bool pass_mem_ptr(IrFunc *f) {
 #define VEC_MAX_SEL  32
 #define VEC_MAX_GRP  8
 #define VEC_MAX_RED  4
+/* the terms a reduction adds in one lane */
+#define VEC_MAX_SETS 4
 #define VEC_MAX_PAY  4
 
 #define VEC_MAX_WIDEN 3
@@ -24125,6 +24127,12 @@ typedef struct {
   bool failed;
   /* what the build asks to hold before the vector loop runs (v_guard) */
   Ref gok;
+  /* the values it asks a lane's range of already (v_guard_fits) */
+  struct { Ref v; bool sg; } fit[4];
+  uint32_t nfit;
+  /* the numbers there is a vector of already (v_number) */
+  struct { uint64_t k; uint32_t lane; Ref v; } num[16];
+  uint32_t nnum;
 
   const char *fail;
   /* the body's accesses, for v_same_load */
@@ -24361,19 +24369,28 @@ static Ref v_mul_form(IrFunc *f, Ref r, uint32_t bits, uint64_t *mul) {
   return REF_NONE;
 }
 
+/* v's lanes are all ones or all zero: a compare's, or made of such */
+static bool v_is_mask(IrFunc *f, Ref v, int depth) {
+  const Inst *in = &f->insts[v];
+  if (in->op == I_VCMP) return true;
+  if (depth <= 0 || (in->op != I_VNOT && in->op != I_VAND && in->op != I_VOR &&
+                     in->op != I_VANDNOT))
+    return false;
+  for (uint32_t j = 0; j < in->nargs; j++)
+    if (!v_is_mask(f, ir_args(f, v)[j], depth - 1)) return false;
+  return true;
+}
+
 static Ref v_counted_mask(IrFunc *f, Ref term) {
   Inst *in = &f->insts[term];
   if (in->op != I_VAND || in->nargs != 2) return REF_NONE;
   Ref *a = ir_args(f, term);
   Ref m, o;
-  uint16_t o0 = f->insts[a[0]].op, o1 = f->insts[a[1]].op;
-  bool m0 = o0 == I_VCMP || o0 == I_VNOT, m1 = o1 == I_VCMP || o1 == I_VNOT;
+  bool m0 = v_is_mask(f, a[0], VEC_DEPTH), m1 = v_is_mask(f, a[1], VEC_DEPTH);
   if (m0 && !m1) { m = a[0]; o = a[1]; }
   else if (m1 && !m0) { m = a[1]; o = a[0]; }
   else return REF_NONE;
 
-  if (f->insts[m].op == I_VNOT && f->insts[ir_args(f, m)[0]].op != I_VCMP)
-    return REF_NONE;
   Inst *oi = &f->insts[o];
   if (oi->op != I_VSPLAT || oi->nargs != 1) return REF_NONE;
   uint64_t k;
@@ -24609,7 +24626,93 @@ static bool v_is_fcmp(uint16_t op) {
          op == I_FLE || op == I_FGE;
 }
 
-/* The mask of a tuple of compares, for a value in c->lane.  An integer
+/* k in every lane of c->lane's kind, made once ahead of the loop */
+static Ref v_number(VecCtx *c, ValType t, uint64_t k) {
+  IrFunc *f = c->f;
+  if (VLANE_SIZE(c->lane) < 3) k &= (1ull << (8u << (uint32_t)VLANE_SIZE(c->lane))) - 1;
+  for (uint32_t i = 0; i < c->nnum; i++)
+    if (c->num[i].k == k && c->num[i].lane == c->lane) return c->num[i].v;
+  Ref v = ir_emit(f, c->vguard, I_CONST, t, NULL, 0, k, 0);
+  v = vemit(f, c->vguard, I_VSPLAT, VT_V128, v, REF_NONE, 0, c->lane);
+  if (c->nnum < sizeof c->num / sizeof c->num[0]) {
+    c->num[c->nnum].k = k;
+    c->num[c->nnum].lane = c->lane;
+    c->num[c->nnum++].v = v;
+  }
+  return v;
+}
+
+/* v is 0 or 1 as what makes it says: a compare, or compares both of which
+   hold, or either */
+static bool v_truth(IrFunc *f, Ref v, int depth) {
+  const Inst *in = &f->insts[v];
+  if ((in->op >= I_EQ && in->op <= I_EQZ) || v_is_fcmp(in->op)) return true;
+  if (depth <= 0 || (in->op != I_AND && in->op != I_OR) || in->nargs != 2) return false;
+  const Ref *a = ir_args(f, v);
+  return v_truth(f, a[0], depth - 1) && v_truth(f, a[1], depth - 1);
+}
+
+/* x + c <u m, or its opposite, asked of a sum wider than the lane, is the
+   same asked of the sum's bits in the lane: 'a' <= x && x <= 'z' arrives as
+   x - 97 <u 26.  The sum of an x that is the lane's value goes below 0, or
+   past the lane's top, and may then be less than m in the lane alone. */
+static bool v_range_test(IrFunc *f, Ref cmp, uint32_t lane) {
+  const Inst *in = &f->insts[cmp];
+  if (in->op != I_LTU && in->op != I_GEU && in->op != I_LEU && in->op != I_GTU) return false;
+  uint64_t m, c;
+  Ref sum = ir_args(f, cmp)[0];
+  const Inst *s = &f->insts[sum];
+  if (!is_const(f, ir_args(f, cmp)[1], &m) || (s->op != I_ADD && s->op != I_SUB) ||
+      !is_const(f, ir_args(f, sum)[1], &c))
+    return false;
+  if (s->type == VT_I32) { m = (uint32_t)m; c = (uint64_t)(int64_t)(int32_t)(uint32_t)c; }
+  if (s->op == I_SUB) c = 0 - c;
+  if (in->op == I_LEU || in->op == I_GTU) m++;
+  const Ref x = ir_args(f, sum)[0];
+  const int64_t all = (int64_t)1 << (8u << (uint32_t)VLANE_SIZE(lane)), by = (int64_t)c;
+  const bool u = v_fits_lane(f, x, lane);
+  if (!u && !v_fits_lane_signed(f, x, lane)) return false;
+  const int64_t lo = u ? 0 : -all / 2, hi = u ? all - 1 : all / 2 - 1;
+  return m && m <= (uint64_t)all && by > -2 * all && by < 2 * all &&
+         lo + by >= (int64_t)m - all && hi + by < all;
+}
+
+/* x in the lanes the mask has, y in the others */
+static Ref v_choose(VecCtx *c, Ref mask, Ref x, Ref y) {
+  IrFunc *f = c->f;
+  uint64_t k;
+  const Inst *xi = &f->insts[x], *yi = &f->insts[y];
+  if (yi->op == I_VSPLAT && is_const(f, ir_args(f, y)[0], &k) && !k)
+    return vemit(f, c->vbody, I_VAND, VT_V128, mask, x, 0, c->lane);
+  if (xi->op == I_VSPLAT && is_const(f, ir_args(f, x)[0], &k) && !k)
+    return vemit(f, c->vbody, I_VANDNOT, VT_V128, y, mask, 0, c->lane);
+  return vemit3(f, c->vbody, I_VSEL, VT_V128, mask, x, y, 0, c->lane);
+}
+
+static void v_guard(VecCtx *c, Ref cond);
+
+/* The vector loop runs only where v, which it does not change, is a value of
+   the lane's, signed or not. */
+static void v_guard_fits(VecCtx *c, Ref v, uint32_t lane, bool sg) {
+  IrFunc *f = c->f;
+  ValType t = (ValType)f->insts[v].type;
+  uint32_t bits = 8u << (uint32_t)VLANE_SIZE(lane);
+  for (uint32_t i = 0; i < c->nfit; i++)
+    if (c->fit[i].v == v && c->fit[i].sg == sg) return;
+  if (c->nfit < sizeof c->fit / sizeof c->fit[0]) {
+    c->fit[c->nfit].v = v;
+    c->fit[c->nfit++].sg = sg;
+  }
+  if (sg)
+    v = vemit(f, c->vguard, I_ADD, t, v, ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 1ull << (bits - 1), 0), 0, 0);
+  v_guard(c, vemit(f, c->vguard, I_LTU, VT_I32, v,
+                   ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 1ull << bits, 0), 0, 0));
+}
+
+/* The mask of a tuple of conditions, for a value in c->lane: set where they
+   hold, or where they do not (*swap_arms).  Compares, two of them that both
+   have to hold or either, and any other value, which holds where it is not
+   zero.  An integer
    compare is made in that lane's integer form (an f32 select on i32 compares
    compares 32-bit lanes); a float compare in its operands' lane, which must
    be as wide: NEON's and SSE's compares are wasm's lane by lane, unordered
@@ -24623,6 +24726,32 @@ static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dept
   uint64_t vop;
   bool swap_ops;
   bool fcmp = v_is_fcmp(op0);
+  Ref sub[VEC_MAX_MEMB], x, y;
+  bool made = op0 == I_AND || op0 == I_OR || op0 == I_EQZ;
+  for (uint32_t j = 0; j < k && made; j++) {
+    const Inst *ij = &f->insts[tuple[j]];
+    made = ij->op == op0 && depth > 0;
+    for (uint32_t s = 0; s < ij->nargs && made; s++)
+      made = v_truth(f, ir_args(f, tuple[j])[s], VEC_DEPTH);
+  }
+  if (made) {
+    Ref m[2];
+    bool no[2];
+    for (uint32_t s = 0; s < (op0 == I_EQZ ? 1u : 2u); s++) {
+      for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[s];
+      m[s] = v_mask(c, sub, k, st, depth - 1, &no[s]);
+      if (m[s] == REF_NONE) return REF_NONE;
+      /* either holds where not both of them do not */
+      if (op0 != I_AND) no[s] = !no[s];
+    }
+    if (op0 == I_EQZ) { *swap_arms = no[0]; return m[0]; }
+    *swap_arms = (no[0] && no[1]) != (op0 == I_OR);
+    if (no[0] == no[1])
+      return vemit(f, c->vbody, no[0] ? I_VOR : I_VAND, VT_V128, m[0], m[1], 0, c->lane);
+    return vemit(f, c->vbody, I_VANDNOT, VT_V128, m[no[0] ? 1 : 0], m[no[0] ? 0 : 1], 0, c->lane);
+  }
+  /* what is no compare is compared with zero */
+  bool zero = false;
   if (fcmp) {
     /* ne is not eq, unordered operands included, so it is eq's mask with
        the arms the other way round, as for integers */
@@ -24630,14 +24759,21 @@ static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dept
     swap_ops = false;
     *swap_arms = op0 == I_FNE;
   } else if (!v_cmp_form(op0, &vop, &swap_ops, swap_arms)) {
-    return REF_NONE;
+    zero = true;
+    vop = I_EQ;
+    swap_ops = false;
+    *swap_arms = op0 != I_EQZ;
   }
   for (uint32_t j = 0; j < k; j++) {
     Inst *ij = &f->insts[tuple[j]];
-    if (ij->op != op0 || ij->nargs != 2 || !c->inloop[ij->block]) return REF_NONE;
+    if (zero ? (ij->op == I_EQZ) != (op0 == I_EQZ)
+             : ij->op != op0 || ij->nargs != 2 || !c->inloop[ij->block])
+      return REF_NONE;
+    sub[j] = zero && op0 != I_EQZ ? tuple[j] : ir_args(f, tuple[j])[swap_ops ? 1 : 0];
   }
 
-  ValType ct = (ValType)f->insts[ir_args(f, tuple[0])[0]].type;
+  ValType ct = (ValType)f->insts[sub[0]].type;
+  if (zero && ct != VT_I32 && ct != VT_I64) return REF_NONE;
   uint32_t ml;
   if (fcmp) {
     ml = v_lane_of(ct);
@@ -24650,26 +24786,50 @@ static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dept
          way: extending by the sign keeps the unsigned order too.  Unsigned
          ones compare unsigned, also where the relation is signed -- none
          of them is negative. */
-      bool us = true, sg = true;
-      for (uint32_t j = 0; j < k; j++) {
-        const Ref *aj = ir_args(f, tuple[j]);
-        us = us && v_fits_lane(f, aj[0], ml) && v_fits_lane(f, aj[1], ml);
-        sg = sg && v_fits_lane_signed(f, aj[0], ml) && v_fits_lane_signed(f, aj[1], ml);
+      bool us = true, sg = true, ug = true, sgg = true, range = !zero;
+      for (uint32_t j = 0; j < k && range; j++) range = v_range_test(f, tuple[j], ml);
+      /* a side the loop does not change, which the guard can ask of */
+      Ref lim[2] = { REF_NONE, REF_NONE };
+      for (uint32_t s = 0; s < (zero ? 1u : 2u); s++) {
+        Ref all = zero ? sub[0] : ir_args(f, tuple[0])[s];
+        for (uint32_t j = 0; j < k; j++) {
+          Ref o = zero ? sub[j] : ir_args(f, tuple[j])[s];
+          if (o != all || c->inloop[f->insts[o].block] || f->insts[o].op == I_CONST) all = REF_NONE;
+        }
+        lim[s] = all;
+        for (uint32_t j = 0; j < k; j++) {
+          Ref o = zero ? sub[j] : ir_args(f, tuple[j])[s];
+          bool u = v_fits_lane(f, o, ml), n = v_fits_lane_signed(f, o, ml);
+          us = us && u; ug = ug && (u || all != REF_NONE);
+          sg = sg && n; sgg = sgg && (n || all != REF_NONE);
+        }
+      }
+      if (!range && !us && !sg) {
+        if (!ug && !sgg) return REF_NONE;
+        sg = sgg;
+        for (uint32_t s = 0; s < 2; s++)
+          if (lim[s] != REF_NONE &&
+              !(sg ? v_fits_lane_signed(f, lim[s], ml) : v_fits_lane(f, lim[s], ml)))
+            v_guard_fits(c, lim[s], ml, sg);
       }
       if (!sg) {
-        if (!us) return REF_NONE;
         if (vop == I_GTS) vop = I_GTU;
         else if (vop == I_GES) vop = I_GEU;
       }
     }
   }
-  Ref sub[VEC_MAX_MEMB], x, y;
-  for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[swap_ops ? 1 : 0];
   x = v_build(c, sub, k, st, depth - 1);
   if (x == REF_NONE) return REF_NONE;
-  for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[swap_ops ? 0 : 1];
-  y = v_build(c, sub, k, st, depth - 1);
-  if (y == REF_NONE) return REF_NONE;
+  if (zero) {
+    const uint32_t outer = c->lane;
+    c->lane = ml;
+    y = v_number(c, ct, 0);
+    c->lane = outer;
+  } else {
+    for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[swap_ops ? 0 : 1];
+    y = v_build(c, sub, k, st, depth - 1);
+    if (y == REF_NONE) return REF_NONE;
+  }
   return vemit(f, c->vbody, I_VCMP, VT_V128, x, y, vop, ml);
 }
 
@@ -25242,6 +25402,32 @@ static Ref v_build_wide(VecCtx *c, const Ref *tuple, uint32_t k) {
 
 #define VBFAIL(w) do { if (!c->fail) c->fail = (w); return REF_NONE; } while (0)
 
+/* A vector whose lanes hold tuple's k values, none of which the loop
+   changes, over and over, made ahead of the loop */
+static Ref v_still(VecCtx *c, const Ref *tuple, uint32_t k) {
+  IrFunc *f = c->f;
+  uint32_t lanes = VEC_BYTES / c->width;
+  uint64_t v, bits[2] = { 0, 0 };
+  bool all = lanes % k == 0;
+  for (uint32_t l = 0; l < lanes && all; l++) {
+    if (!(all = is_const(f, tuple[l % k], &v))) break;
+    if (c->width < 8) v &= (1ull << (c->width * 8)) - 1;
+    bits[l * c->width / 8] |= v << (l * c->width % 8 * 8);
+  }
+  if (all) return ir_emit(f, c->vguard, I_CONST, VT_V128, NULL, 0, bits[0], bits[1]);
+  bool same = true;
+  for (uint32_t j = 1; j < k; j++) same = same && tuple[j] == tuple[0];
+  if (same) return vemit(f, c->vguard, I_VSPLAT, VT_V128, tuple[0], REF_NONE, 0, c->lane);
+  if (k & 1) return REF_NONE;
+  Ref half[2], sub[VEC_MAX_MEMB];
+  for (uint32_t p = 0; p < 2; p++) {
+    for (uint32_t j = 0; j * 2 < k; j++) sub[j] = tuple[j * 2 + p];
+    half[p] = v_still(c, sub, k / 2);
+    if (half[p] == REF_NONE) return REF_NONE;
+  }
+  return vemit(f, c->vguard, I_VZIP1, VT_V128, half[0], half[1], v_log2(c->width), c->lane);
+}
+
 static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth) {
   IrFunc *f = c->f;
   for (uint32_t i = 0; i < c->nmemo; i++) {
@@ -25298,13 +25484,21 @@ static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dep
   bool uniform = true;
   for (uint32_t j = 1; j < k && uniform; j++) uniform = tuple[j] == tuple[0];
   if (uniform && op0 == I_CONST) {
-
-    Ref c2 = ir_emit(f, c->vguard, I_CONST, t, NULL, 0, imm0, 0);
-    out = vemit(f, c->vguard, I_VSPLAT, VT_V128, c2, REF_NONE, 0, c->lane);
+    out = v_number(c, t, imm0);
     goto done;
   }
   if (uniform && !c->inloop[block0]) {
     out = vemit(f, c->vguard, I_VSPLAT, VT_V128, tuple[0], REF_NONE, 0, c->lane);
+    goto done;
+  }
+  /* numbers, and other values the loop does not change, that differ from
+     lane to lane: one vector of them ahead of the loop */
+  bool still = !uniform;
+  for (uint32_t j = 0; j < k && still; j++)
+    still = f->insts[tuple[j]].op == I_CONST || !c->inloop[f->insts[tuple[j]].block];
+  if (still) {
+    out = v_still(c, tuple, k);
+    if (out == REF_NONE) return REF_NONE;
     goto done;
   }
   /* a counter, the lanes one iteration each */
@@ -25330,23 +25524,26 @@ static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dep
     if (vt == REF_NONE) return REF_NONE;
     Ref vf = v_build(c, swap_arms ? tt : ft, k, st, depth - 1);
     if (vf == REF_NONE) return REF_NONE;
-    out = vemit3(f, c->vbody, I_VSEL, VT_V128, mask, vt, vf, 0, c->lane);
+    out = v_choose(c, mask, vt, vf);
     goto done;
   }
 
   {
-    uint64_t cvop;
-    bool cswap_ops, cswap_arms;
-    if ((v_cmp_form(op0, &cvop, &cswap_ops, &cswap_arms) || v_is_fcmp(op0)) &&
-        !vt_is_float(t)) {
-      Ref mask = v_mask(c, tuple, k, st, depth, &cswap_arms);
+    /* what a condition is as a number, and that extended */
+    bool cswap_arms, holds = true;
+    Ref conds[VEC_MAX_MEMB];
+    for (uint32_t j = 0; j < k && holds; j++) {
+      const Inst *ij = &f->insts[tuple[j]];
+      conds[j] = ij->op == I_EXTENDU || ij->op == I_EXTENDS ? ir_args(f, tuple[j])[0] : tuple[j];
+      holds = v_truth(f, conds[j], VEC_DEPTH);
+    }
+    if (holds) {
+      Ref mask = v_mask(c, conds, k, st, depth, &cswap_arms);
       if (mask == REF_NONE) return REF_NONE;
 
       if (cswap_arms)
         mask = vemit(f, c->vbody, I_VNOT, VT_V128, mask, REF_NONE, 0, c->lane);
-      Ref one = ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 1, 0);
-      Ref ones = vemit(f, c->vguard, I_VSPLAT, VT_V128, one, REF_NONE, 0, c->lane);
-      out = vemit(f, c->vbody, I_VAND, VT_V128, mask, ones, 0, c->lane);
+      out = vemit(f, c->vbody, I_VAND, VT_V128, mask, v_number(c, t, 1), 0, c->lane);
       goto done;
     }
   }
@@ -25556,7 +25753,7 @@ static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dep
     if (vt == REF_NONE) return REF_NONE;
     Ref vf = v_build(c, swap_arms ? tt : ft, k, st, depth - 1);
     if (vf == REF_NONE) return REF_NONE;
-    out = vemit3(f, c->vbody, I_VSEL, VT_V128, mask, vt, vf, 0, c->lane);
+    out = v_choose(c, mask, vt, vf);
     goto done;
   }
   /* i32 and f32 convert lane for lane, SCVTF and FCVTZS on .4s, rounding
@@ -25686,9 +25883,7 @@ shift_var:
     if (all) {
       Ref x = v_build(c, sub, k, st, depth - 1);
       if (x != REF_NONE) {
-        Ref mc = ir_emit(f, c->vguard, I_CONST, t, NULL, 0, m0, 0);
-        Ref ms = vemit(f, c->vguard, I_VSPLAT, VT_V128, mc, REF_NONE, 0, c->lane);
-        out = vemit(f, c->vbody, I_VMUL, VT_V128, x, ms, 0, c->lane);
+        out = vemit(f, c->vbody, I_VMUL, VT_V128, x, v_number(c, t, m0), 0, c->lane);
         goto done;
       }
     }
@@ -25765,12 +25960,39 @@ static int v_lane_of_term(VecCtx *c, Ref v, int depth) {
     return -1;
   }
   if (!c->inloop[in->block]) return -1;
+  const VSel *sv = in->op == I_PARAM ? v_sel_of(c, v) : NULL;
+  if (sv) {
+    const Ref of[3] = { sv->t, sv->fv, sv->cond };
+    for (uint32_t j = 0; j < 3; j++) {
+      int r = v_lane_of_term(c, of[j], depth - 1);
+      if (r >= 0) return r;
+    }
+    return -1;
+  }
   Ref *a = ir_args(f, v);
   for (uint32_t j = 0; j < in->nargs; j++) {
     int r = v_lane_of_term(c, a[j], depth - 1);
     if (r >= 0) return r;
   }
   return -1;
+}
+
+/* How v, summed in a type wider than the loop's lane, is a value of the
+   lane's: 0 its unsigned one, 1 its signed one, 2 both, and -1 neither.  A
+   select's, or a merge's, is that of its two sides. */
+static int v_widen_sign(VecCtx *c, Ref v, uint32_t lane, int depth) {
+  IrFunc *f = c->f;
+  const Inst *in = &f->insts[v];
+  if (v_is_load(in->op) && MEMF_SIZE(in->imm2) == (uint32_t)VLANE_SIZE(lane))
+    return (in->imm2 & MEMF_SIGNED) != 0;
+  const VSel *sv = in->op == I_PARAM ? v_sel_of(c, v) : NULL;
+  if (depth > 0 && (sv || (in->op == I_SELECT && in->nargs == 3))) {
+    int x = v_widen_sign(c, sv ? sv->t : ir_args(f, v)[0], lane, depth - 1);
+    int y = v_widen_sign(c, sv ? sv->fv : ir_args(f, v)[1], lane, depth - 1);
+    if (x >= 0 && y >= 0) return x == 2 ? y : y == 2 || x == y ? x : -1;
+  }
+  bool u = v_fits_lane(f, v, lane), s = v_fits_lane_signed(f, v, lane);
+  return u && s ? 2 : u ? 0 : s ? 1 : -1;
 }
 
 static IrOp v_continue_rel(IrFunc *f, Ref cmp, bool taken_continues,
@@ -26393,6 +26615,98 @@ static bool v_group_rise(const VAcc *acc, const uint32_t *pick, uint32_t kG, uin
   return true;
 }
 
+/* Nothing in the loop's blocks bl reads v, or only what nothing reads there
+   in its turn: v_shape leaves the sum of each way behind. */
+static bool v_idle(IrFunc *f, const uint32_t *bl, uint32_t nbl, Ref v, int depth) {
+  if (v_is_store(f->insts[v].op) || depth <= 0) return false;
+  bool idle = true;
+#define V_IDLE(x) do { if ((x) == v) idle = false; } while (0)
+  for (uint32_t i = 0; i < nbl && idle; i++) {
+    const Block *b = &f->blocks[bl[i]];
+    for (uint32_t j = 0; j < b->ninsts && idle; j++) {
+      Ref r = b->insts[j];
+      for (uint32_t q = 0; q < f->insts[r].nargs && idle; q++)
+        if (ir_args(f, r)[q] == v) idle = v_idle(f, bl, nbl, r, depth - 1);
+    }
+    if (b->term == T_BRIF) V_IDLE(b->term_arg);
+    for (uint32_t s = 0; s < b->nsuccs; s++)
+      for (uint32_t j = 0; j < b->succs[s].nargs; j++) V_IDLE(b->succs[s].args[j]);
+  }
+#undef V_IDLE
+  return idle;
+}
+
+/* one operation of two vectors, a min or max of 64-bit lanes, which neither
+   back end has, a compare and a choice */
+static Ref v_combine(IrFunc *f, uint32_t b, IrOp op, Ref x, Ref y, uint32_t lane) {
+  if (lane != VLANE_I64 || !v_is_minmax_op(op))
+    return vemit(f, b, op, VT_V128, x, y, 0, lane);
+  bool sg = op == I_VSMIN || op == I_VSMAX, mn = op == I_VSMIN || op == I_VUMIN;
+  Ref m = vemit(f, b, I_VCMP, VT_V128, y, x, sg ? I_GTS : I_GTU, lane);
+  return vemit3(f, b, I_VSEL, VT_V128, m, mn ? x : y, mn ? y : x, 0, lane);
+}
+
+/* A vector of 64-bit lanes whose low halves are tuple's i32 values, and whose
+   high halves nothing may read: what a sum that is kept in 64 bits and
+   wrapped at its end takes */
+static Ref v_build_low(VecCtx *c, const Ref *tuple, uint32_t k, int depth) {
+  IrFunc *f = c->f;
+  const uint32_t lane = c->lane;
+  uint16_t op = f->insts[tuple[0]].op;
+  bool still = true, conds = true, same = true;
+  for (uint32_t j = 0; j < k; j++) {
+    const Inst *in = &f->insts[tuple[j]];
+    still = still && (in->op == I_CONST || !c->inloop[in->block]);
+    conds = conds && v_truth(f, tuple[j], VEC_DEPTH);
+    same = same && in->op == op;
+  }
+  Ref out = REF_NONE, sub[VEC_MAX_MEMB], x[2];
+  c->lane = VLANE_I64;
+  if (depth <= 0) {
+    c->fail = "expression is too deep";
+  } else if (still) {
+    out = v_still(c, tuple, k);
+  } else if (conds) {
+    bool not;
+    Ref m = v_mask(c, tuple, k, 1, depth, &not);
+    if (m != REF_NONE) {
+      if (not) m = vemit(f, c->vbody, I_VNOT, VT_V128, m, REF_NONE, 0, VLANE_I64);
+      out = vemit(f, c->vbody, I_VAND, VT_V128, m, v_number(c, VT_I64, 1), 0, VLANE_I64);
+    }
+  } else if (same && op == I_WRAP) {
+    for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[0];
+    out = v_build(c, sub, k, 1, depth - 1);
+  } else if (same && (op == I_ADD || op == I_SUB || op == I_AND || op == I_OR || op == I_XOR)) {
+    for (uint32_t s = 0; s < 2; s++) {
+      for (uint32_t j = 0; j < k; j++) sub[j] = ir_args(f, tuple[j])[s];
+      x[s] = v_build_low(c, sub, k, depth - 1);
+    }
+    if (x[0] != REF_NONE && x[1] != REF_NONE)
+      out = vemit(f, c->vbody, op == I_ADD ? I_VADD : op == I_SUB ? I_VSUB : op == I_AND ? I_VAND
+                               : op == I_OR ? I_VOR : I_VXOR, VT_V128, x[0], x[1], 0, VLANE_I64);
+  } else if (same && (op == I_SELECT || op == I_PARAM)) {
+    Ref side[3][VEC_MAX_MEMB];
+    bool all = true, not;
+    for (uint32_t j = 0; j < k && all; j++) {
+      const VSel *sv = v_sel_of(c, tuple[j]);
+      all = op == I_SELECT || sv;
+      if (!all) break;
+      side[0][j] = op == I_SELECT ? ir_args(f, tuple[j])[0] : sv->t;
+      side[1][j] = op == I_SELECT ? ir_args(f, tuple[j])[1] : sv->fv;
+      side[2][j] = op == I_SELECT ? ir_args(f, tuple[j])[2] : sv->cond;
+    }
+    Ref m = all ? v_mask(c, side[2], k, 1, depth, &not) : REF_NONE;
+    if (m != REF_NONE) {
+      for (uint32_t s = 0; s < 2; s++) x[s] = v_build_low(c, side[not ? 1 - s : s], k, depth - 1);
+      if (x[0] != REF_NONE && x[1] != REF_NONE) out = v_choose(c, m, x[0], x[1]);
+    }
+  } else {
+    c->fail = "an i32 in lanes of 64 bits";
+  }
+  c->lane = lane;
+  return out;
+}
+
 /* *want, when the stride is all that stands in the way, is v_unroll_for's
    factor (see pass_vectorize).  exact: -fexact-trap, where every group's
    range is checked against the memory's size, so that a vector loop never
@@ -26720,13 +27034,9 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   }
   /* Accesses as wide as one another with an integer lane beside a float
      one -- an i32 array converted into an f32 one -- hold as many elements
-     to a vector, and each value is built in its own type's lane.  Only the
-     reductions assume a single lane, so such a loop has none. */
-  bool mixlane = false;
-  for (uint32_t i = 1; i < nacc; i++) {
+     to a vector, and each value is built in its own type's lane. */
+  for (uint32_t i = 1; i < nacc; i++)
     if (acc[i].width != width) VREJ("mixed lane shape");
-    if (acc[i].lane != lane) mixlane = true;
-  }
 
   for (uint32_t i = 0; i < nacc; i++) {
     bool found = false;
@@ -26979,10 +27289,19 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   Ref redparam[VEC_MAX_RED], redterm[VEC_MAX_RED][VEC_MAX_MEMB];
   IrOp redop[VEC_MAX_RED];
 
-  uint32_t redwiden[VEC_MAX_RED];
-  bool redsigned[VEC_MAX_RED];
+  /* The lanes a reduction is kept in are as wide as the elements, and of its
+     own kind (redlane), and redwiden times twice as wide once a term is added
+     in.  A min or max of a wider type is one of the lanes' values
+     (rednarrow, and redsigned: a signed one), an i32 beside elements of 64
+     bits the low half of a lane whose high half is anything (redlow). */
+  uint32_t redlane[VEC_MAX_RED], redwiden[VEC_MAX_RED];
+  bool redsigned[VEC_MAX_RED], rednarrow[VEC_MAX_RED], redlow[VEC_MAX_RED];
 
   bool redmul[VEC_MAX_RED];
+  /* redterm holds redsets terms for each lane, a whole tuple of them after
+     another, each tuple added or taken away (redless) */
+  uint32_t redsets[VEC_MAX_RED];
+  bool redless[VEC_MAX_RED][VEC_MAX_SETS];
   /* a min/max reduction's compares and which arm of its selects the element
      is on, by lane, for an index carried beside it */
   Ref redcmp[VEC_MAX_RED][VEC_MAX_MEMB];
@@ -26991,7 +27310,6 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   uint32_t nred = 0;
   for (uint32_t p = 0; p < np; p++) {
     if (isiv[p]) continue;
-    if (mixlane) VREJ("mixed lane shape");
     Ref par = hparam[p], nx = back_args[p];
     if (nx == par) VREJ("carried value with no update");
     ValType pt = (ValType)f->insts[par].type;
@@ -27015,22 +27333,24 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       continue;
     }
     if (!inloop[n->block] ||
-        (!is_mm && !is_fmm && !is_fsum && n->op != I_ADD && n->op != I_AND &&
-         n->op != I_OR && n->op != I_XOR))
+        (!is_mm && !is_fmm && !is_fsum && n->op != I_ADD && n->op != I_SUB &&
+         n->op != I_AND && n->op != I_OR && n->op != I_XOR))
       VREJ("carried value is not a reduction");
 
-    if (is_mm && v_lane_of(pt) == VLANE_I64) VREJ("64-bit min/max reduction");
-
-    uint32_t plane = v_lane_of(pt);
+    const uint32_t plane = v_lane_of(pt);
+    const uint32_t src = VLANE_IS_FLOAT(plane) ? plane : v_int_lane(width);
+    const bool wider = VLANE_SIZE(plane) > VLANE_SIZE(src), narrow = wider && is_mm;
+    const bool low = VLANE_SIZE(plane) < VLANE_SIZE(src);
     uint32_t widen = 0;
-    if (plane != lane) {
-      if (plane < lane || VLANE_IS_FLOAT(plane)) VREJ("carried value is not a lane");
-      if (n->op != I_ADD) VREJ("widening reduction is not a sum");
-      widen = plane - lane;
+    if (VLANE_SIZE(src) != (int)gran || (low && (is_mm || pt != VT_I32 || width != 8)))
+      VREJ("carried value is not a lane");
+    if (wider && !narrow) {
+      if (n->op != I_ADD && n->op != I_SUB) VREJ("widening reduction is not a sum");
+      widen = plane - src;
       if (widen > VEC_MAX_WIDEN) VREJ("widening reduction is too wide");
     }
     if (nred == VEC_MAX_RED) VREJ("too many reductions");
-    IrOp op = is_mm ? mmop : (IrOp)n->op;
+    IrOp op = is_mm ? mmop : n->op == I_SUB ? I_ADD : (IrOp)n->op;
 
     memset(reach, 0, f->ninsts);
     reach[par] = 1;
@@ -27046,45 +27366,58 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     Ref cur = nx;
 
     Ref mmcmp[VEC_MAX_MEMB];
-    bool tsd[VEC_MAX_MEMB];
+    bool tsd[VEC_MAX_MEMB], tless[VEC_MAX_MEMB];
     uint32_t nmmcmp = 0;
     while (cur != par) {
       Inst *ci = &f->insts[cur];
+      bool less = op == I_ADD && ci->op == I_SUB;
       if (is_mm) {
         IrOp got;
         if (!inloop[ci->block] || !v_minmax_form(f, cur, &got) || got != op)
           VREJ("reduction chain");
         if (nmmcmp == VEC_MAX_MEMB) VREJ("reduction chain too long");
         mmcmp[nmmcmp++] = ir_args(f, cur)[2];
-      } else if (ci->op != op || ci->nargs != 2 || !inloop[ci->block]) {
+      } else if ((ci->op != op && !less) || ci->nargs != 2 || !inloop[ci->block]) {
         VREJ("reduction chain");
       }
       Ref x = ir_args(f, cur)[0], y = ir_args(f, cur)[1];
       Ref next, term;
       if (reach[x] && reach[y]) VREJ("accumulator on both sides");
       else if (reach[x]) { next = x; term = y; }
-      else if (reach[y]) { next = y; term = x; }
+      else if (reach[y] && !less) { next = y; term = x; }
       else VREJ("reduction chain end");
-      if (nterm == k) VREJ("reduction chain too long");
+      if (nterm == k * VEC_MAX_SETS || nterm == VEC_MAX_MEMB) VREJ("reduction chain too long");
       tsd[nterm] = term == x;
+      tless[nterm] = less;
       redterm[nred][nterm++] = term;
       cur = next;
     }
-    if (nterm != k) VREJ("reduction chain length");
+    /* s += a[i]; s -= b[i] has two terms for each lane, one tuple of the
+       lanes' terms added and another taken away */
+    const uint32_t sets = nterm / k;
+    if (!nterm || nterm % k) VREJ("reduction chain length");
     {
 
       Ref ord[VEC_MAX_MEMB];
       uint8_t got[VEC_MAX_MEMB];
+      uint32_t held[VEC_MAX_SETS] = { 0 };
       memset(got, 0, sizeof got);
-      for (uint32_t t = 0; t < k; t++) {
+      for (uint32_t t = 0; t < nterm; t++) {
         /* one element an iteration is lane 0, whatever it reads */
         int l = k == 1 ? 0 : v_lane_of_term(&ctx, redterm[nred][t], VEC_DEPTH);
-        if (l < 0 || (uint32_t)l >= k || got[l]) VREJ("reduction terms do not line up");
-        ord[l] = redterm[nred][t];
-        if (is_mm) { redcmp[nred][l] = mmcmp[t]; redtt[nred][l] = tsd[t]; }
-        got[l] = 1;
+        if (l < 0 || (uint32_t)l >= k) VREJ("reduction terms do not line up");
+        uint32_t s = 0;
+        while (s < sets && (got[s * k + (uint32_t)l] || (held[s] && redless[nred][s] != tless[t]))) s++;
+        if (s == sets) VREJ("reduction terms do not line up");
+        ord[s * k + (uint32_t)l] = redterm[nred][t];
+        /* (an index kept beside the one term's min or max: see below) */
+        if (is_mm) { redcmp[nred][l] = sets == 1 ? mmcmp[t] : REF_NONE; redtt[nred][l] = tsd[t]; }
+        got[s * k + (uint32_t)l] = 1;
+        redless[nred][s] = tless[t];
+        held[s]++;
       }
-      memcpy(redterm[nred], ord, k * sizeof(Ref));
+      memcpy(redterm[nred], ord, nterm * sizeof(Ref));
+      redsets[nred] = sets;
     }
 
     uint32_t seen = 0;
@@ -27096,40 +27429,37 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
         if (mmcmp[t] == body[i]) { ischaincmp = true; break; }
       if (ischaincmp) continue;
       for (uint32_t j = 0; j < in->nargs; j++)
-        if (a[j] == par) seen++;
+        if (a[j] == par && !v_idle(f, bl, nbl, body[i], VEC_DEPTH)) seen++;
     }
     if (seen != 1 || lb->term_arg == par) VREJ("accumulator read elsewhere");
     for (uint32_t q = 0; q < np; q++)
       if (q != p && back_args[q] == par) VREJ("accumulator carried twice");
 
     bool ismul = false;
-    if (widen) {
-      bool sg = false;
-      for (uint32_t t = 0; t < k; t++) {
+    if (wider) {
+      /* how every term is a value of the lane's (v_widen_sign) */
+      int sg = 2;
+#define V_SIGN(x) do { int s_ = (x);                                          \
+        if (s_ < 0) VREJ("widening term is not of a lane value");             \
+        if (sg == 2) sg = s_;                                                 \
+        else if (s_ != 2 && s_ != sg) VREJ("widening terms disagree about sign"); } while (0)
+      for (uint32_t t = 0; t < nterm; t++) {
         Ref tr = redterm[nred][t];
         Inst *ti = &f->insts[tr];
+        if (ismul && ti->op != I_MUL) VREJ("widening terms are not all multiplies");
 
         if ((ti->op == I_EXTENDU || ti->op == I_EXTENDS) && ti->nargs == 1 &&
             (ValType)ti->type == VT_I64 && pt == VT_I64) {
           Ref nx = ir_args(f, tr)[0];
-          Inst *ni = &f->insts[nx];
-          if ((ValType)ni->type != VT_I32) VREJ("widening extend is not from i32");
-          if (ismul) VREJ("widening terms are not all multiplies");
-          bool nsg;
-          if (v_is_load(ni->op) && (ni->imm2 & MEMF_SIGNED) &&
-              MEMF_SIZE(ni->imm2) == (uint32_t)VLANE_SIZE(lane)) {
-            if (ti->op != I_EXTENDS) VREJ("widening extend disagrees with its load");
-            nsg = true;
-          } else if (lane == v_lane_of(VT_I32)) {
-
-            nsg = ti->op == I_EXTENDS;
-          } else if (v_fits_lane(f, nx, lane)) {
-            nsg = false;
+          if ((ValType)f->insts[nx].type != VT_I32) VREJ("widening extend is not from i32");
+          int ext = ti->op == I_EXTENDS;
+          if (src == VLANE_I32) {
+            V_SIGN(ir_known_bits(f, nx, KB_DEPTH) >> 31 ? ext : 2);
           } else {
-            VREJ("widening extend is not of a lane value");
+            int own = v_widen_sign(&ctx, nx, src, VEC_DEPTH);
+            if (own == 1 && !ext) VREJ("widening extend disagrees with its value");
+            V_SIGN(own);
           }
-          if (t && nsg != sg) VREJ("widening terms disagree about sign");
-          sg = nsg;
           redterm[nred][t] = nx;
           continue;
         }
@@ -27141,41 +27471,29 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
           if (!v_is_load(m0->op) || !v_is_load(m1->op))
             VREJ("widening multiply is not of two loads");
-          if (MEMF_SIZE(m0->imm2) != (uint32_t)VLANE_SIZE(lane) ||
-              MEMF_SIZE(m1->imm2) != (uint32_t)VLANE_SIZE(lane))
+          if (MEMF_SIZE(m0->imm2) != gran || MEMF_SIZE(m1->imm2) != gran)
             VREJ("widening term is not the lane's width");
           bool sa = (m0->imm2 & MEMF_SIGNED) != 0;
           if (sa != ((m1->imm2 & MEMF_SIGNED) != 0))
             VREJ("widening terms disagree about sign");
-          if (t && (!ismul || sa != sg)) VREJ("widening terms disagree about sign");
+          if (t && !ismul) VREJ("widening terms are not all multiplies");
           ismul = true;
-          sg = sa;
+          V_SIGN(sa);
           continue;
         }
 
-        if (ismul) VREJ("widening terms are not all multiplies");
-
-        uint64_t cvop;
-        bool cso, csa;
-        if (v_cmp_form(ti->op, &cvop, &cso, &csa)) {
-          if (t && sg) VREJ("widening terms disagree about sign");
-          sg = false;
-          continue;
-        }
-        if (!v_is_load(ti->op)) VREJ("widening term is not a load");
-
-        if (MEMF_SIZE(ti->imm2) != (uint32_t)VLANE_SIZE(lane))
-          VREJ("widening term is not the lane's width");
-        bool s1 = (ti->imm2 & MEMF_SIGNED) != 0;
-        if (t && s1 != sg) VREJ("widening terms disagree about sign");
-        sg = s1;
+        V_SIGN(v_widen_sign(&ctx, tr, src, VEC_DEPTH));
       }
-      redsigned[nred] = sg;
+#undef V_SIGN
+      redsigned[nred] = sg == 1;
     } else {
       redsigned[nred] = false;
     }
     redmul[nred] = ismul;
+    redlane[nred] = src;
     redwiden[nred] = widen;
+    rednarrow[nred] = narrow;
+    redlow[nred] = low;
     redparam[nred] = par;
     redop[nred] = op;
     nred++;
@@ -27242,7 +27560,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     for (uint32_t t = 0; t < nt; t++) {
       uint32_t hr = 0xffffffffu, hl = 0;
       for (uint32_t rr = 0; rr < nred && hr == 0xffffffffu; rr++) {
-        if (!v_is_minmax_op(redop[rr]) || redwiden[rr]) continue;
+        if (!v_is_minmax_op(redop[rr]) || rednarrow[rr]) continue;
         for (uint32_t l = 0; l < k; l++)
           if (redcmp[rr][l] == cnd[t]) { hr = rr; hl = l; break; }
       }
@@ -27473,7 +27791,6 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     for (uint32_t i = 0; i < rd.n; i++) rd.v[i] = f->order[rd.v[i]];
   }
   bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, &rd, xneed);
-  v_hoist_out_consts(f, inloop, &rd, pre);
 
   uint32_t nb0 = f->nblocks;
   uint32_t vguard = ir_new_block(f);
@@ -27694,7 +28011,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
   IrOp redvop[VEC_MAX_RED];
   for (uint32_t r = 0; r < nred; r++)
-    redvop[r] = v_is_minmax_op(redop[r]) ? redop[r]
+    redvop[r] = v_is_minmax_op(redop[r])
+                    /* (extended by the sign, values keep their unsigned order) */
+                    ? !rednarrow[r] || redsigned[r] ? redop[r]
+                      : redop[r] == I_VSMIN || redop[r] == I_VUMIN ? I_VUMIN : I_VUMAX
               : redop[r] == I_FMIN ? I_VFMIN
               : redop[r] == I_FMAX ? I_VFMAX
               : redop[r] == I_FADD ? I_VFADD
@@ -27706,7 +28026,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   /* Bytes or halfwords may be computed in lanes twice as wide (see VecCtx)
      where everything the loop does is store them. */
   bool can_widen = (width == 1 || width == 2) && !VLANE_IS_FLOAT(lane) &&
-                   !mixlane && !nred && !npay;
+                   !nred && !npay;
   for (uint32_t g = 0; g < ctx.ngrp; g++)
     if (ctx.grp[g].store && ctx.grp[g].spec) can_widen = false;
 
@@ -27737,7 +28057,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   uint32_t vbody1 = R > 1 ? ir_new_block(f) : REF_NONE;
   VBody bod[2];
   const uint32_t nbod = refs ? 0 : R > 1 ? 2 : 1;
-  Ref accval[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_VEC];
+  Ref accval[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_SETS * VEC_MAX_VEC];
   Ref accbefore[VEC_MAX_RED][VEC_MAX_VEC];
   for (uint32_t bi = 0; bi < nbod; bi++) {
     VBody *B = &bod[bi];
@@ -27804,8 +28124,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     }
 
     Ref stored[VEC_MAX_GRP][VEC_MAX_COPY][VEC_MAX_VEC];
-    Ref mulx[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_VEC];
-    Ref muly[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_VEC];
+    Ref mulx[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_SETS * VEC_MAX_VEC];
+    Ref muly[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_SETS * VEC_MAX_VEC];
     for (uint32_t c = 0; c < RC; c++) {
       ctx.copy = c;
       if (c) v_memo_next_copy(&ctx);
@@ -27830,11 +28150,12 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
         ctx.nmemo = 0;
         ctx.fail = NULL;
         ctx.gok = REF_NONE;
+        ctx.nfit = 0;
         bad = false;
       }
 
       for (uint32_t r = 0; r < nred && !bad; r++)
-        for (uint32_t v = 0; v < nvec && !bad; v++) {
+        for (uint32_t v = 0; v < nvec * redsets[r] && !bad; v++) {
           if (redmul[r]) {
             Ref xs[VEC_MAX_MEMB], ys[VEC_MAX_MEMB];
             for (uint32_t t = 0; t < mpv; t++) {
@@ -27847,7 +28168,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
             if (mulx[r][c][v] == REF_NONE || muly[r][c][v] == REF_NONE) bad = true;
             continue;
           }
-          accval[r][c][v] = v_build(&ctx, redterm[r] + v * mpv, mpv, 1, VEC_DEPTH);
+          accval[r][c][v] = redlow[r] ? v_build_low(&ctx, redterm[r] + v * mpv, mpv, VEC_DEPTH)
+                                      : v_build(&ctx, redterm[r] + v * mpv, mpv, 1, VEC_DEPTH);
           if (accval[r][c][v] == REF_NONE) bad = true;
         }
       if (bad) {
@@ -27912,14 +28234,15 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       uint32_t sg = redsigned[r] ? 1u : 0u;
       for (uint32_t c = 0; c < RC; c++) {
         Ref acc = B->pacc[r][c];
-        for (uint32_t v = 0; v < nvec; v++) {
-          if (!c) accbefore[r][v] = acc;
+        for (uint32_t v = 0; v < nvec * redsets[r]; v++) {
+          if (!c && v < nvec) accbefore[r][v] = acc;
+          bool less = redless[r][v / nvec];
           if (!redwiden[r]) {
             Ref cm = vop == I_VADD ? v_counted_mask(f, accval[r][c][v]) : REF_NONE;
             if (cm != REF_NONE)
-              acc = vemit(f, vb, I_VSUB, VT_V128, acc, cm, 0, lane);
+              acc = vemit(f, vb, less ? I_VADD : I_VSUB, VT_V128, acc, cm, 0, redlane[r]);
             else
-              acc = vemit(f, vb, vop, VT_V128, acc, accval[r][c][v], 0, lane);
+              acc = v_combine(f, vb, less ? I_VSUB : vop, acc, accval[r][c][v], redlane[r]);
             continue;
           }
 
@@ -27927,10 +28250,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           if (redmul[r]) {
 
             Ref lo = vemit(f, vb, I_VEXTMUL, VT_V128, mulx[r][c][v], muly[r][c][v],
-                           sg, lane + 1);
+                           sg, redlane[r] + 1);
             Ref hi = vemit(f, vb, I_VEXTMUL, VT_V128, mulx[r][c][v], muly[r][c][v],
-                           sg | 2u, lane + 1);
-            cur = vemit(f, vb, I_VADD, VT_V128, lo, hi, 0, lane + 1);
+                           sg | 2u, redlane[r] + 1);
+            cur = vemit(f, vb, I_VADD, VT_V128, lo, hi, 0, redlane[r] + 1);
           } else {
             /* A sum does not care which elements meet first: each step
                adds neighbouring lanes into one twice as wide, one
@@ -27939,9 +28262,9 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
             cur = accval[r][c][v];
             for (uint32_t st = 0; st < redwiden[r]; st++)
               cur = vemit(f, vb, I_VEXTADD, VT_V128, cur, REF_NONE, sg,
-                          lane + st + 1);
+                          redlane[r] + st + 1);
           }
-          acc = vemit(f, vb, I_VADD, VT_V128, acc, cur, 0, lane + redwiden[r]);
+          acc = vemit(f, vb, less ? I_VSUB : I_VADD, VT_V128, acc, cur, 0, redlane[r] + redwiden[r]);
         }
         B->nextacc[r][c] = acc;
       }
@@ -27999,6 +28322,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     B->ncnt = vemit(f, vb, I_SUB, ct, B->pcnt, vone, 0, 0);
     B->more = vemit(f, vb, I_NE, VT_I32, B->ncnt, vzero, 0, 0);
   }
+
+  /* the loop is not changed before it is sure to be vectorised: one refused
+     above gets back the shape v_loop found it in, its constants with it */
+  v_hoist_out_consts(f, inloop, &rd, pre);
 
   /* a counter no lane read: its vector passes itself round, which
      prune_params takes for the value it enters with, unread */
@@ -28065,7 +28392,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   vb_args[nvb++] = cnt;
   for (uint32_t r = 0; r < nred; r++) {
 
-    ValType st = (ValType)f->insts[redparam[r]].type;
+    ValType st = redlow[r] ? VT_I64 : (ValType)f->insts[redparam[r]].type;
     bool w32 = st == VT_I32 || st == VT_F32;
 
     /* +inf and -inf are the identities of a float min and max: no NaN, and
@@ -28080,9 +28407,14 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                  : redop[r] == I_VSMAX ? (w32 ? 0x80000000u : 0x8000000000000000ull)
                  : redop[r] == I_VUMIN ? (w32 ? 0xffffffffu : ~0ull)
                  : 0;
+    if (rednarrow[r]) {
+      uint64_t top = 1ull << (width * 8 - 1);
+      idv = redvop[r] == I_VSMAX ? top : redvop[r] == I_VSMIN ? top - 1
+          : redvop[r] == I_VUMIN ? 2 * top - 1 : 0;
+    }
     Ref sc = ir_emit(f, vguard, I_CONST, st, NULL, 0, idv, 0);
     ident[r] = vemit(f, vguard, I_VSPLAT, VT_V128, sc, REF_NONE, 0,
-                     lane + redwiden[r]);
+                     redlane[r] + redwiden[r]);
     vb_args[nvb++] = ident[r];
   }
   if (npay) {
@@ -28181,8 +28513,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     for (uint32_t r = 0; r < nred; r++)
       for (uint32_t sp = 1; sp < R; sp <<= 1)
         for (uint32_t c = 0; c + sp < R; c += 2 * sp)
-          macc[r][c] = vemit(f, vmid, redvop[r], VT_V128, macc[r][c], macc[r][c + sp],
-                             0, lane + redwiden[r]);
+          macc[r][c] = v_combine(f, vmid, redvop[r], macc[r][c], macc[r][c + sp],
+                                 redlane[r] + redwiden[r]);
     Ref rem = vemit(f, vmid, I_AND, ct, cnt,
                     ir_emit(f, vmid, I_CONST, ct, NULL, 0, R - 1, 0), 0, 0);
     Ref zero = ir_emit(f, vmid, I_CONST, ct, NULL, 0, 0, 0);
@@ -28264,17 +28596,33 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       /* The lanes one by one, onto the value the loop came in with: the
          loop leaves once, and both back ends extract a float lane already. */
       Ref acc = entry_args[p];
-      uint32_t nl = VEC_BYTES >> VLANE_SIZE(lane);
+      uint32_t nl = VEC_BYTES >> VLANE_SIZE(redlane[ri]);
       for (uint32_t l = 0; l < nl; l++) {
-        Ref e = vemit(f, vexit, I_VEXTRACTU, pt, eacc[ri], REF_NONE, l, lane);
+        Ref e = vemit(f, vexit, I_VEXTRACTU, pt, eacc[ri], REF_NONE, l, redlane[ri]);
         acc = vemit(f, vexit, redop[ri], pt, acc, e, 0, 0);
       }
       exit_args[p] = acc;
       ri++;
+    } else if (v_is_minmax_op(redop[ri]) && redlane[ri] == VLANE_I64) {
+      Ref best = entry_args[p];
+      for (uint32_t l = 0; l < 2; l++)
+        best = v_scalar_minmax(f, vexit, redop[ri], pt, best,
+                               vemit(f, vexit, I_VEXTRACTU, pt, eacc[ri], REF_NONE, l, VLANE_I64));
+      exit_args[p] = best;
+      ri++;
     } else {
-
-      Ref red = vemit(f, vexit, I_VREDUCE, pt, eacc[ri], REF_NONE,
-                      redop[ri], lane + redwiden[ri]);
+      ValType rt = redlow[ri] ? VT_I64 : rednarrow[ri] ? VT_I32 : pt;
+      Ref red = vemit(f, vexit, I_VREDUCE, rt, eacc[ri], REF_NONE,
+                      redvop[ri] == I_VADD ? I_ADD : redvop[ri] == I_VAND ? I_AND
+                      : redvop[ri] == I_VOR ? I_OR : redvop[ri] == I_VXOR ? I_XOR : redvop[ri],
+                      redlane[ri] + redwiden[ri]);
+      if (redlow[ri]) red = vemit(f, vexit, I_WRAP, VT_I32, red, REF_NONE, 0, 0);
+      if (rednarrow[ri]) {
+        if (redsigned[ri] && width < 4)
+          red = vemit(f, vexit, width == 1 ? I_EXT8S : I_EXT16S, VT_I32, red, REF_NONE, 0, 0);
+        if (pt == VT_I64)
+          red = vemit(f, vexit, redsigned[ri] ? I_EXTENDS : I_EXTENDU, VT_I64, red, REF_NONE, 0, 0);
+      }
 
       exit_args[p] = v_is_minmax_op(redop[ri])
           ? v_scalar_minmax(f, vexit, redop[ri], pt, entry_args[p], red)
@@ -28836,6 +29184,512 @@ static bool pass_vec_search(IrFunc *f) {
 
 static bool unroll_by(IrFunc *f, uint32_t hb, uint32_t want, uint32_t *newh);
 
+/* ---- Loops that keep a value with an if ----------------------------------
+
+   if (v > best) best = v; if (v > k) n++; if (v > k) sum += v -- each is a
+   reduction once it is said without the if: v > best ? v : best, n + (v > k),
+   sum + (v > k ? v : 0).  A loop is written so before vectorize_one looks at
+   it, and gets its own shape back where that makes no vectors of it, since a
+   branch that mostly goes one way costs less than the select.
+
+   An if whose ways are the same block, and differ in what they hand it,
+   becomes selects, and so does one inside another if whose ways compute
+   something at most; the blocks around it are one then.  And where a carried value comes to a merge or a
+   select as base + x + ... one way and as base + y + ... the other, it is
+   base + m, m being x + ... or y + ..., and 0 for a way that adds nothing;
+   so with and, or, xor, and under -ffloat-reassoc a float's sum and product.
+   A way that takes away counts with its sign turned, and where one way adds
+   1 and the other nothing m is the condition itself. */
+#define VSH_CHAIN 4  /* the operations of one way */
+#define VSH_INSTS 64 /* the instructions made, and those changed */
+
+/* a block as it was: its parameters, its instructions, the blocks before it
+   and what its edges hand on, one after another in kept */
+typedef struct {
+  uint32_t b;
+  uint8_t term;
+  Ref term_arg;
+  uint32_t nparams, ninsts, nsuccs, npreds;
+  Edge edge[2];
+  uint32_t *kept;
+} VShBlock;
+
+typedef struct {
+  IrFunc *f;
+  uint8_t *inloop, *reach;
+  bool fre;
+  uint32_t hb, set[VEC_MAX_BLK], n;
+  VShBlock blk[VEC_MAX_BLK];
+  uint32_t nblk;
+  struct { Ref v; Inst was; } ins[VSH_INSTS];
+  uint32_t nins;
+  Ref made[VSH_INSTS];
+  uint32_t nmade;
+} VShape;
+
+static void vsh_keep(VShape *S, uint32_t b) {
+  for (uint32_t i = 0; i < S->nblk; i++)
+    if (S->blk[i].b == b) return;
+  const Block *B = &S->f->blocks[b];
+  VShBlock *K = &S->blk[S->nblk++];
+  *K = (VShBlock){ .b = b, .term = B->term, .term_arg = B->term_arg, .nparams = B->nparams,
+                   .ninsts = B->ninsts, .nsuccs = B->nsuccs, .npreds = B->npreds };
+  uint32_t n = B->nparams + B->ninsts + B->npreds;
+  for (uint32_t s = 0; s < B->nsuccs; s++) n += (K->edge[s] = B->succs[s]).nargs;
+  uint32_t *to = K->kept = xmalloc((n ? n : 1) * sizeof *to);
+#define VSH_KEEP(from, k) do { for (uint32_t i_ = 0; i_ < (k); i_++) *to++ = (from)[i_]; } while (0)
+  VSH_KEEP(B->params, B->nparams);
+  VSH_KEEP(B->insts, B->ninsts);
+  VSH_KEEP(B->preds, B->npreds);
+  for (uint32_t s = 0; s < B->nsuccs; s++) VSH_KEEP(B->succs[s].args, B->succs[s].nargs);
+#undef VSH_KEEP
+}
+
+/* the loop as it was, where undo, and what S holds of it let go */
+static void vsh_done(VShape *S, bool undo) {
+  IrFunc *f = S->f;
+  for (uint32_t i = 0; i < S->nblk; i++) {
+    VShBlock *K = &S->blk[i];
+    if (undo) {
+      Block *B = &f->blocks[K->b];
+      const uint32_t *from = K->kept;
+#define VSH_BACK(to, k) do { for (uint32_t i_ = 0; i_ < (k); i_++) (to)[i_] = *from++; } while (0)
+      VSH_BACK(B->params, K->nparams);
+      VSH_BACK(B->insts, K->ninsts);
+      VSH_BACK(B->preds, K->npreds);
+      for (uint32_t s = 0; s < K->nsuccs; s++) {
+        B->succs[s] = K->edge[s];
+        VSH_BACK(B->succs[s].args, B->succs[s].nargs);
+      }
+#undef VSH_BACK
+      for (uint32_t j = 0; j < K->ninsts; j++) f->insts[B->insts[j]].block = K->b;
+      B->nparams = K->nparams; B->ninsts = K->ninsts;
+      B->nsuccs = K->nsuccs; B->npreds = K->npreds;
+      B->term = K->term; B->term_arg = K->term_arg;
+    }
+    xfree(K->kept);
+  }
+  if (undo) {
+    for (uint32_t i = S->nins; i-- > 0;) f->insts[S->ins[i].v] = S->ins[i].was;
+    for (uint32_t i = 0; i < S->nmade; i++) ir_make_nop(&f->insts[S->made[i]]);
+  }
+}
+
+/* v, the at-th instruction of block b from now on */
+static void vsh_put(VShape *S, uint32_t b, uint32_t at, Ref v) {
+  ifc_append(S->f, b, v);
+  Block *B = &S->f->blocks[b];
+  memmove(&B->insts[at + 1], &B->insts[at], (B->ninsts - 1 - at) * sizeof *B->insts);
+  B->insts[at] = v;
+}
+
+/* a new instruction there, and the place after it in *at */
+static Ref vsh_make(VShape *S, uint32_t b, uint32_t *at, IrOp op, ValType t, Ref a0, Ref a1,
+                    Ref a2, uint64_t imm) {
+  if (S->nmade == VSH_INSTS) warmc_fatal("v_shape makes more than %u instructions", VSH_INSTS);
+  Ref a[3] = { a0, a1, a2 };
+  uint32_t n = a0 == REF_NONE ? 0 : a1 == REF_NONE ? 1 : a2 == REF_NONE ? 2 : 3;
+  Ref v = ir_emit(S->f, b, op, t, a, n, imm, 0);
+  S->f->blocks[b].ninsts--;
+  vsh_put(S, b, (*at)++, v);
+  S->reach[v] = 0;
+  S->made[S->nmade++] = v;
+  return v;
+}
+
+/* v made another operation, of the operands an instruction made for them has */
+static void vsh_set(VShape *S, Ref v, IrOp op, Ref a0, Ref a1, Ref a2) {
+  IrFunc *f = S->f;
+  uint32_t b = f->insts[v].block, at = f->blocks[b].ninsts;
+  Ref m = vsh_make(S, b, &at, op, (ValType)f->insts[v].type, a0, a1, a2, 0);
+  f->blocks[b].ninsts--;
+  S->ins[S->nins].v = v;
+  S->ins[S->nins++].was = f->insts[v];
+  f->insts[v] = f->insts[m];
+  ir_make_nop(&f->insts[m]);
+}
+
+static bool vsh_reached(const VShape *S, Ref v) {
+  return S->inloop[S->f->insts[v].block] && S->reach[v];
+}
+
+/* v's operand that the carried value comes by, where v is one operation of
+   it and a term the carried value has no part in: the operation in *op, a
+   difference being a sum of a term with its sign turned (*neg) */
+static Ref vsh_link(const VShape *S, Ref v, IrOp *op, Ref *term, bool *neg) {
+  IrFunc *f = S->f;
+  const Inst *in = &f->insts[v];
+  if (!S->inloop[in->block] || in->nargs != 2) return REF_NONE;
+  switch (in->op) {
+    case I_ADD: case I_SUB: case I_AND: case I_OR: case I_XOR: break;
+    case I_FADD: case I_FMUL: if (S->fre) break; return REF_NONE;
+    default: return REF_NONE;
+  }
+  const Ref *a = ir_args(f, v);
+  bool r0 = vsh_reached(S, a[0]), r1 = vsh_reached(S, a[1]);
+  *neg = in->op == I_SUB;
+  if (r0 == r1 || (*neg && !r0)) return REF_NONE;
+  *op = *neg ? I_ADD : (IrOp)in->op;
+  *term = a[r0 ? 1 : 0];
+  return a[r0 ? 0 : 1];
+}
+
+/* one way's operations: at[0] the value it comes to, at[i + 1] what at[i] is
+   an operation of, with term[i] */
+typedef struct { Ref at[VSH_CHAIN + 1], term[VSH_CHAIN]; bool neg[VSH_CHAIN]; IrOp op; uint32_t n; } VShWay;
+
+static Ref vsh_merge(VShape *S, Ref v);
+
+static void vsh_way(VShape *S, Ref v, VShWay *w) {
+  w->at[0] = v;
+  w->op = I_NOP;
+  for (w->n = 0; w->n < VSH_CHAIN; w->n++) {
+    IrOp op;
+    Ref *term = &w->term[w->n], next = vsh_link(S, w->at[w->n], &op, term, &w->neg[w->n]);
+    /* an if within the way */
+    if (next == REF_NONE && vsh_reached(S, w->at[w->n]) && vsh_merge(S, w->at[w->n]) != REF_NONE)
+      next = vsh_link(S, w->at[w->n], &op, term, &w->neg[w->n]);
+    if (next == REF_NONE || (w->op != I_NOP && op != w->op)) return;
+    w->op = op;
+    w->at[w->n + 1] = next;
+  }
+}
+
+/* The terms of a way's first n operations as one value, made at *at of block
+   b, those with their sign turned negated where turn; what changes nothing,
+   where there is none. */
+static Ref vsh_terms(VShape *S, uint32_t b, uint32_t *at, IrOp op, ValType t, const VShWay *w,
+                     uint32_t n, bool turn) {
+  Ref s = REF_NONE;
+  bool w32 = t == VT_I32 || t == VT_F32;
+  for (uint32_t i = n; i-- > 0;) {
+    Ref x = w->term[i];
+    if (turn && w->neg[i])
+      x = vsh_make(S, b, at, I_SUB, t, vsh_make(S, b, at, I_CONST, t, REF_NONE, REF_NONE, REF_NONE, 0),
+                   x, REF_NONE, 0);
+    s = s == REF_NONE ? x : vsh_make(S, b, at, op, t, s, x, REF_NONE, 0);
+  }
+  if (s != REF_NONE) return s;
+  uint64_t id = op == I_AND ? (w32 ? 0xffffffffu : ~0ull)
+              : op == I_FADD ? (w32 ? 0x80000000u : 0x8000000000000000ull)
+              : op == I_FMUL ? (w32 ? 0x3f800000u : 0x3ff0000000000000ull) : 0;
+  return vsh_make(S, b, at, I_CONST, t, REF_NONE, REF_NONE, REF_NONE, id);
+}
+
+/* 1 where the compare c holds, or where it does not (not), made at *at of
+   block b if it is not there; REF_NONE for a c that is more than a compare */
+static Ref vsh_holds(VShape *S, uint32_t b, uint32_t *at, Ref c, bool not) {
+  IrFunc *f = S->f;
+  const Inst *in = &f->insts[c];
+  IrOp op;
+  switch (in->op) {
+    case I_EQ:  op = I_NE;  break;   case I_NE:  op = I_EQ;  break;
+    case I_LTU: op = I_GEU; break;   case I_GEU: op = I_LTU; break;
+    case I_LTS: op = I_GES; break;   case I_GES: op = I_LTS; break;
+    case I_LEU: op = I_GTU; break;   case I_GTU: op = I_LEU; break;
+    case I_LES: op = I_GTS; break;   case I_GTS: op = I_LES; break;
+    case I_FEQ: op = I_FNE; break;   case I_FNE: op = I_FEQ; break;
+    case I_FLT: case I_FGT: case I_FLE: case I_FGE: op = I_NOP; break;
+    default: return REF_NONE;
+  }
+  if (!not) return c;
+  if (op == I_NOP) return REF_NONE;
+  Ref x = ir_args(f, c)[0], y = ir_args(f, c)[1];
+  return vsh_make(S, b, at, op, VT_I32, x, y, REF_NONE, 0);
+}
+
+/* The carried value v where two ways come to it, a merge's parameter or a
+   select, made one operation of the value both ways start from, which is the
+   answer; REF_NONE where the ways are not such. */
+static Ref vsh_merge(VShape *S, Ref v) {
+  IrFunc *f = S->f;
+  uint32_t j = f->insts[v].block;
+  if (!S->inloop[j] || S->nmade + 6 * VSH_CHAIN > VSH_INSTS || S->nins == VSH_INSTS) return REF_NONE;
+  ValType t = (ValType)f->insts[v].type;
+  /* the condition, what comes where it holds and where not, and the blocks
+     those are made in */
+  Ref cond, x, y;
+  uint32_t xb = j, yb = j, slot = 0;
+  bool sel = f->insts[v].op == I_SELECT && f->insts[v].nargs == 3;
+  if (sel) {
+    const Ref *a = ir_args(f, v);
+    x = a[0]; y = a[1]; cond = a[2];
+  } else {
+    const Block *J = &f->blocks[j];
+    if (f->insts[v].op != I_PARAM || j == S->hb || J->npreds != 2) return REF_NONE;
+    uint32_t p = J->preds[0], q = J->preds[1], top;
+    bool pa = v_is_arm(f, p, j), qa = v_is_arm(f, q, j);
+    if (pa && f->blocks[p].preds[0] == q) top = q;
+    else if (qa && f->blocks[q].preds[0] == p) top = p;
+    else if (pa && qa && f->blocks[p].preds[0] == f->blocks[q].preds[0]) top = f->blocks[p].preds[0];
+    else return REF_NONE;
+    const Block *T = &f->blocks[top];
+    if (T->term != T_BRIF || T->nsuccs != 2 || !S->inloop[top]) return REF_NONE;
+    cond = T->term_arg;
+    xb = T->succs[0].target == j ? top : T->succs[0].target;
+    yb = T->succs[1].target == j ? top : T->succs[1].target;
+    const Edge *ex = iv_edge(f, xb, j), *ey = iv_edge(f, yb, j);
+    if (!ex || !ey || ex->nargs != J->nparams || ey->nargs != J->nparams) return REF_NONE;
+    while (J->params[slot] != v) slot++;
+    x = ex->args[slot]; y = ey->args[slot];
+  }
+  VShWay wx, wy;
+  vsh_way(S, x, &wx);
+  vsh_way(S, y, &wy);
+  /* the first value both ways come by */
+  uint32_t nx = 0, ny = 0;
+  for (;; nx++) {
+    if (nx > wx.n) return REF_NONE;
+    for (ny = 0; ny <= wy.n && wy.at[ny] != wx.at[nx]; ny++) {}
+    if (ny <= wy.n) break;
+  }
+  if (nx + ny == 0) return REF_NONE;
+  /* (the ifs within the ways have made some) */
+  if (S->nmade + 6 * VSH_CHAIN > VSH_INSTS || S->nins == VSH_INSTS) return REF_NONE;
+  IrOp op = nx ? wx.op : wy.op;
+  if (nx && ny && wx.op != wy.op) return REF_NONE;
+  Ref base = wx.at[nx];
+  bool less = true;
+  for (uint32_t i = 0; i < nx; i++) less = less && wx.neg[i];
+  for (uint32_t i = 0; i < ny; i++) less = less && wy.neg[i];
+
+  vsh_keep(S, j);
+  if (!sel) { vsh_keep(S, xb); vsh_keep(S, yb); }
+  uint32_t at = 0;
+  if (sel) while (f->blocks[j].insts[at] != v) at++;
+  uint64_t one;
+  bool x1 = nx == 1 && !ny && is_const(f, wx.term[0], &one) && one == 1;
+  bool y1 = ny == 1 && !nx && is_const(f, wy.term[0], &one) && one == 1;
+  Ref m = op == I_ADD && (x1 || y1) ? vsh_holds(S, j, &at, cond, y1) : REF_NONE;
+  bool counts = m != REF_NONE;
+  if (counts) {
+    if (t == VT_I64) m = vsh_make(S, j, &at, I_EXTENDU, t, m, REF_NONE, REF_NONE, 0);
+  } else {
+    uint32_t xat = sel ? at : f->blocks[xb].ninsts;
+    x = vsh_terms(S, xb, &xat, op, t, &wx, nx, !less);
+    uint32_t yat = sel ? xat : f->blocks[yb].ninsts;
+    y = vsh_terms(S, yb, &yat, op, t, &wy, ny, !less);
+    at = sel ? yat : 0;
+    /* what is extended either way, and nothing the other, is chosen between
+       as narrow as it is */
+    uint16_t ext = 0;
+    if (t == VT_I64 && op != I_AND) {
+      uint16_t ox = f->insts[x].op, oy = f->insts[y].op;
+      uint64_t c;
+      bool x0 = is_const(f, x, &c) && c == 0, y0 = is_const(f, y, &c) && c == 0;
+      bool xe = (ox == I_EXTENDU || ox == I_EXTENDS) && S->inloop[f->insts[x].block];
+      bool ye = (oy == I_EXTENDU || oy == I_EXTENDS) && S->inloop[f->insts[y].block];
+      if ((xe && (y0 || (ye && oy == ox))) || (ye && x0)) ext = xe ? ox : oy;
+      if (ext) {
+        x = x0 ? vsh_make(S, xb, sel ? &at : &xat, I_CONST, VT_I32, REF_NONE, REF_NONE, REF_NONE, 0)
+               : ir_args(f, x)[0];
+        if (!sel) yat = f->blocks[yb].ninsts;
+        y = y0 ? vsh_make(S, yb, sel ? &at : &yat, I_CONST, VT_I32, REF_NONE, REF_NONE, REF_NONE, 0)
+               : ir_args(f, y)[0];
+      }
+    }
+    ValType mt = ext ? VT_I32 : t;
+    if (sel) {
+      m = vsh_make(S, j, &at, I_SELECT, mt, x, y, cond, 0);
+    } else {
+      m = ir_add_param(f, j, mt);
+      S->reach[m] = 0;
+      S->made[S->nmade++] = m;
+      f->blocks[j].params[slot] = m;
+      f->blocks[j].nparams--;
+      iv_edge(f, xb, j)->args[slot] = x;
+      iv_edge(f, yb, j)->args[slot] = y;
+    }
+    if (ext) m = vsh_make(S, j, &at, (IrOp)ext, t, m, REF_NONE, REF_NONE, 0);
+  }
+  if (!sel) {
+    if (counts) {
+      /* the parameter goes, and what the ways hand it */
+      Block *J = &f->blocks[j];
+      Edge *ex = iv_edge(f, xb, j), *ey = iv_edge(f, yb, j);
+      for (uint32_t i = slot + 1; i < J->nparams; i++) {
+        J->params[i - 1] = J->params[i];
+        ex->args[i - 1] = ex->args[i];
+        ey->args[i - 1] = ey->args[i];
+      }
+      J->nparams--; ex->nargs--; ey->nargs--;
+    }
+  }
+  vsh_set(S, v, op == I_ADD && less ? I_SUB : op, base, m, REF_NONE);
+  if (!sel) vsh_put(S, j, at, v);
+  return base;
+}
+
+/* Block b, whose ways x and y lead to j at once or through a block that only
+   computes something, does that itself and goes to j with selects of what the
+   two hand it; false where it is not such an if. */
+static bool vsh_select(VShape *S, uint32_t b, uint32_t latch) {
+  IrFunc *f = S->f;
+  const Block *B = &f->blocks[b];
+  if (B->term != T_BRIF) return false;
+  uint32_t x = B->succs[0].target, y = B->succs[1].target, j;
+  if (x == y || v_is_arm(f, x, y)) j = y;
+  else if (v_is_arm(f, y, x)) j = x;
+  else if (f->blocks[x].nsuccs == 1 && v_is_arm(f, x, f->blocks[x].succs[0].target) &&
+           v_is_arm(f, y, f->blocks[x].succs[0].target))
+    j = f->blocks[x].succs[0].target;
+  else return false;
+  /* (the ways of an if in no other are vectorize_one's: they may read and
+     write as well) */
+  if (j == S->hb || !S->inloop[j] || (x != y && ir_dom_range(f, b, latch))) return false;
+  const uint32_t way[2] = { x == j ? b : x, y == j ? b : y };
+  uint32_t n = f->blocks[j].nparams;
+  if (!n || S->nins + n > VSH_INSTS || S->nmade + n > VSH_INSTS) return false;
+  for (uint32_t q = 0; q < n; q++) {
+    ValType t = (ValType)f->insts[f->blocks[j].params[q]].type;
+    if (t != VT_I32 && t != VT_I64 && t != VT_F32 && t != VT_F64) return false;
+  }
+  const Edge *e[2];
+  for (uint32_t s = 0; s < 2; s++) {
+    e[s] = way[s] == b ? &B->succs[s] : &f->blocks[way[s]].succs[0];
+    if (e[s]->nargs != n) return false;
+    const Block *W = &f->blocks[way[s]];
+    for (uint32_t i = 0; i < W->ninsts && way[s] != b; i++)
+      if (!ir_is_pure(&f->insts[W->insts[i]])) return false;
+  }
+  vsh_keep(S, b);
+  vsh_keep(S, j);
+  for (uint32_t s = 0; s < 2; s++) {
+    if (way[s] == b) continue;
+    vsh_keep(S, way[s]);
+    for (uint32_t i = 0; i < f->blocks[way[s]].ninsts; i++) ifc_append(f, b, f->blocks[way[s]].insts[i]);
+    f->blocks[way[s]].ninsts = 0;
+  }
+  Block *J = &f->blocks[j];
+  uint32_t np = 0;
+  for (uint32_t p = 0; p < J->npreds; p++)
+    if (J->preds[p] != way[0] && J->preds[p] != way[1]) J->preds[np++] = J->preds[p];
+  J->preds[np] = b;
+  J->npreds = np + 1;
+  Ref cond = f->blocks[b].term_arg;
+  for (uint32_t q = 0; q < n; q++) {
+    Ref a0 = e[0]->args[q], a1 = e[1]->args[q], v = f->blocks[j].params[q];
+    if (!np) {
+      vsh_set(S, v, I_SELECT, a0, a1, cond);
+      vsh_put(S, j, q, v);
+    } else {
+      uint32_t at = f->blocks[b].ninsts;
+      v = vsh_make(S, b, &at, I_SELECT, (ValType)f->insts[v].type, a0, a1, cond, 0);
+      /* (what the way was handed is kept, and either edge has room) */
+      e[0]->args[q] = v;
+    }
+  }
+  if (!np) f->blocks[j].nparams = 0;
+  /* the edge to j is the one of either way it was, with what it hands on */
+  Block *W = &f->blocks[b];
+  if (way[0] != b) {
+    Edge t = W->succs[0];
+    W->succs[0] = f->blocks[way[0]].succs[0];
+    f->blocks[way[0]].succs[0] = t;
+  }
+  W->term = T_JUMP;
+  W->term_arg = REF_NONE;
+  W->nsuccs = 1;
+  if (np) return true;
+  W->succs[0].nargs = 0;
+  /* j is b's alone: what it does and where it goes on to is b's, too, so
+     that b is one way of an if around it */
+  J = &f->blocks[j];
+  uint32_t on = J->succs[0].target;
+  if (J->term != T_JUMP || !S->inloop[on] || on == S->hb) return true;
+  vsh_keep(S, on);
+  for (uint32_t i = 0; i < J->ninsts; i++) ifc_append(f, b, J->insts[i]);
+  J->ninsts = 0;
+  Edge t = f->blocks[b].succs[0];
+  f->blocks[b].succs[0] = J->succs[0];
+  J->succs[0] = t;
+  for (uint32_t p = 0; p < f->blocks[on].npreds; p++)
+    if (f->blocks[on].preds[p] == j) f->blocks[on].preds[p] = b;
+  return true;
+}
+
+/* Writes the loop of header hb so, where there is something to write, which
+   is the answer.  inloop holds as many as f has blocks, reach as many as it
+   has instructions and VSH_INSTS more. */
+static bool v_shape(IrFunc *f, uint32_t hb, uint8_t *inloop, uint8_t *reach, bool fre, VShape *S) {
+  S->f = f; S->hb = hb; S->inloop = inloop; S->reach = reach; S->fre = fre;
+  S->nblk = S->nins = S->nmade = 0;
+  const Block *h = &f->blocks[hb];
+  if (!h->nparams || h->nparams > 16 || h->npreds != 2 || h->is_pad) return false;
+  uint32_t latch = f->blocks[h->preds[0]].rpo >= h->rpo ? h->preds[0] : h->preds[1];
+  if (f->blocks[latch].term != T_BRIF || f->blocks[latch].nsuccs != 2) return false;
+  const Edge *back = iv_edge(f, latch, hb);
+  if (!back || back->nargs != h->nparams) return false;
+  S->n = v_loop_blocks(f, hb, latch, S->set, VEC_MAX_BLK);
+  if (!S->n) return false;
+  uint32_t size = 0;
+  for (uint32_t i = 0; i < S->n; i++) {
+    uint32_t b = S->set[i], k = i;
+    const Block *B = &f->blocks[b];
+    if (B->is_pad || (B->term != T_JUMP && B->term != T_BRIF) || B->nsuccs > 2) return false;
+    for (uint32_t p = 0; p < B->npreds && b != hb; p++)
+      if (f->blocks[B->preds[p]].rpo >= B->rpo) return false;
+    if ((size += B->ninsts) > VEC_MAX_BODY) return false;
+    for (; k && f->blocks[S->set[k - 1]].rpo > B->rpo; k--) S->set[k] = S->set[k - 1];
+    S->set[k] = b;
+  }
+  memset(inloop, 0, f->nblocks);
+  for (uint32_t i = 0; i < S->n; i++) inloop[S->set[i]] = 1;
+
+  /* the ifs within others first */
+  for (uint32_t i = S->n; i-- > 0;) vsh_select(S, S->set[i], latch);
+
+  for (uint32_t p = 0; p < f->blocks[hb].nparams; p++) {
+    Ref par = f->blocks[hb].params[p], cur = iv_edge(f, latch, hb)->args[p];
+    ValType t = (ValType)f->insts[par].type;
+    if (cur == par || !(t == VT_I32 || t == VT_I64 || (fre && (t == VT_F32 || t == VT_F64)))) continue;
+    for (uint32_t i = 0; i < S->n; i++) {
+      const Block *B = &f->blocks[S->set[i]];
+      for (uint32_t q = 0; q < B->nparams; q++) {
+        bool r = B->params[q] == par;
+        for (uint32_t k = 0; k < B->npreds && !r && i; k++) {
+          const Edge *e = iv_edge(f, B->preds[k], S->set[i]);
+          r = !e || vsh_reached(S, e->args[q]);
+        }
+        reach[B->params[q]] = r;
+      }
+      for (uint32_t q = 0; q < B->ninsts; q++) {
+        Ref v = B->insts[q];
+        bool r = false;
+        for (uint32_t k = 0; k < f->insts[v].nargs && !r; k++) r = vsh_reached(S, ir_args(f, v)[k]);
+        reach[v] = r;
+      }
+    }
+    while (cur != REF_NONE && cur != par) {
+      IrOp op;
+      Ref term;
+      bool neg;
+      Ref next = vsh_link(S, cur, &op, &term, &neg);
+      cur = next != REF_NONE ? next : vsh_merge(S, cur);
+    }
+  }
+  return S->nblk != 0;
+}
+
+/* vectorize_one of the loop written so, and of the loop as it is where there
+   is nothing to write.  The lists of who reads what are told of the blocks
+   that changes, and of them once more where the loop gets its own shape
+   back; and an ordering after the loop has changed is a whole one. */
+static bool v_loop(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloop, uint32_t *want,
+                   bool exact, bool fre, Readers *rd) {
+  VShape S;
+  bool shaped = v_shape(f, hb, inloop, reach, fre, &S), whole = f->order_whole;
+  if (shaped) f->order_whole = false;
+  for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);
+  bool got = vectorize_one(f, hb, reach, inloop, want, exact, fre, rd);
+  vsh_done(&S, shaped && !got);
+  if (shaped && !got) {
+    f->order_whole = whole;
+    for (uint32_t i = 0; i < S.nblk; i++) readers_note(f, rd, S.blk[i].b);
+  }
+  return got;
+}
+
 static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
   bool changed = false;
   uint32_t norig = f->nblocks;
@@ -28852,10 +29706,16 @@ static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
   for (uint32_t oi = 0; oi < f->norder; oi++) {
     uint32_t hb = f->order[oi];
     if (hb >= norig || done[hb]) continue;
-    if (f->ninsts > rcap) { rcap = f->ninsts; reach = xrealloc(reach, rcap); }
-    if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); }
+#define V_ROOM() do {                                                         \
+    if (f->ninsts + 2 * VSH_INSTS > rcap) {                                   \
+      rcap = f->ninsts + 2 * VSH_INSTS;                                       \
+      reach = xrealloc(reach, rcap);                                          \
+    }                                                                         \
+    if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); } \
+  } while (0)
+    V_ROOM();
     uint32_t want = 0, nh = hb;
-    if (vectorize_one(f, hb, reach, inloop, &want, exact, fre, &rd)) {
+    if (v_loop(f, hb, reach, inloop, &want, exact, fre, &rd)) {
       done[hb] = 1;
       changed = true;
       oi = 0;
@@ -28864,12 +29724,12 @@ static bool pass_vectorize(IrFunc *f, bool exact, bool fre) {
          happens to it next, it is not taken again. */
       done[hb] = 1;
       changed = true;
-      if (f->ninsts > rcap) { rcap = f->ninsts; reach = xrealloc(reach, rcap); }
-      if (f->nblocks > lcap) { lcap = f->nblocks; inloop = xrealloc(inloop, lcap); }
+      V_ROOM();
       uint32_t w2 = 0;
       readers_forget(&rd);
-      vectorize_one(f, nh, reach, inloop, &w2, exact, fre, &rd);
+      v_loop(f, nh, reach, inloop, &w2, exact, fre, &rd);
       oi = 0;
+#undef V_ROOM
     }
   }
   readers_free(&rd);

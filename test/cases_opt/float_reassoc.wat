@@ -1,18 +1,19 @@
 ;; Float sums and products a loop carries round, which -O3's float-reassoc
 ;; takes in another order than wasm's: in vector lanes, each a partial
 ;; result added (multiplied) together at the loop's end, -0 (1) their
-;; start -- sum64, sum32, dot64, dot32, prod64, and negzero, whose -0s
-;; from -0 sum to -0 -- and a chain of three terms onto the sum made the
-;; terms' sum first, then the sum's add (three64, which the vectoriser,
-;; before that, does not take).  Straight-line sums and products take their
-;; deepest term last (chainadd, chainmul).  A difference keeps wasm's order
-;; (diff64, chainsub).  -O2 does none of it.  The values
-;; are small integers and powers of two, so every order gives one answer,
-;; the one worked out by test/gen_floatreassoc.py; a float answer, and an
-;; argument, is given as its bits.
+;; start -- sum64, sum32, dot64, dot32, prod64, three64, and negzero, whose
+;; -0s from -0 sum to -0 -- and, where no vectors are made (-fno-vectorize),
+;; a chain of three terms onto the sum made the terms' sum first, then the
+;; sum's add (three64).  Straight-line sums and products take their deepest
+;; term last (chainadd, chainmul).  A difference keeps wasm's order (diff64,
+;; chainsub).  -O2 does none of it.  The values are small integers and
+;; powers of two, so every order gives one answer, the one worked out by
+;; test/gen_floatreassoc.py; a float answer, and an argument, is given as
+;; its bits.
 ;;
 ;; stats -O2: vectorised=0 reassoc=0
-;; stats -O3: vectorised=6 reassoc=5
+;; stats -O3: vectorised=7 reassoc=9
+;; stats -O3 -fno-vectorize: vectorised=0 reassoc=11
 ;;
 ;; run: sum64 0 => f64:0x0000000000000000
 ;; run: sum64 1 => f64:0xc018000000000000
