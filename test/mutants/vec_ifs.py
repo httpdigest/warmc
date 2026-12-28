@@ -64,6 +64,8 @@ M = {
  'limit_signs': m('  if (sg)\n    v = vemit(f, c->vguard, I_ADD, t, v,', '  if (0)\n    v = vemit(f, c->vguard, I_ADD, t, v,'),
  'limit_top': m('ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 1ull << bits, 0), 0, 0));\n}', 'ir_emit(f, c->vguard, I_CONST, t, NULL, 0, 2ull << bits, 0), 0, 0));\n}'),
  # ---- values that differ from lane to lane
+ 'halves_alike': m('    const bool part = c->half >= 0 && k > lanes;\n', '    const bool part = false;\n'),
+ 'halves_shared': m('(c->memo[i].half < 0 || c->half < 0 || k * c->width > VEC_BYTES ||', '(c->memo[i].half < 0 || c->half < 0 ||'),
  'still_order': m('    for (uint32_t j = 0; j * 2 < k; j++) sub[j] = tuple[j * 2 + p];\n    half[p] = v_still(', '    for (uint32_t j = 0; j * 2 < k; j++) sub[j] = tuple[j * 2 + 1 - p];\n    half[p] = v_still('),
  'still_bits': m('    bits[l * c->width / 8] |= v << (l * c->width % 8 * 8);\n', '    bits[l * c->width / 8] |= v;\n'),
  'still_over': m('    if (!(all = is_const(f, tuple[l % k], &v))) break;\n', '    if (!(all = is_const(f, tuple[l < k ? l : 0], &v))) break;\n'),

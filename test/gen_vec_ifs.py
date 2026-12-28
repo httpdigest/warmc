@@ -391,6 +391,14 @@ def functions():
                [more("u", "add", c(2))], [(0, 36, 0, 0, -1), (0, 9, 44, 0, -1), (1, 20, 25, 0, 1), (1, 5, 0, 0, 3)], v=False,
                stays=vals + places != "vwvw")
 
+    # --- a round that fills a vector, in lanes twice as wide: each half has its own numbers
+    F.loop("round_bytes", "b", ["(i32.store8 %s (i32.shr_u (i32.add (i32.mul (i32.load8_u %s) (i32.const 77)) (i32.const %d)) (i32.const 8)))"
+                                % (at(32768, 4, j), at(1024, 4, j), 37 * j + 11) for j in range(16)], v=False)
+    F.loop("round_halves", "h", ["(i32.store16 %s (i32.shr_u (i32.add (i32.mul (i32.load16_u %s) (i32.const 77)) (i32.const %d)) (i32.const 5)))"
+                                 % (at(32768, 4, 2 * j), at(1024, 4, 2 * j), 3701 * j + 11) for j in range(8)], v=False)
+    F.loop("round_half", "b", ["(i32.store8 %s (i32.shr_u (i32.add (i32.mul (i32.load8_u %s) (i32.const 77)) (i32.const %d)) (i32.const 8)))"
+                               % (at(32768, 3, j), at(1024, 3, j), 37 * j + 11) for j in range(8)], v=False)
+
     # --- no ifs: several terms, and differences
     F.loop("less", "w", more("s", "sub", V))
     F.loop("less_wide", "b", more("s", "sub", V), [(0, 40, 0, 0, 5), (120, 140, 2, 0, 5)])
@@ -451,6 +459,7 @@ HEAD = r""";; Vectorised loops that keep a value with an if (opt.c v_shape, and
 ;;   cond_*      two compares, both or either, their opposites, and values
 ;;               that are no compare; store_* the same for what is written
 ;;   pair_*      two elements a round
+;;   round_*     a round that fills a vector, or half of one
 ;;   less* terms_*
 ;;               no ifs: differences, and several terms for each lane
 ;;   not_*       what is no reduction

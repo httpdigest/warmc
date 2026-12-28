@@ -25431,11 +25431,11 @@ static Ref v_still(VecCtx *c, const Ref *tuple, uint32_t k) {
 static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth) {
   IrFunc *f = c->f;
   for (uint32_t i = 0; i < c->nmemo; i++) {
-    /* the halves' lanes are alike: what one made before the loop serves
-       the other */
+    /* the halves' lanes are alike, unless the tuple fills both: what one
+       made before the loop serves the other */
     if (c->memo[i].n != k || c->memo[i].st != st ||
         (c->memo[i].half != c->half &&
-         (c->memo[i].half < 0 || c->half < 0 ||
+         (c->memo[i].half < 0 || c->half < 0 || k * c->width > VEC_BYTES ||
           f->insts[c->memo[i].val].block != c->vguard)))
       continue;
     bool same = true;
@@ -25497,7 +25497,10 @@ static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dep
   for (uint32_t j = 0; j < k && still; j++)
     still = f->insts[tuple[j]].op == I_CONST || !c->inloop[f->insts[tuple[j]].block];
   if (still) {
-    out = v_still(c, tuple, k);
+    /* (of a tuple that fills both halves, the half's own) */
+    const uint32_t lanes = VEC_BYTES / c->width;
+    const bool part = c->half >= 0 && k > lanes;
+    out = v_still(c, part ? tuple + (uint32_t)c->half * lanes : tuple, part ? lanes : k);
     if (out == REF_NONE) return REF_NONE;
     goto done;
   }
