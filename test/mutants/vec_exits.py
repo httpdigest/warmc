@@ -1,12 +1,12 @@
 """Vector loops with tests in them that leave the loop, a[i]'s bounds check
 or a second end (opt.c v_exit_tests, v_first, v_test_rounds,
-guard_trip_count's limits, v_past, vectorize_one's guard and leftover), and
-the rotation of a loop whose way out goes where other ways do (rotate_one):
-which tests can be counted, how many rounds each lets pass, what is read past
-the loop, and which arrays may be null; and which loops are turned round for it
-(rot_counted).  Killed by test/cases_opt/vec_exits.wat's answers and its count
-of vectorised loops, by rot_shared.wat's of rotated ones, and by the code of
-vec_guards.wat."""
+guard_trip_count's limits, v_past, vectorize_one's guard and leftover): which
+tests can be counted, how many rounds each lets pass, what is read past the
+loop, and which arrays may be null.  Killed by test/cases_opt/vec_exits.wat's
+answers and its count of vectorised loops, by rot_shared.wat's of rotated ones,
+and by the code of vec_guards.wat.
+
+Which loops are turned round for it is in rot_shared.py."""
 O = 'src/opt.c'
 def m(old, new): return (O, [(old, new)])
 SAME = '''        if (o->rel == T.rel && o->base == T.base && o->cf == T.cf && o->of == T.of &&
@@ -72,27 +72,6 @@ M = {
  # ---- a loop's blocks and its ways out
  'out_other': m('        xit[nxit++].stay = xin;\n', '        xit[nxit++].stay = !xin;\n'),
  'into_merge': m('        if (f->blocks[cur].nparams || f->blocks[cur].npreds != 1) VREJ("a test leads into a merge");\n', ''),
- # ---- the rotation
- 'rot_one_way': m('''      esc[nesc] = esc[e];
-      escs[nesc++] = own;
-''', ''),
- 'rot_first_edge': m('        if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);\n',
-                     '        if (f->blocks[q].succs[s].target == tb) { edge_push_arg_at(f, q, s, esc[e]); break; }\n'),
- 'rot_twice': m("      if (have) continue;\n      if (nesc == rot_esc_cap()) { xfree(owner);", "      if (nesc == rot_esc_cap()) { xfree(owner);"),
- # (which loops are turned)
- 'rot_length': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_FIELD_GET;\n'),
- 'rot_field': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_ARRAY_LEN;\n'),
- 'rot_jump': m('owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||', 'owner[q] == NO_OWNER ||'),
- 'rot_cap': m('      if (nesc == rot_esc_cap()) { xfree(owner); RJ("too many values escape"); }\n', ''),
- 'rot_outside': m('      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||', '      if (f->blocks[q].term != T_BRIF ||'),
- 'rot_pad': m('    if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }\n', ''),
- 'rot_flags': m('    f->insts[vmap[src]].flags = fl;\n', '    (void)fl;\n'),
- 'rot_search': m("          !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||\n", ''),
- 'rot_header': m("          !rot_counted(f, hb, h->term_arg, 6))\n", '          0)\n'),
- 'rot_any_param': m('  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n', '  if (in->op == I_PARAM) return true;\n'),
- 'rot_header_param': m('  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n', '  if (in->op == I_PARAM) return in->block == hb;\n'),
- 'rot_any_op': m('    default: return false;\n  }\n  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted(', '    default: break;\n  }\n  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted('),
- 'rot_first_arg': m('  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted(', '  for (uint32_t i = 0; i < 1; i++)\n    if (!rot_counted('),
  # ---- a test against a number there and then
  'soon': m('      if (n < (refs ? VEC_LEAST_REFS : (uint64_t)U)) VREJ("a test leaves before a vector is full");\n', ''),
  'soon_all': m('  return incl ? room / D + 1 : room / D + (room % D != 0);\n}', '  return 0;\n}'),

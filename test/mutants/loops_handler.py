@@ -17,7 +17,8 @@ M = {
  'nest_not': m('  if (warmc_getenv("WARMC_NO_UNROLL_NEST")) return false;\n',
                '  if (f->npads) return false;\n'),
  # (what a turned loop leaves reaches the handler by the way of a call that throws)
- 'turned_unasked': m('        ROT_ESCAPE(b->succs[s].args[j], bi);\n', '        if (!b->succs[s].eh) ROT_ESCAPE(b->succs[s].args[j], bi);\n'),
+ 'turned_unasked': m('    READS_EACH(b, ROT_ESCAPE);\n',
+                      '    Block seen = *b;\n    while (seen.nsuccs && seen.succs[seen.nsuccs - 1].eh) seen.nsuccs--;\n    READS_EACH(&seen, ROT_ESCAPE);\n'),
  'turned_unread': m('          if (b->succs[s2].args[j] == esc[e]) b->succs[s2].args[j] = np;\n',
                     '          if (b->succs[s2].args[j] == esc[e] && !b->succs[s2].eh) b->succs[s2].args[j] = np;\n'),
  'past_eh': m('      if (inloop[t] || (past[t] & bit)) continue;\n', '      if (b->succs[s].eh || inloop[t] || (past[t] & bit)) continue;\n'),

@@ -9,7 +9,8 @@
 ;;   moved moved_dn
 ;;               b[i] = a[i + p], references: one array.copy unless a is b and a
 ;;               round reads what one before it wrote; so the places are asked
-;;               for, not only the arrays
+;;               for, not only the arrays (refs makes such an array: the runtime
+;;               is told of the types whose arrays the module makes)
 ;;   once both   an array that may be none, read and written, and two of them,
 ;;               a[i] += b[i]: each asked for once
 ;;   known       one whose length is read ahead of the loop: there, and no more
@@ -50,6 +51,7 @@
   (type $f32s (array (mut f32)))
   (type $box (struct (field i32)))
   (type $refs (array (mut (ref null $box))))
+  (func (export "refs") (param $n i32) (result i32) (array.len (array.new_default $refs (local.get $n))))
   (func $same_place (export "same_place") (param $a (ref $i32s)) (param $b (ref $i32s)) (param $n i32) (local $i i32)
     (block $x (loop $l
       (br_if $x (i32.ge_u (local.get $i) (array.len (local.get $a))))

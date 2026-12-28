@@ -14,16 +14,16 @@ NEXT = '''      if (next != p && !((in->op == I_ADD || in->op == I_SUB) && ir_ar
         return false;
     }
 '''
-BEFORE = '  if (in->block != hb && owner[in->block] == ROT_NO_OWNER) return true;\n  if (in->op == I_PARAM) return in->block == hb && rot_counter'
+BEFORE = '  if (in->block != hb && rot_owner(f, hb, in->block) == ROT_NO_OWNER) return true;\n  if (in->op == I_PARAM) return in->block == hb && rot_counter'
 PARAM = '  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n'
 READS = '    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n'
-WAY = '''      if (owner[q] == NO_OWNER || f->blocks[q].term != T_BRIF ||
-          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||
-          !rot_counted(f, hb, owner, h->term_arg, 6)) {
+WAY = '''      if (own == ROT_NO_OWNER || f->blocks[q].term != T_BRIF ||
+          !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||
+          !rot_counted(f, hb, h->term_arg, 6))
 '''
-HAVE = 'have |= esc[i] == esc[e] && escs[i] == owner[q];\n'
+HAVE = 'have |= esc[i] == esc[e] && escs[i] == own;\n'
 ADDED = '''      esc[nesc] = esc[e];
-      escs[nesc++] = owner[q];
+      escs[nesc++] = own;
 '''
 PUSH = '        if (f->blocks[q].succs[s].target == tb) edge_push_arg_at(f, q, s, esc[e]);\n'
 OPS = '''    case I_EQ: case I_NE: case I_LTU: case I_LTS: case I_GTU: case I_GTS:
@@ -49,7 +49,7 @@ M = {
  'const_not': m('  if (in->op == I_CONST) return true;\n' + BEFORE, BEFORE),
  'before_not': m(BEFORE, '  if (in->op == I_PARAM) return in->block == hb && rot_counter'),
  'header_as_before': m(BEFORE, BEFORE.replace('in->block != hb && ', '')),
- 'body_as_before': m(BEFORE, BEFORE.replace(' && owner[in->block] == ROT_NO_OWNER', '')),
+ 'body_as_before': m(BEFORE, BEFORE.replace(' && rot_owner(f, hb, in->block) == ROT_NO_OWNER', '')),
  'param_any': m(PARAM, '  if (in->op == I_PARAM) return true;\n'),
  'param_header': m(PARAM, '  if (in->op == I_PARAM) return in->block == hb;\n'),
  'param_block': m(PARAM, '  if (in->op == I_PARAM) return rot_counter(f, hb, v);\n'),
@@ -59,21 +59,21 @@ M = {
  'length_not': m(READS, READS.replace('in->op == I_ARRAY_LEN || ', '')),
  'field_not': m(READS, READS.replace(' || in->op == I_FIELD_GET', '')),
  # ---- the ways into the block past the loop
- 'way_pad': m('    if (t->is_pad) { xfree(owner); RJ("successor is a landing pad"); }\n', ''),
- 'way_header': m('      if (q == hb) continue;\n      if (owner[q] == NO_OWNER', '      if (owner[q] == NO_OWNER'),
- 'way_unowned': m(WAY, WAY.replace('owner[q] == NO_OWNER || ', '')),
- 'way_jump': m(WAY, WAY.replace('f->blocks[q].term != T_BRIF ||\n          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6)',
-                                'f->blocks[q].term == T_BRTABLE ||\n          (f->blocks[q].term == T_BRIF && !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6))')),
+ 'way_pad': m('    if (t->is_pad) RJ_RD("successor is a landing pad");\n', ''),
+ 'way_header': m('      if (q == hb) continue;\n      uint32_t own = rot_owner(f, hb, q);\n', '      uint32_t own = rot_owner(f, hb, q);\n'),
+ 'way_unowned': m(WAY, WAY.replace('own == ROT_NO_OWNER || ', '')),
+ 'way_jump': m(WAY, WAY.replace('f->blocks[q].term != T_BRIF ||\n          !rot_counted(f, hb, f->blocks[q].term_arg, 6)',
+                                'f->blocks[q].term == T_BRTABLE ||\n          (f->blocks[q].term == T_BRIF && !rot_counted(f, hb, f->blocks[q].term_arg, 6))')),
  'way_table': m(WAY, WAY.replace('f->blocks[q].term != T_BRIF', '(f->blocks[q].term != T_BRIF && f->blocks[q].term != T_BRTABLE)')),
- 'way_search': m(WAY, WAY.replace('          !rot_counted(f, hb, owner, f->blocks[q].term_arg, 6) ||\n', '')),
- 'way_from_search': m(WAY, WAY.replace(' ||\n          !rot_counted(f, hb, owner, h->term_arg, 6)', '')),
+ 'way_search': m(WAY, WAY.replace('          !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||\n', '')),
+ 'way_from_search': m(WAY, WAY.replace(' ||\n          !rot_counted(f, hb, h->term_arg, 6)', '')),
  # ---- the values handed on
  'have_never': m(HAVE, 'have |= 0;\n'),
  'have_any_side': m(HAVE, 'have |= esc[i] == esc[e];\n'),
- 'have_any_value': m(HAVE, 'have |= escs[i] == owner[q];\n'),
- 'cap_not': m('      if (nesc == rot_esc_cap()) { xfree(owner); RJ("too many values escape"); }\n', ''),
+ 'have_any_value': m(HAVE, 'have |= escs[i] == own;\n'),
+ 'cap_not': m('      if (nesc == rot_esc_cap()) RJ_RD("too many values escape");\n', ''),
  'added_not': m(ADDED, ''),
- 'added_side': m(ADDED, ADDED.replace('owner[q]', 'escs[e]')),
+ 'added_side': m(ADDED, ADDED.replace('= own', '= escs[e]')),
  'pushed_header': m(PUSH, PUSH.replace('.target == tb)', '.target == tb && q == hb)')),
  'pushed_others': m(PUSH, PUSH.replace('.target == tb)', '.target == tb && q != hb)')),
  'pushed_one_edge': m(PUSH, PUSH.replace(') edge_push_arg_at(f, q, s, esc[e]);', ') { edge_push_arg_at(f, q, s, esc[e]); break; }')),

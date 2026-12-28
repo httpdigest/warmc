@@ -1,8 +1,7 @@
 """Vector loops over arrays and loops that only move references (opt.c
 v_plain_elem, v_elem_index, v_goes_with, v_loads_lead, vectorize_one's guard;
-the effects a vector store to an array has; I_ELEM_PTR), and the rotation of
-a loop whose header reads a length (rotate_one): which accesses go in one
-group, which element each starts at, what may overlap and when that is no
+the effects a vector store to an array has; I_ELEM_PTR): which accesses go in
+one group, which element each starts at, what may overlap and when that is no
 harm, what a condition's array has to hold, and when a loop is one array.copy
 or array.fill, with the runtime's own loops for these (rt.c arr_fill,
 ref_move) and what it shows the collector of the references they move
@@ -94,9 +93,6 @@ M = {
  # ---- what a vector store to an array does
  'effect_loop': m('          if (f->insts[v].imm2 & VMEM_ELEMS) { lf->gc_array_clobber = true; break; }\n', '          if (f->insts[v].imm2 & VMEM_ELEMS) break;\n'),
  'effect_reads': m('  return in->op == I_ARRAY_OP || (in->op == I_VSTORE && (in->imm2 & VMEM_ELEMS));\n', '  return in->op == I_ARRAY_OP;\n'),
- # ---- a header that reads a length or a field
- 'rot_length': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_FIELD_GET;\n'),
- 'rot_field': m('    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n', '    bool reads = in->op == I_ARRAY_LEN;\n'),
  # ---- references moved
  'refs_more': m('    if ((!copies && !fills) || acc[0].spec || Q->spec || niv != np)\n', '    if ((!copies && !fills) || acc[0].spec || Q->spec)\n'),
  'refs_cond': m('    if ((!copies && !fills) || acc[0].spec || Q->spec || niv != np)\n', '    if ((!copies && !fills) || niv != np)\n'),

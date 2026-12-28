@@ -20,7 +20,7 @@
 ;;   thrown    a call behind the loop that stays one, to a handler that reads what
 ;;             the loop has come to and that nothing else leads to
 ;;
-;; stats -O2: bce_versioned=4 unswitched=2 vectorised=10
+;; stats -O2: bce_versioned=4 unswitched=2 vectorised=12
 ;; flags: WARMC_GC_STRESS=1 -O2
 ;; shape: nest \smadd\s=15
 ;; run: behind 0 9 0 => i64:1000006000009000
