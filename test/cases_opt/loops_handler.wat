@@ -1,0 +1,191 @@
+;; Loops in functions that have a handler, none in the loop: they get what any
+;; other gets (opt.c pass_bce_version, pass_unswitch, pass_unroll_nest), and what
+;; their copies count and add up reaches the handler as well as what lies behind.
+;;
+;;   behind    a call behind the loop throws, past a copy without bounds checks
+;;   around    one ahead of it and one behind, to one handler
+;;   either    a test of a value from outside the loop: a loop for either way
+;;   nest      three rounds of a loop of up to 15 in every round of a third: the
+;;             three laid out one after the other
+;;   inside    the call in the loop: that one stays as it is
+;;
+;; stats -O2: bce_versioned=3 unswitched=1
+;; shape: nest \smadd\s=15
+;; run: behind 0 9 0 => i64:1000006000009000
+;; run: behind 0 9 1 => i64:7000042000063
+;; run: behind 0 9 -7 => i64:7000042000063
+;; run: behind 1 9 1 => i64:1001127515373537
+;; run: behind 1 9 2 => i64:7121551364591
+;; run: behind 1 9 -7 => i64:7121551364591
+;; run: behind 9 9 9 => i64:1011557750664157
+;; run: behind 9 9 10 => i64:9551738655139
+;; run: behind 9 9 -7 => i64:9551738655139
+;; run: behind 70 90 70 => i64:1176327113970825
+;; run: behind 70 90 71 => i64:113320735961258
+;; run: behind 70 90 -7 => i64:113320735961258
+;; run: behind 90 90 90 => i64:1263157384460875
+;; run: behind 90 90 91 => i64:180150886451128
+;; run: behind 90 90 -7 => i64:180150886451128
+;; run: behind 91 90 91 => trap: out of bounds array access
+;; run: behind 91 90 92 => trap: out of bounds array access
+;; run: behind 91 90 -7 => trap: out of bounds array access
+;; run: behind 5 -1 5 => trap: null reference
+;; run: behind 5 -1 6 => trap: null reference
+;; run: behind 5 -1 -7 => trap: null reference
+;; run: behind 0 -1 0 => i64:1000006000009000
+;; run: behind 0 -1 1 => i64:7000042000063
+;; run: behind 0 -1 -7 => i64:7000042000063
+;; run: behind 20 3 20 => trap: out of bounds array access
+;; run: behind 20 3 21 => trap: out of bounds array access
+;; run: behind 20 3 -7 => trap: out of bounds array access
+;; run: around 0 9 0 => i64:1000006005009015
+;; run: around 0 9 1 => i64:1001168018495045
+;; run: around 0 9 -7 => i64:7000050000087
+;; run: around 1 9 1 => i64:1001006011009024
+;; run: around 1 9 2 => i64:1002168024495055
+;; run: around 1 9 -7 => i64:7000050000088
+;; run: around 9 9 9 => i64:1009006059009096
+;; run: around 9 9 10 => i64:1010168078495153
+;; run: around 9 9 -7 => i64:7000050000096
+;; run: around 70 90 70 => i64:1070006425009645
+;; run: around 70 90 71 => i64:1071168444495763
+;; run: around 70 90 -7 => i64:7000050000157
+;; run: around 90 90 90 => i64:1090006545009825
+;; run: around 90 90 91 => i64:1091168564495963
+;; run: around 90 90 -7 => i64:7000050000177
+;; run: around 91 90 91 => i64:1091006551009834
+;; run: around 91 90 92 => trap: out of bounds array access
+;; run: around 91 90 -7 => trap: out of bounds array access
+;; run: around 5 -1 5 => i64:1005006035009060
+;; run: around 5 -1 6 => trap: null reference
+;; run: around 5 -1 -7 => trap: null reference
+;; run: around 0 -1 0 => i64:1000006005009015
+;; run: around 0 -1 1 => trap: null reference
+;; run: around 0 -1 -7 => trap: null reference
+;; run: around 20 3 20 => i64:1020006125009195
+;; run: around 20 3 21 => trap: out of bounds array access
+;; run: around 20 3 -7 => trap: out of bounds array access
+;; run: either 1 0 1 => i64:1001006006009010
+;; run: either 1 0 -7 => i64:7000042000064
+;; run: either 1 1 1 => i64:1001006006009010
+;; run: either 1 1 -7 => i64:7000042000064
+;; run: either 2 0 2 => i64:1002006012009020
+;; run: either 2 0 -7 => i64:7000042000065
+;; run: either 2 1 2 => i64:1002006013009023
+;; run: either 2 1 -7 => i64:7000043000068
+;; run: either 9 0 9 => i64:1009006054009090
+;; run: either 9 0 -7 => i64:7000042000072
+;; run: either 9 1 9 => i64:1015059516169422
+;; run: either 9 1 -7 => i64:13053504160404
+;; run: either 70 0 70 => i64:1070006420009700
+;; run: either 70 0 -7 => i64:7000042000133
+;; run: either 70 1 70 => i64:1298464528381969
+;; run: either 70 1 -7 => i64:235458150372402
+;; run: nest 1 1 => i64:1001006970011902
+;; run: nest 1 -7 => i64:7001006002956
+;; run: nest 2 2 => i64:4817344815991094
+;; run: nest 2 -7 => i64:3822338845982139
+;; run: nest 13 13 => i64:3232868683576968
+;; run: nest 13 -7 => i64:2226862647567914
+;; run: nest 16 16 => i64:1868260044763321
+;; run: nest 16 -7 => i64:859253990754240
+;; run: inside 9 9 0 => i64:1000127509373527
+;; run: inside 9 9 5 => i64:1006342633018847
+;; run: inside 9 9 69 => i64:9551738655139
+;; run: inside 9 9 -7 => i64:9551738655139
+;; run: inside 70 90 0 => i64:1000127509373527
+;; run: inside 70 90 5 => i64:1006342633018847
+;; run: inside 70 90 69 => i64:1175327107970815
+;; run: inside 70 90 -7 => i64:113320735961258
+;; run: inside 91 90 0 => i64:1000127509373527
+;; run: inside 91 90 5 => i64:1006342633018847
+;; run: inside 91 90 69 => i64:1175327107970815
+;; run: inside 91 90 -7 => trap: out of bounds array access
+;; run: inside 5 -1 0 => trap: null reference
+;; run: inside 5 -1 5 => trap: null reference
+;; run: inside 5 -1 69 => trap: null reference
+;; run: inside 5 -1 -7 => trap: null reference
+(module
+  (type $ints (array (mut i32)))
+  (tag $out (param i32))
+  (memory 1)
+  (func $ints (param $n i32) (result (ref null $ints)) (local $a (ref null $ints)) (local $i i32)
+    (if (i32.eq (local.get $n) (i32.const -1)) (then (return (ref.null $ints))))
+    (local.set $a (array.new_default $ints (local.get $n)))
+    (block $x (loop $l
+      (br_if $x (i32.ge_u (local.get $i) (local.get $n)))
+      (array.set $ints (local.get $a) (local.get $i) (i32.mul (i32.add (local.get $i) (i32.const 3)) (i32.const 40503)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $a))
+  (func $may (param $x i32) (param $k i32)
+    (if (i32.eq (local.get $x) (local.get $k)) (then (throw $out (i32.add (local.get $x) (i32.const 1000))))))
+  (func $two (param $a i32) (param $b i32) (param $c i32) (result i64)
+    (i64.add (i64.mul (i64.add (i64.mul (i64.extend_i32_u (local.get $a)) (i64.const 1000003)) (i64.extend_i32_u (local.get $b))) (i64.const 1000003)) (i64.extend_i32_u (local.get $c))))
+
+  (func $behind (param $a (ref null $ints)) (param $n i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (block $x (loop $l
+          (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
+          (local.set $s (i32.add (local.get $s) (array.get $ints (local.get $a) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $l)))
+        (call $may (local.get $n) (local.get $k)))
+      (i32.const 7)) (local.get $s) (local.get $i)))
+  (func (export "behind") (param $n i32) (param $la i32) (param $k i32) (result i64)
+    (call $behind (call $ints (local.get $la)) (local.get $n) (local.get $k)))
+
+  (func $around (param $a (ref null $ints)) (param $n i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (local.set $s (i32.const 5))
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (call $may (local.get $n) (local.get $k))
+        (local.set $s (i32.const 6))
+        (block $x (loop $l
+          (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
+          (array.set $ints (local.get $a) (local.get $i) (i32.add (array.get $ints (local.get $a) (local.get $i)) (local.get $s)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $l)))
+        (local.set $s (array.get $ints (local.get $a) (i32.const 1)))
+        (call $may (i32.add (local.get $n) (i32.const 1)) (local.get $k))
+        (local.set $s (i32.const 8)))
+      (i32.const 7)) (local.get $s) (local.get $i)))
+  (func (export "around") (param $n i32) (param $la i32) (param $k i32) (result i64)
+    (call $around (call $ints (local.get $la)) (local.get $n) (local.get $k)))
+
+  (func (export "either") (param $n i32) (param $z i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (loop $l
+          (if (local.get $z)
+            (then (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 9)) (local.get $i))))
+            (else (local.set $s (i32.xor (i32.mul (local.get $s) (i32.const 5)) (i32.load (i32.shl (local.get $i) (i32.const 2)))))
+                  (i32.store offset=4 (i32.shl (local.get $i) (i32.const 2)) (local.get $s))))
+          (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+        (call $may (local.get $n) (local.get $k)))
+      (i32.const 7)) (local.get $s) (local.get $i)))
+
+  (func $nest (export "nest") (param $n i32) (param $k i32) (result i64) (local $i i32) (local $j i32) (local $s i32) (local $r i32)
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+       (loop $r
+        (local.set $i (i32.const 0))
+        (loop $o
+          (local.set $j (i32.const 0))
+          (loop $l
+            (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 31)) (i32.xor (local.get $n) (i32.add (local.get $i) (local.get $j)))))
+            (br_if $l (i32.lt_u (local.tee $j (i32.add (local.get $j) (i32.const 1))) (i32.and (local.get $n) (i32.const 15)))))
+          (br_if $o (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3))))
+        (br_if $r (i32.lt_u (local.tee $r (i32.add (local.get $r) (i32.const 1))) (local.get $n))))
+        (call $may (local.get $n) (local.get $k)))
+      (i32.const 7)) (local.get $s) (local.get $j)))
+
+  (func $inside (param $a (ref null $ints)) (param $n i32) (param $k i32) (result i64) (local $i i32) (local $s i32)
+    (call $two (block $h (result i32) (try_table (catch $out $h)
+        (block $x (loop $l
+          (br_if $x (i32.ge_s (local.get $i) (local.get $n)))
+          (local.set $s (i32.add (local.get $s) (array.get $ints (local.get $a) (local.get $i))))
+          (call $may (local.get $i) (local.get $k))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $l))))
+      (i32.const 7)) (local.get $s) (local.get $i)))
+  (func (export "inside") (param $n i32) (param $la i32) (param $k i32) (result i64)
+    (call $inside (call $ints (local.get $la)) (local.get $n) (local.get $k)))
+)

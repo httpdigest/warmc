@@ -14775,7 +14775,7 @@ static bool us_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack, ui
 }
 
 static bool pass_unswitch(IrFunc *f) {
-  if (f->npads || warmc_getenv("WARMC_NO_UNSWITCH")) return false;
+  if (warmc_getenv("WARMC_NO_UNSWITCH")) return false;
   {
     /* (debugging: WARMC_US_FUNCS=LO-HI, the functions by index it takes) */
     const char *r = warmc_getenv("WARMC_US_FUNCS");
@@ -18109,7 +18109,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
 
 #define BV_LOOPS 16
 static bool pass_bce_version(IrFunc *f) {
-  if (warmc_getenv("WARMC_NO_BCE_VERSION") || f->npads) return false;
+  if (warmc_getenv("WARMC_NO_BCE_VERSION")) return false;
   bool changed = false;
   for (int n = 0; n < BV_LOOPS; n++) {
     uint8_t *inloop = xmalloc(f->nblocks);
@@ -29524,7 +29524,7 @@ static bool unroll_nest_one(IrFunc *f, uint32_t hb) {
 }
 
 static bool pass_unroll_nest(IrFunc *f) {
-  if (f->npads || warmc_getenv("WARMC_NO_UNROLL_NEST")) return false;
+  if (warmc_getenv("WARMC_NO_UNROLL_NEST")) return false;
   bool changed = false;
   /* one loop per round: the rest of the orders, depths and preds are stale */
   for (uint32_t oi = 0; oi < f->norder; oi++)
