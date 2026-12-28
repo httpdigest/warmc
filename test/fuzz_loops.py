@@ -22,7 +22,10 @@ instruction.  A module is made of
     differences, searches, table lookups, interleaving, pairs read and
     written in any order, prefix sums, constants of sixteen bytes picked by
     a test and stored.  Half of the functions on whole numbers are plain:
-    one element type, and only what vectors can do;
+    one element type, and only what vectors can do.  Some leave early by
+    their counter, as a bounds check does, some loops over references only
+    move them, and some functions have a handler around their loops, for a
+    call beside them that throws;
   * accesses that leave the memory or the array at some round, in a share of
     them;
   * `state`, a hash of all there is in memory, arrays and globals.
@@ -109,6 +112,7 @@ class Module:
         self.steps = 1                          # how often a loop may step by more than one
         self.turn = None                        # (start, step) of a loop that steps by a power of two
         self.long = False                       # the loop's counter is an i64
+        self.throws = False                     # a function has a handler
 
     def p(self, q):
         return self.r.random() < q
@@ -118,12 +122,12 @@ class Module:
 
     # ---- where an access goes
 
-    def place(self, f, load):
-        """an array or a stretch of memory the function f reads or writes: a
-        dict that elem and put take"""
+    def place(self, f, load, e=None):
+        """an array or a stretch of memory the function f reads or writes, of
+        elements e if it matters: a dict that elem and put take"""
         r = self.r
         if self.gc:
-            e = r.choice(ARRS + ("ref",) * 2) if self.p(.7) or not f["types"] else r.choice(f["types"])
+            e = e or (r.choice(ARRS + ("ref",) * 2) if self.p(.7) or not f["types"] else r.choice(f["types"]))
             f["types"].append(e)
             a = ("r" if e == "ref" else ELEMS[e][4]) + str(r.randrange(2))
             if a not in self.arrs:
@@ -423,6 +427,47 @@ class Module:
     def st_exit(self, f):
         return ["(br_if $%s %s)" % (f["exit"], self.cond(f, 1))]
 
+    def st_limit(self, f):
+        """a way out by the counter: a bounds check, a second end"""
+        r = self.r
+        i = f["i"]
+        x = r.choice((i,) * 5 + ("(i32.add %s (i32.const %d))" % (i, r.choice((1, 2, 3, -1, -4))),
+                                 "(i32.shl %s (i32.const %d))" % (i, r.choice((1, 2))),
+                                 "(i32.sub (local.get $n) %s)" % i,
+                                 "(i32.add %s (i32.and (local.get $k) (i32.const 31)))" % i))
+        if self.gc and self.p(.7):
+            m = r.choice(f["src"]) if f["src"] and self.p(.5) else self.place(f, True)
+            y = "(array.len %s)" % m["v"]
+        else:
+            y = r.choice(("(i32.const %d)" % r.choice((0, 2, 3, 4, 15, 16, 17, 40, 60, 100)), "(local.get $k)",
+                          "(i32.and (local.get $k) (i32.const 127))", "(i32.shr_u (local.get $n) (i32.const 1))"))
+        op = r.choice(("ge_s", "ge_u", "ge_u", "gt_s", "gt_u", "eq") * 2 + ("lt_s", "lt_u", "le_s", "ne"))
+        c = "(i32.%s %s %s)" % (op, x, y)
+        if self.p(.3):                          # the other side first
+            c = "(i32.%s %s %s)" % ({"g": "l", "l": "g"}.get(op[0], op[0]) + op[1:], y, x)
+        if self.p(.2):
+            c = "(i32.or (i32.lt_s %s (i32.const 0)) %s)" % (i, c)
+        w = r.random()
+        if w < .7:
+            return ["(br_if $%s %s)" % (f["exit"], c)]
+        return ["(if %s (then %s))" % (c, "(return (i64.extend_i32_s %s))" % i if w < .9 else "(unreachable)")]
+
+    def moves(self, f):
+        """references moved and nothing else: a shift, a copy, a fill"""
+        r = self.r
+        d = self.place(f, False, "ref")
+        a = d if self.p(.6) else self.place(f, True, "ref")
+        v = "(array.get $r %s)" % self.where(a, (f["i"], r.choice((0, 1, 1, 1, -1, 2, 5, 30, -30))))
+        w = r.random()
+        if w < .15:
+            v = "(ref.null $box)"
+        elif w < .3:
+            v = "(ref.cast (ref null $box) %s)" % v
+        elif w < .35:
+            v = "(ref.as_non_null %s)" % v
+        s = ["(array.set $r %s %s)" % (self.where(d, (f["i"], r.choice((0, 0, 0, 0, 1, 7)))), v)]
+        return self.st_limit(f) + s if self.p(.4) else s
+
     def st_global(self, f):
         t = self.r.choice(("i32", "i64"))
         return ["(global.set $g%s (%s.%s (global.get $g%s) %s))" % (
@@ -550,7 +595,11 @@ class Module:
         return s + ["(local.set $%s %s)" % (v, w), "(v128.store %s (local.get $%s))" % (self.where(d, (f["i"], 0)), v)]
 
     def body(self, f):
+        if self.gc and self.p(.2):
+            return self.moves(f)
         s = []
+        while self.p(.15):
+            s += self.st_limit(f)
         for _ in range(self.r.choice((1, 1, 1, 2, 2, 3, 4))):
             s += self.r.choices((self.st_known, self.st_store, self.st_reduce, self.st_if, self.st_carry,
                                  self.st_exit, self.st_global, self.st_sixteen),
@@ -677,6 +726,18 @@ class Module:
         if self.kind == "int" and self.p(.25):  # behind the loops, where no pass takes a constant out
             f["i"], f["src"] = "(i32.and (local.get $k) (i32.const 15))", []
             text += "\n    " + "\n    ".join(self.st_sixteen(f))
+        if self.p(.15):                         # and a handler around it all, for a call ahead of it or behind it
+            i = LONG if self.long else "(local.get $i)"
+            may = ["(call $may %s)" % r.choice(("(local.get $k)", i)) if self.p(q) else "" for q in (.4, .8)]
+            text = """(local.set $caught (block $h (result i32)
+    (try_table (catch $out $h)
+      %s
+    %s
+      %s)
+    (i32.const 1)))""" % (may[0], text, may[1])
+            f["locals"]["caught"] = "i32"
+            f["out"].append(("caught", "i32"))
+            self.throws = True
         out = "(local.get $i)" if self.long else "(i64.extend_i32_u (local.get $i))"
         self.long = False
         for v, t in f["out"]:
@@ -745,6 +806,10 @@ class Module:
             out.append("  (memory i64 1 1)")
         else:
             out.append("  (memory 1 1)" + " (memory $m1 1 1)" * (self.mems > 1))
+        if self.throws:
+            out.append("""  (tag $out (param i32))
+  (func $may (param $x i32)
+    (if (i32.eq (i32.and (local.get $x) (i32.const 3)) (i32.const 1)) (then (throw $out (local.get $x)))))""")
         out.append("  (global $g32 (mut i32) (i32.const 1)) (global $g64 (mut i64) (i64.const 2))")
         out.append("  (global $x (mut i32) (i32.const %d))" % self.r.randrange(1, 1 << 30))
         for a in sorted(self.arrs):
@@ -772,6 +837,9 @@ class Module:
     (select (i64.reinterpret_f64 (local.get $v)) (i64.const 0x7ff8000000000000) (f64.eq (local.get $v) (local.get $v))))
   (func $mix (param $h i64) (param $v i64) (result i64)
     (i64.mul (i64.xor (i64.rotl (local.get $h) (i64.const 5)) (local.get $v)) (i64.const 0x9e3779b97f4a7c15)))""")
+        if self.gc:
+            out.append("""  (func $hr (param $b (ref null $box)) (result i64)
+    (if (result i64) (ref.is_null (local.get $b)) (then (i64.const -1)) (else (i64.extend_i32_u (struct.get $box $v (local.get $b))))))""")
         init, hash_ = [], []
         if self.gc:
             for a in sorted(self.arrs):
@@ -787,7 +855,7 @@ class Module:
                             "      (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l)))" % (a, t, n, n, t, a, v))
                 g = "(array.get%s $%s (global.get $%s) (local.get $i))" % ("_u" if t in "bh" else "", t, a)
                 g = {"l": "%s", "f": "(call $hf (f64.promote_f32 %s))", "d": "(call $hf %s)",
-                     "r": "(i64.extend_i32_u (struct.get $box $v %s))"}.get(t, "(i64.extend_i32_u %s)") % g
+                     "r": "(call $hr %s)"}.get(t, "(i64.extend_i32_u %s)") % g
                 hash_.append("(local.set $i (i32.const 0))\n"
                              "    (block $d (loop $l (br_if $d (i32.ge_u (local.get $i) (i32.const %d)))\n"
                              "      (local.set $h (call $mix (local.get $h) %s))\n"
@@ -875,12 +943,12 @@ class Loops(fuzzrun.Runner):
             for j, (e, n, k) in enumerate(calls):
                 inv = '(invoke $I%d "e%d" (i32.const %d) (i32.const %d))' % (i, e, n, k)
                 got, state = ws[2 * j], ws[2 * j + 1]
-                w.append('(assert_trap %s "%s")' % (inv, got[6:]) if got.startswith("trap: ") else
+                w.append('(assert_trap %s "%s")' % (inv, got[6:].removesuffix(" executed")) if got.startswith("trap: ") else
                          "(assert_return %s (i64.const %s))" % (inv, got[4:]))
                 w.append('(assert_return (invoke $I%d "state") (i64.const %s))' % (i, state[4:]))
         with open(wast, "w") as fh:
             fh.write("\n".join(w) + "\n")
-        q = self.wasmtime(["wast", "-W", "gc=y,function-references=y,multi-memory=y,memory64=y", wast])
+        q = self.wasmtime(["wast", "-W", "gc=y,function-references=y,exceptions=y,multi-memory=y,memory64=y", wast])
         if q and q.returncode:
             raise Wrong(REFERENCE + " is not wasmtime's", q.stderr.strip()[:600])
 
