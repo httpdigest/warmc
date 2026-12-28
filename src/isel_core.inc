@@ -128,6 +128,7 @@ typedef struct {
   uint32_t csa_consumed;
   GcSite *gcsites; uint32_t ngcsites, cap_gcsites;
   uint32_t *gcroots; uint32_t ngcroots, cap_gcroots;
+  uint32_t *gcroot_at, gcroot_site;   /* add_gcroot */
   uint32_t cur_block;
   /* the block emitted after it, the one whose only way in may be its end
      (emit_block) */
@@ -902,10 +903,18 @@ static void note_site(Isel *s) {
   site->n = n;
 }
 
-/* One more root of the site whose first is FIRST, unless it is there */
-static void add_gcroot(Isel *s, uint32_t first, uint32_t entry) {
-  for (uint32_t j = first; j < s->ngcroots; j++)
-    if (s->gcroots[j] == entry) return;
+/* One more root of the safepoint being noted, the gcroot_site-th, unless
+   it is there: gcroot_at says of each place a root can be in, a register a
+   callee preserves or a slot, which safepoint named it last.  (Looking
+   through the site's list instead costs the square of what lives across
+   it, at each site: four seconds for 4000 arrays made one after the other
+   and read at the end.) */
+enum { GCROOT_AT_SLOTS = 32 };
+static void add_gcroot(Isel *s, uint32_t entry) {
+  uint32_t at = entry & 1 ? GCROOT_AT_SLOTS + ((entry >> 1) - s->slots_off) / 8 : entry >> 1;
+  if (!s->gcroot_at) s->gcroot_at = xcalloc(GCROOT_AT_SLOTS + s->nslots, sizeof(uint32_t));
+  if (s->gcroot_at[at] == s->gcroot_site) return;
+  s->gcroot_at[at] = s->gcroot_site;
   if (s->ngcroots == s->cap_gcroots) {
     s->cap_gcroots = s->cap_gcroots ? s->cap_gcroots * 2 : 16;
     s->gcroots = xrealloc(s->gcroots, s->cap_gcroots * sizeof(uint32_t));
@@ -917,6 +926,7 @@ static void note_safepoint(Isel *s, Ref v) {
   if (!s->sp_n) return;
   IrFunc *f = s->f;
   uint32_t first = s->ngcroots;
+  s->gcroot_site++;
   /* What a handler of this call takes is in its slots since before the call
      (emit_eh_stores), and not among what lives across it, which is what the
      call's own way on reads. */
@@ -931,7 +941,7 @@ static void note_safepoint(Isel *s, Ref v) {
         if (!IS_SLOT(l))
           warmc_fatal("internal: a reference a handler in %s takes is in register %d",
                       f->m->funcs[f->func_index].sym, l);
-        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));
+        add_gcroot(s, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));
       }
     }
   }
@@ -966,7 +976,7 @@ static void note_safepoint(Isel *s, Ref v) {
                     f->m->funcs[f->func_index].sym, l);
       entry = GCROOT_REG((uint32_t)ci);
     }
-    add_gcroot(s, first, entry);
+    add_gcroot(s, entry);
   }
 
   if (s->ngcroots == first) return;

@@ -37,6 +37,9 @@ of them does:
 
   array    20000 writes of one array at a value plus as many constants: what
            each says of the index of the next (opt.c rp_facts)
+  arrays   10000 arrays, all of them live while 1200 more are made: the
+           collector's list of roots at each (isel_core.inc add_gcroot,
+           module_data.c sort_roots)
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -319,10 +322,36 @@ def array():
     return [f], [("array", (x,), model(x)) for x in (0, 1, size - n, size - n + 1, -1)]
 
 
+def arrays():
+    n, calls, short, size = 10000, 1200, 8, 9000
+    f = ('  (type $B (array (mut (ref null $A))))\n'
+         '  (func (export "arrays") (param $x i32) (result i32) (local $s i32) (local $i i32) (local $b (ref null $B))%s\n'
+         % "".join(" (local $a%d (ref null $A))" % k for k in range(n)) +
+         "    (local.set $b (array.new_default $B (i32.const %d)))\n    (loop $l\n"
+         "      (array.set $B (local.get $b) (local.get $i)\n"
+         "        (array.new $A (i32.add (local.get $x) (local.get $i)) (i32.const %d)))\n"
+         "      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const %d))))\n"
+         % (n, short, n) +
+         "".join("    (local.set $a%d (array.get $B (local.get $b) (i32.const %d)))\n" % (k, k) for k in range(n)) +
+         "".join("    (array.set $B (local.get $b) (i32.const %d)"
+                 " (array.new $A (i32.add (local.get $x) (i32.const %d)) (i32.const %d)))\n" % (k % 4, k, size)
+                 for k in range(calls)) +
+         "".join("    (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 3))"
+                 " (array.get $A (local.get $a%d) (local.get $x))))\n" % k for k in range(n)) +
+         "    (local.get $s))\n")
+
+    def model(x):
+        s = 0
+        for k in range(n):
+            s = sx(s * 3 + x + k, 32)
+        return s if 0 <= x < short else ARRAY_TRAP
+    return [f], [("arrays", (x,), model(x)) for x in (0, 3, short - 1, short, -1)]
+
+
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
-    "array": array,
+    "array": array, "arrays": arrays,
 }
 
 

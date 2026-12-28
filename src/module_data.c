@@ -764,7 +764,16 @@ static bool rr_record(const RoTmp *pool, uint32_t first, uint32_t n,
   return true;
 }
 
-static void sort_u32(uint32_t *a, uint32_t n) {
+static int root_cmp(const void *a, const void *b) {
+  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+  return (x > y) - (x < y);
+}
+
+/* One safepoint's roots by place, each there once.  Few, nearly always;
+   but as many as a function keeps references in, at every call it makes
+   meanwhile, and those by a sort that does not take their square. */
+static void sort_roots(uint32_t *a, uint32_t n) {
+  if (n > 32) { qsort(a, n, sizeof *a, root_cmp); return; }
   for (uint32_t i = 1; i < n; i++) {
     uint32_t v = a[i], j = i;
     while (j && a[j - 1] > v) { a[j] = a[j - 1]; j--; }
@@ -1466,7 +1475,7 @@ void codegen_emit_module_data(Module *m, ObjBuilder *o) {
       if (!n) continue;
       if (n > run_cap) { run_cap = n; run = xrealloc(run, run_cap * 4); }
       memcpy(run, u->gcroots + u->gcsites[k].first, n * 4);
-      sort_u32(run, n);
+      sort_roots(run, n);
       site_first[i][k] = root_run_intern(&pool, run, n);
     }
   }

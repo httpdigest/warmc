@@ -2070,7 +2070,7 @@ give_up:
   xfree(s->vpool);
   xfree(s->folded); xfree(s->uses); xfree(s->bfx); xfree(s->pinned);
   xfree(s->sites); xfree(s->clauses);
-  xfree(s->gcsites); xfree(s->gcroots);
+  xfree(s->gcsites); xfree(s->gcroots); xfree(s->gcroot_at);
   xfree(s->sp_first); xfree(s->sp_n); xfree(s->sp_vals);
   xfree(s->csa_slot); xfree(s->csa_on);
   xfree(s->csa_first); xfree(s->csa_n); xfree(s->csa_vals);

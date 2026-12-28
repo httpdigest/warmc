@@ -44,6 +44,8 @@ M = {
  'array_up_once': m('      while (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;\n',
                     '      if (up >= 0 && !dominates(f, p->fs[up].blk, q->blk)) up = p->fs[up].next;\n', O),
  'array_start': m('  return q->blk == f->entry && q->pos == 0;\n', '  return false;\n', O),
+ 'arrays_site': m('  s->gcroot_site++;\n', '', 'src/isel_core.inc'),
+ 'arrays_sort': m('  if (n > 32) { qsort(a, n, sizeof *a, root_cmp); return; }\n', '', 'src/module_data.c'),
 }
 EQUIVALENT = {}
 SUITES = (('walks', ['python3', 'test/run_walks.py'], {}),

@@ -5302,7 +5302,7 @@ give_up:
   xfree(s->pc_next);
   xfree(s->lowonly); xfree(s->walias);
   xfree(s->sites); xfree(s->clauses);
-  xfree(s->gcsites); xfree(s->gcroots);
+  xfree(s->gcsites); xfree(s->gcroots); xfree(s->gcroot_at);
   xfree(s->sp_first); xfree(s->sp_n); xfree(s->sp_vals);
   xfree(s->csa_slot); xfree(s->csa_on); xfree(s->vac_slot);
   xfree(s->csa_first); xfree(s->csa_n); xfree(s->csa_vals);

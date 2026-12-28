@@ -10,10 +10,10 @@ M = {
  'pads_off': m('  if (s->at_eh_site) {\n    Block *b = &f->blocks[s->cur_block];\n    for (uint32_t i = 0; i < b->nsuccs; i++) {\n      if (!b->succs[i].eh) continue;\n      Block *pad',
                '  if (0) {\n    Block *b = &f->blocks[s->cur_block];\n    for (uint32_t i = 0; i < b->nsuccs; i++) {\n      if (!b->succs[i].eh) continue;\n      Block *pad'),
  'pads_alone': m('  if (!s->sp_n) return;\n  IrFunc *f = s->f;\n', '  if (!s->sp_n || !s->sp_n[v]) return;\n  IrFunc *f = s->f;\n'),
- 'pads_first': m('        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n    }\n',
-                 '        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n      break;\n    }\n'),
- 'pads_one': m('        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n    }\n',
-               '        add_gcroot(s, first, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n        break;\n      }\n    }\n'),
+ 'pads_first': m('        add_gcroot(s, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n    }\n',
+                 '        add_gcroot(s, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n      break;\n    }\n'),
+ 'pads_one': m('        add_gcroot(s, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n      }\n    }\n',
+               '        add_gcroot(s, GCROOT_SLOT(slot_off(s, SLOT_OF(l))));\n        break;\n      }\n    }\n'),
 }
 EQUIVALENT = {
  'pads_alone':
