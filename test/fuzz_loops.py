@@ -15,8 +15,9 @@ instruction.  A module is made of
     or handed to it;
   * two to four functions of (n, k), each a loop -- counted up or down, by
     one or more, compared signed or not, tested at the top or the bottom or
-    at the bottom alone, wherever the bound lies, a fixed number of times, to
-    the end of an array, a pointer in place of the counter, a second counter
+    at the bottom alone, wherever the bound lies, or going on until the end
+    is met, past which a few of them start, a fixed number of times, to the
+    end of an array, a pointer in place of the counter, a second counter
     beside it, a counter of 64 bits whose addresses are wrapped, one loop in
     another -- a search and nothing else, or a run of neighbouring stores.
     What a loop does is a few of: a store of a random expression, a
@@ -829,12 +830,46 @@ class Module:
                    "(local.set %s (%s.sub %s (%s.const 1)))\n      %s\n      (br_if %s %s)))" % (
                        i, n, done, done, t, g, t, top, i, t, g, t, b, top,
                        g if self.p(.5) and not self.long else "(%s.gt_s %s (%s.const 0))" % (t, g, t))
-        # until the end is met: the count of rounds is worked out before
-        e = "e_" + name
-        f["locals"][e] = t
-        return "%s (block %s (br_if %s (%s.le_s %s (%s.const 0)))\n      (local.set $%s (%s.add (%s.const %d) " \
-               "(%s.mul %s (%s.const %d))))\n      (loop %s\n      %s\n      %s (br_if %s (%s.ne %s " \
-               "(local.get $%s)))))" % (init, done, done, t, n, t, e, t, t, start, t, n, t, step, top, b, inc, top, t, g, e)
+        return self.until(f, name, b, n, start, step)
+
+    def until(self, f, name, b, n, start, step):
+        """a loop that goes on until the end is met, up or down: that is the
+        next value of the counter, or its last, tested behind the step
+        (Kotlin's a..b) or ahead of it (OCaml's).  Now and then the end lies
+        where no round comes, and another counter ends the loop"""
+        r = self.r
+        t = "i64" if self.long else "i32"
+        i, g = "$" + name, "(local.get $%s)" % name
+        done, top, e, o = "$d_" + name, "$l_" + name, "e_" + name, "o_" + name
+        f["locals"][e] = f["locals"][o] = t
+        num = lambda v: "(%s.const %d)" % (t, v)
+        # the counter's values are start, start + step, ..., n of them, or those from the last on
+        far = "(%s.add %s (%s.mul %s %s))" % (t, num(start), t, n, num(step))
+        near = num(start)
+        last, form = r.random() < .5, r.choice(("behind", "behind", "ahead"))
+        if self.p(.3):
+            near, far = "(%s.sub %s %s)" % (t, far, num(step)), num(start - step)
+            step = -step
+        if last or form == "ahead":
+            far = "(%s.sub %s %s)" % (t, far, num(step))
+        guard = "(br_if %s (%s.le_s %s %s))" % (done, t, n, num(0))
+        fuel = ""
+        if self.p(.15):                         # (from the end on, or from past it: round all the numbers but for this)
+            w = f["tmp"]("i32")
+            guard = "(local.set $%s (i32.const %d))" % (w, r.choice((3, 40, 150)))
+            fuel = "(br_if %s (i32.eqz (local.tee $%s (i32.sub (local.get $%s) (i32.const 1)))))" % (done, w, w)
+            if self.p(.5):
+                far = "(%s.add %s %s)" % (t, near, num(r.choice((0, 1, -1, 2, -2, 5, -5, 24))))
+        inc = "(local.set %s (%s.add %s %s))" % (i, t, g, num(step))
+        ne = lambda x: "(%s.ne %s)" % (t, " ".join((x, "(local.get $%s)" % e) if self.p(.7) else ("(local.get $%s)" % e, x)))
+        if form == "ahead":
+            tail = "(br_if %s (i32.eqz %s)) %s (br %s)" % (done, ne(g), inc, top)
+        elif last:
+            tail = "(local.set $%s %s) %s (br_if %s %s)" % (o, g, inc, top, ne("(local.get $%s)" % o))
+        else:
+            tail = "%s (br_if %s %s)" % (inc, top, ne(g))
+        return "(local.set %s %s) (block %s %s\n      (local.set $%s %s)\n      (loop %s\n      %s\n      %s %s))" % (
+            i, near, done, guard, e, far, top, b, fuel, tail)
 
     def search(self, f):
         """a loop that does nothing but look for an element, up to sixteen
