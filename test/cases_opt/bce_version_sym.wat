@@ -11,17 +11,18 @@
 ;; 2^31 - 1 runs the original: wrapv's i <= 2147483647 wraps to -2^31,
 ;; where i + off is 10, past a[9] (and with a bound one lower it runs the
 ;; copy).  every tests its counter in each round and reads in an arm: copied.
+;; cminus tests i - 1 < k at the loop's end, under which i reaches k: its copy
+;; tests i < k + 1.
 ;; The near misses, none copied for the access off the counter:
 ;; skip, skipu and skip2 (a second counter) test i only from round q on, when
 ;; it has stepped past m and round to where i < m holds again, far below start;
 ;; inloop's offset changes in the loop; qstep's second counter steps by 2
 ;; where the counter steps by 1; rshift's counter steps down (its range
-;; is [m, start], which these tests do not take); cminus tests i - 1 < k,
-;; under which i reaches k, not k - 1, at the loop's end, and ctop at its
-;; top, its header too long to be moved (rotate_one).  The count is of the accesses the
-;; copies prove; shift's two checks left are the original's.  Answers
-;; worked out in Python.
-;; stats -O2: bce_versioned=6 bce_version_sym=5
+;; is [m, start], which these tests do not take); ctop tests i - 1 < k at its
+;; top, its header too long to be moved (rotate_one).  The count is of the
+;; accesses the copies prove; shift's two checks left are the original's.
+;; Answers worked out in Python.
+;; stats -O2: bce_versioned=7 bce_version_sym=6
 ;; shape: shift b\.hs=2
 ;; run: shift 10 5 3 => i32:31
 ;; run: shift 10 7 3 => i32:21

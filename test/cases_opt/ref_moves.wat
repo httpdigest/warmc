@@ -25,7 +25,7 @@
 ;;               array.copy, array.new and array.fill themselves, by the
 ;;               runtime: every length, from every place
 ;;
-;; stats -O2: ref_moves=56
+;; stats -O2: ref_moves=60
 ;; flags: -O2 -fexact-trap
 ;; flags: WARMC_GC_FIRST_KB=64 WARMC_GC_MIN_KB=64 -O2
 ;; flags: WARMC_GC_STRESS=1 WARMC_GC_VERIFY=1 -O2

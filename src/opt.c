@@ -17501,14 +17501,18 @@ static void gc_way_add(const GcWay *w, Ref y, Ref *set, uint32_t *n,
    copied, and entered by tests of each array that it is no null and
    m <= len - (cmax - c0) (one less for <=), of start + cmin >= 0, and of
    m >= 0 for an unsigned test -- or, stepping down, tested i + c0 >= m (or
-   >, signed), by tests that start + cmax < len and m >= c0 - cmin (one
-   less for >), the second left out where m is a constant that says it, as
-   of Java's for (i = n - 1; i >= 0; i--): the copy, entered where they hold, is one
+   >, signed), by tests that start + cmax < len (start <= len where every
+   index is below the counter) and m >= c0 - cmin (one less for >), the
+   second left out where m is a constant that says it, as of Java's
+   for (i = n - 1; i >= 0; i--): the copy, entered where they hold, is one
    the ranges (rp_inbounds) prove every such access of -- the tests' facts
    and the loop's own -- and the original, entered where one fails, keeps
    its checks, and traps where it would have.  Java's and Kotlin's
    for (i = 0; i < count; i++) dst[i] = src[i], whose count is a field the
-   prover cannot tie to a length.  Only where an access is behind the
+   prover cannot tie to a length.  A loop that goes on at its end while i
+   is not m, stepping by one -- Kotlin's for (i in a..b), LLVM's loops --
+   does so while i < m in its copy (i > m, down), entered from a start
+   where that says the same.  Only where an access is behind the
    test (dominated by the test's way on into the loop), in a loop of at
    most BV_MAX instructions with no landing pad, whose values read after it
    are numbers, at -O2 (WARMC_NO_BCE_VERSION=1: none). */
@@ -17517,15 +17521,18 @@ static void gc_way_add(const GcWay *w, Ref y, Ref *set, uint32_t *n,
 #define BV_SYMS 8
 #define BV_SACC 64
 
-/* idx as base + c of the counter p: p + c of its width, or an i64 p + c
-   wrapped */
+/* idx as base + c of the counter p: p + c of its width, or an i64 p
+   wrapped, c added ahead of that or behind it, or some of it either side */
 static bool bv_index(IrFunc *f, Ref idx, Ref p, int64_t *c) {
-  idx = ir_resolve(f, idx);
-  if (rp_lin(f, idx, c) == p) return true;
-  const Inst *in = &f->insts[idx];
-  if (in->op == I_WRAP && in->nargs == 1 && f->insts[p].type == VT_I64)
-    return rp_lin(f, ir_args(f, idx)[0], c) == p;
-  return false;
+  Ref b = rp_lin(f, idx, c);
+  if (b == p) return true;
+  const Inst *in = &f->insts[b];
+  int64_t cw;
+  if (in->op != I_WRAP || in->nargs != 1 || f->insts[p].type != VT_I64 ||
+      rp_lin(f, ir_args(f, b)[0], &cw) != p)
+    return false;
+  *c = (int64_t)((uint64_t)*c + (uint64_t)cw);
+  return true;
 }
 
 /* idx, of an i32 counter p, as another counter q of the header that steps
@@ -17596,6 +17603,7 @@ static IrOp bv_negate(IrOp op) {
     case I_GTS: return I_LES; case I_LES: return I_GTS;
     case I_LTU: return I_GEU; case I_GEU: return I_LTU;
     case I_GTU: return I_LEU; case I_LEU: return I_GTU;
+    case I_EQ:  return I_NE;  case I_NE:  return I_EQ;
     default: return I_NOP;
   }
 }
@@ -17605,6 +17613,7 @@ static IrOp bv_mirror(IrOp op) {
     case I_LES: return I_GES; case I_GES: return I_LES;
     case I_LTU: return I_GTU; case I_GTU: return I_LTU;
     case I_LEU: return I_GEU; case I_GEU: return I_LEU;
+    case I_EQ: case I_NE: return op;
     default: return I_NOP;
   }
 }
@@ -17649,13 +17658,16 @@ static bool bv_mono(IrFunc *f, Ref x, Ref p, uint32_t hb, const uint8_t *inloop,
 }
 
 /* a symbolic group (bv_sym_index), and a counter's job: its test's m, rel
-   and c0, start, and the arrays and groups behind the test */
+   and c0, start, and the arrays and groups behind the test; next, where the
+   copy has a test of its own in place of the loop's last: that next, the
+   counter's value for the next time round, is rel m + moff */
 typedef struct { Ref arr, V; int qi; int64_t cmin, cmax; } BvSym;
 #define BV_JOBS 4
 typedef struct {
   Ref start, m;
   IrOp rel;
-  int64_t c0, step;
+  int64_t c0, step, moff;
+  Ref next;
   bool bottom, down;
   ValType pt;
   uint32_t narr, nsym, nsacc, nacc;
@@ -17691,6 +17703,15 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
   if (size > BV_MAX) BV_REJ("too big");
   Edge *pe = iv_edge(f, pre, hb), *back = iv_edge(f, latch, hb);
   if (!pe || !back || pe->nargs != h->nparams || back->nargs != h->nparams) BV_REJ("edges");
+  /* the block with the test at the loop's end: the latch, or the one ahead of
+     a latch that does no more than step the counters -- OCaml's for leaves
+     where i is its last, and steps i behind that */
+  const Block *lb = &f->blocks[latch];
+  uint32_t tail = lb->term == T_JUMP && lb->npreds == 1 && !lb->nparams ? lb->preds[0] : latch;
+  for (uint32_t k = 0; k < lb->ninsts && tail != latch; k++) {
+    uint16_t op = f->insts[lb->insts[k]].op;
+    if (op != I_CONST && op != I_ADD && op != I_SUB) tail = latch;
+  }
 
   /* each counter's job: its test, and the accesses behind the test -- one
      copy for them all, entered where every job's tests pass (Java's merge,
@@ -17727,28 +17748,49 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       /* a test whose way on is the way round, at the loop's end: of the
          next value, which every time round but the first is the counter
          (the first, start, tested too) */
-      bool bottom = false;
-      if (f->blocks[on].npreds != 1) {
-        if (mono || tb != latch || on != hb) continue;
-        bottom = true;
-      }
+      bool bottom = tb == tail && on == (tail == latch ? hb : latch);
+      if (bottom ? mono : f->blocks[on].npreds != 1) continue;
       bool cont_true = on == t0;
       Ref cond = ir_resolve(f, T->term_arg);
       while (f->insts[cond].op == I_EQZ && f->insts[cond].nargs == 1) {
         cond = ir_resolve(f, ir_args(f, cond)[0]);
         cont_true = !cont_true;
       }
-      const Inst *ci = &f->insts[cond];
-      if (ci->nargs != 2) continue;
-      IrOp rel = (IrOp)ci->op;
+      /* (a value that is no compare: that it is not 0, a b of none) */
+      IrOp rel = (IrOp)f->insts[cond].op;
+      Ref a = cond, b = REF_NONE;
+      if (bv_negate(rel) != I_NOP) {
+        a = ir_resolve(f, ir_args(f, cond)[0]);
+        b = ir_resolve(f, ir_args(f, cond)[1]);
+      } else {
+        rel = I_NE;
+      }
       if (!cont_true) rel = bv_negate(rel);
-      if (rel == I_NOP) continue;
-      Ref a = ir_resolve(f, ir_args(f, cond)[0]), b = ir_resolve(f, ir_args(f, cond)[1]);
       int64_t c0;
       if (rp_lin(f, a, &c0) != p) {
-        if (rp_lin(f, b, &c0) != p) continue;
+        if (b == REF_NONE || rp_lin(f, b, &c0) != p) continue;
         Ref t = a; a = b; b = t;
         rel = bv_mirror(rel);
+      }
+      /* A test at the loop's end that the counter is not m, stepping by
+         one: Kotlin's a..b steps i, runs the body with the i before that
+         and goes round while it was not b.  p + c0 != m says that the next
+         value, p + step, is not m + step - c0 (mod 2^w), and from a start
+         below that bound -- which the guard asks of every test at the
+         loop's end -- the next value is below it until it is it.  So the
+         copy tests that it is below, which bounds the counter.  From any
+         other start the loop goes round all the numbers, or traps on the
+         way, and the original does that.  The same of p < m, the counter
+         ahead of its step (do ... while (i++ < n)): no start is below an
+         m + 1 that wrapped. */
+      Ref next = REF_NONE;
+      int64_t moff = 0;
+      IrOp before = down ? I_GTS : I_LTS;
+      if (bottom && (step == 1 || step == -1) && (rel == I_NE || (rel == before && c0 == 0))) {
+        next = ir_resolve(f, back->args[pi]);
+        moff = step - c0;
+        c0 = step;
+        rel = before;
       }
       if (down ? rel != I_GES && rel != I_GTS
                : rel != I_LTS && rel != I_LES && rel != I_LTU && rel != I_LEU)
@@ -17759,10 +17801,9 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         if (c0 != 0) continue;
       }
       Ref m = b;
-      if (f->insts[m].type != pt || (f->insts[m].block < nb0 && inloop[f->insts[m].block] &&
-                                     f->insts[m].op != I_CONST))
+      if (m != REF_NONE && (f->insts[m].type != pt || (f->insts[m].op != I_CONST &&
+                            f->insts[m].block < nb0 && inloop[f->insts[m].block])))
         continue;
-      if (f->insts[m].op == I_CONST && f->insts[m].block < nb0 && inloop[f->insts[m].block]) continue;
       /* the arrays read and written behind the test at the counter */
       Ref arr[BV_ARRS];
       int64_t cmin[BV_ARRS], cmax[BV_ARRS];
@@ -17835,6 +17876,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       BvJob *J = &jobs[njobs++];
       J->start = start; J->m = m; J->rel = rel; J->c0 = c0; J->step = step;
       J->bottom = bottom; J->down = down; J->pt = pt;
+      J->next = next; J->moff = moff;
       J->narr = narr; J->nsym = nsym; J->nsacc = nsacc; J->nacc = nacc;
       memcpy(J->arr, arr, narr * sizeof(Ref));
       memcpy(J->cmin, cmin, narr * sizeof(int64_t));
@@ -17870,6 +17912,32 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       f->blocks[bi].cold = true;
       f->blocks[bcopy[bi]].cold = false;
     }
+  /* the bounds, all ahead of the loop, and the copy's end: the steps
+     behind its test go ahead of that, which is the job's own (next) */
+  for (uint32_t jj = 0; jj < njobs; jj++) {
+    BvJob *J = &jobs[jj];
+    uint64_t mc = 0;
+    if (J->m == REF_NONE || is_const(f, J->m, &mc)) {
+      J->m = ir_const(f, pre, J->pt, mc + (uint64_t)J->moff);
+    } else if (J->moff) {
+      Ref sa[2] = { J->m, ir_const(f, pre, J->pt, (uint64_t)J->moff) };
+      J->m = ir_emit(f, pre, I_ADD, J->pt, sa, 2, 0, 0);
+    }
+    if (!J->bottom) continue;
+    uint32_t t2 = bcopy[tail];
+    bool on0 = f->blocks[tail].succs[0].target == (tail == latch ? hb : latch);
+    if (tail != latch) {
+      Block *L = &f->blocks[bcopy[latch]];
+      for (uint32_t k = 0; k < L->ninsts; k++) ifc_append(f, t2, L->insts[k]);
+      f->blocks[t2].succs[on0 ? 0 : 1] = L->succs[0];
+      L->ninsts = L->nsuccs = 0;
+      L->term = T_NONE;
+      L->reachable = false;
+    }
+    if (J->next == REF_NONE) continue;
+    Ref ca[2] = { map[J->next], J->m };
+    f->blocks[t2].term_arg = ir_emit(f, t2, on0 ? J->rel : bv_negate(J->rel), VT_I32, ca, 2, 0, 0);
+  }
   /* the two headers versioned: a loop inside the copy, whose own
      counter the tests say nothing of, is versioned in turn (Java's
      matrix multiply: the rows' loop, then the columns' inside it), a
@@ -17958,8 +18026,10 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       Ref L = lens[j];
       if (pt == VT_I64) L = ir_emit(f, g, I_EXTENDU, VT_I64, &L, 1, 0, 0);
       /* up: m <= len - (cmax - c0), one less for <=; down: start + cmax
-         below the length, start < len - cmax */
+         below the length, start < len - cmax, or start <= len where every
+         index is below the counter (while (i > 0) a[--i], from i = len) */
       int64_t K = down ? cmax[j] : cmax[j] - c0;
+      bool lt = down && K >= 0;
       if (K < 0) K = 0;
       if (!down && (rel == I_LES || rel == I_LEU)) K++;
       if (K) {
@@ -17968,7 +18038,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         L = ir_emit(f, g, I_SUB, pt, sa, 2, 0, 0);
       }
       Ref ca[2] = { down ? start : m, L };
-      Ref le = ir_emit(f, g, down ? I_LTS : I_LES, VT_I32, ca, 2, 0, 0);
+      Ref le = ir_emit(f, g, lt ? I_LTS : I_LES, VT_I32, ca, 2, 0, 0);
       BV_TEST(g, le, 0);
       tests[ntests++] = g;
     }

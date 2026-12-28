@@ -84,8 +84,8 @@
 ;; run: callee 0 => i32:0
 ;; run: callee 4 => i32:30
 ;; run: idx 1 => i32:7
-;; run: idx 3 => i32:91
-;; run: idx 10 => i32:206668
+;; run: idx 3 => i32:28
+;; run: idx 10 => i32:280
 (module
   (type $t4 (func (param i32 i32 i32 i32) (result i32)))
   (type $t1 (func (param i32) (result i32)))
@@ -161,7 +161,7 @@
     (if (local.get $c) (then (local.set $r (i32.add (local.get $r) (i32.const 107)))))
     (local.get $r))
 
-  ;; a[k] = 7 for k < n, then i from n down to 1: s += a[i-1]; a[i-1] = s
+  ;; a[k] = 7 for k < n, then i = n, n/2, ... to 1: s = 3 s + a[i-1]; a[i-1] = s
   (func $idx (export "idx") (param $n i64) (result i32)
     (local $a (ref null $arr)) (local $i i64) (local $s i32)
     (local.set $a (array.new $arr (i32.const 7) (i32.wrap_i64 (local.get $n))))
@@ -173,7 +173,7 @@
                    (i32.wrap_i64 (i64.sub (local.get $i) (i64.const 1))))))
       (array.set $arr (local.get $a)
         (i32.wrap_i64 (i64.sub (local.get $i) (i64.const 1))) (local.get $s))
-      (local.set $i (i64.sub (local.get $i) (i64.const 1)))
+      (local.set $i (i64.shr_u (local.get $i) (i64.const 1)))
       (br_if $l (i64.ne (local.get $i) (i64.const 0))))
     (local.get $s))
 

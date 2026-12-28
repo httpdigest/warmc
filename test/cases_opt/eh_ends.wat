@@ -39,7 +39,7 @@
 ;; run: made 9 0 => i32:360
 ;; run: made 9 1 => i32:7
 ;; run: made 64 0 => trap: out of bounds array access
-;; run: nest 3 0 => i32:18
+;; run: nest 3 0 => i32:12
 ;; run: nest 3 1 => i32:7
 ;; run: nest 65 0 => trap: out of bounds array access
 ;; run: fill 100 0 => i32:124691267
@@ -126,15 +126,16 @@
     (block $h (try_table (catch_all $h) (return (call $made (local.get 0) (local.get 1)))))
     (i32.const 7))
 
-  ;; the sum of a[j] over j = i - 1, ... to 0 over i = n, ... to 1
+  ;; the sum of a[j] over j = i - 1 and its halves while they are not 0, over
+  ;; i = n, ... to 1
   (func $nest (param $n i32) (param $k i32) (result i32) (local $i i32) (local $j i32) (local $s i32) (local $a (ref $I))
     (local.set $i (local.get $n))
     (local.set $a (call_indirect $t (type $m) (local.get $n) (i32.add (local.get $k) (i32.const 2))))
     (loop $o
-      (local.set $j (local.get $i))
+      (local.set $j (i32.sub (local.get $i) (i32.const 1)))
       (loop $l
-        (local.set $j (i32.sub (local.get $j) (i32.const 1)))
         (local.set $s (i32.add (local.get $s) (array.get $I (local.get $a) (local.get $j))))
+        (local.set $j (i32.shr_u (local.get $j) (i32.const 1)))
         (br_if $l (local.get $j)))
       (br_if $o (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))
     (local.get $s))

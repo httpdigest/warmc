@@ -54,7 +54,7 @@
 ;;   types       one object under two array types
 ;;   held rows   arrays in a struct, and in an array
 ;;
-;; stats -O2 a64: vectorised=732
+;; stats -O2 a64: vectorised=746
 ;; flags: -O2 -fexact-trap
 ;; flags: -O2 -fno-bce
 ;; flags: -O3 -fno-float-reassoc -fno-fma
