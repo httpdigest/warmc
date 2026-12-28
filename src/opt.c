@@ -17950,6 +17950,32 @@ static bool bv_test(IrFunc *f, uint32_t b, Ref p, const uint8_t *inloop, uint32_
   return true;
 }
 
+/* whether v is the counter p and a constant, or a sum or a test of that */
+static bool bv_counted(IrFunc *f, Ref v, Ref p, int depth) {
+  int64_t c;
+  v = ir_resolve(f, v);
+  if (bv_index(f, v, p, &c)) return true;
+  IrOp op = (IrOp)f->insts[v].op;
+  if (!depth || (bv_negate(op) == I_NOP && op != I_AND && op != I_OR && op != I_ADD)) return false;
+  for (uint32_t i = 0; i < f->insts[v].nargs; i++)
+    if (bv_counted(f, ir_args(f, v)[i], p, depth - 1)) return true;
+  return false;
+}
+
+/* Whether some rounds alone of the loop with header hb come to its block b,
+   by a test of the counter p that is not the loop's own, in block tb: the
+   a[i + 1] of if (i + 1 < n), the a[i - 1] of if (i > 0).  The round whose
+   index is out of bounds is the one that passes it by. */
+static bool bv_some_rounds(IrFunc *f, uint32_t b, uint32_t hb, uint32_t latch, uint32_t tb, Ref p) {
+  if (dominates(f, b, latch)) return false;
+  while (b != hb) {
+    b = f->blocks[b].idom;
+    if (b != tb && f->blocks[b].term == T_BRIF && bv_counted(f, f->blocks[b].term_arg, p, 4))
+      return true;
+  }
+  return false;
+}
+
 /* a symbolic group (bv_sym_index), and a counter's job: its test's m, rel
    and c0, start, and the arrays and groups behind the test; next, where the
    copy has a test of its own in place of the loop's last: that next, the
@@ -18017,6 +18043,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
      while (i < mid && j < hi), each counter stepped in an arm of its own) */
   BvJob jobs[BV_JOBS];
   uint32_t njobs = 0;
+  bool rare = true;
   for (uint32_t pi = 0; pi < h->nparams && njobs < BV_JOBS; pi++) {
     Ref p = h->params[pi];
     ValType pt = (ValType)f->insts[p].type;
@@ -18083,8 +18110,11 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       /* the arrays read and written behind the test at the counter */
       Ref arr[BV_ARRS];
       int64_t cmin[BV_ARRS], cmax[BV_ARRS];
+      /* (of those but the ones some rounds alone come to) */
+      int64_t emin[BV_ARRS], emax[BV_ARRS];
       uint32_t narr = 0, nacc = 0;
-      bool full = false;
+      /* whether a loop that fails the tests traps */
+      bool full = false, traps = true;
       /* and at the counter plus a value the loop does not change, or at a
          second counter that steps with it (bv_sym_index): Java's
          StringBuilder.insert shifting value[i + n] = value[i], a copy's
@@ -18120,6 +18150,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         if (next != REF_NONE && pt == VT_I32 && bi != tb && ntst < BV_TSTS &&
             bv_test(f, bi, p, inloop, nb0, &on2, &r2, &c2, &m2) && m2 != REF_NONE) {
           uint64_t z;
+          uint32_t nt = ntst;
           if (r2 == I_GES && is_const(f, m2, &z) && (uint32_t)z == 0) {
             tst[ntst++] = (BvTst){ bi, REF_NONE, c2 };
           } else if ((r2 == I_LTS || r2 == I_LTU) && f->insts[m2].op == I_ARRAY_LEN) {
@@ -18130,6 +18161,9 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
               nacc++;
             }
           }
+          uint32_t out = f->blocks[bi].succs[f->blocks[bi].succs[0].target == on2 ? 1 : 0].target;
+          if (ntst > nt && (f->blocks[out].term != T_TRAP || bv_some_rounds(f, bi, hb, latch, tb, p)))
+            traps = false;
         }
         for (uint32_t k = 0; k < B->ninsts; k++) {
           Ref v = B->insts[k];
@@ -18158,6 +18192,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
             }
             if (c < sym[g].cmin) sym[g].cmin = c;
             if (c > sym[g].cmax) sym[g].cmax = c;
+            if (bv_some_rounds(f, bi, hb, latch, tb, p)) traps = false;
             sacc[nsacc++] = v;
             nacc++;
             continue;
@@ -18168,14 +18203,23 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
             if (narr == BV_ARRS) { full = true; break; }
             arr[narr] = o;
             cmin[narr] = cmax[narr] = c;
+            emin[narr] = INT64_MAX;
+            emax[narr] = INT64_MIN;
             narr++;
           }
           if (c < cmin[j]) cmin[j] = c;
           if (c > cmax[j]) cmax[j] = c;
+          if ((c < emin[j] || c > emax[j]) && !bv_some_rounds(f, bi, hb, latch, tb, p)) {
+            if (c < emin[j]) emin[j] = c;
+            if (c > emax[j]) emax[j] = c;
+          }
           nacc++;
         }
       }
       if (full || !nacc) continue;
+      for (uint32_t j = 0; j < narr; j++)
+        if (cmin[j] < emin[j] || cmax[j] > emax[j]) traps = false;
+      if (!traps) rare = false;
       BvJob *J = &jobs[njobs++];
       J->start = start; J->m = m; J->rel = rel; J->c0 = c0; J->step = step;
       J->bottom = bottom; J->down = down; J->pt = pt;
@@ -18211,11 +18255,15 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
   Ref *map = xmalloc(ni0 * sizeof(Ref));
   uint32_t *bcopy = xmalloc(nb0 * sizeof(uint32_t));
   clone_blocks(f, inloop, nb0, ni0, bcopy, map);
-  /* the original runs where a test fails -- a null, a bound past the
-     end that traps, a start below 0 -- rare, as once_split_loop's is */
+  /* The original runs where a test fails -- a null, a bound past the end
+     that traps, a start below 0 -- rare, as once_split_loop's is.  Not rare
+     where the tests ask for more than every round does: a walk over all of
+     an array that reads the next element where there is one, or leaves where
+     there is none, fails them each time.  The loops inside it are then
+     versioned as the copy's are. */
   for (uint32_t bi = 0; bi < nb0; bi++)
     if (inloop[bi]) {
-      f->blocks[bi].cold = true;
+      if (rare) f->blocks[bi].cold = true;
       f->blocks[bcopy[bi]].cold = false;
     }
   /* the bounds, all ahead of the loop, and the copy's end: the steps
