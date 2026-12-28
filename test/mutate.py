@@ -29,7 +29,8 @@ survives then is no mutant.  The last two are all that --check looks at, of
 every spec by default, in a second or two (a row of make check).
 
 Without rebuilding the world: each of J workers (4 by default) is a
-directory under build/mut with a copy of src/ of its own beside symlinks to
+directory under build/mut, the run's alone until it ends (runs may go side by
+side), with a copy of src/ of its own beside symlinks to
 the rest of the repository and of build/ -- corpora, tools, runtimes, the
 test cache, whose references are keyed by contents and so are as good for
 a mutant's programs as for any -- and builds only warmc there (and what
@@ -132,9 +133,28 @@ def objects(warmc, mods):
     return h.hexdigest()
 
 
-def reference():
-    """The optimiser's cases as modules, and what build/warmc makes of them"""
-    d = os.path.join(WS, "cases")
+def hold(jobs):
+    """The numbers of as many workers as jobs that no other run has, with the
+    files that keep them this run's until it ends.  Two runs in one tree had
+    the same directories, and each tried its mutants on a warmc with the
+    other's: what they said of either was chance."""
+    import fcntl
+    mine, k = [], 0
+    while len(mine) < jobs:
+        f = open(os.path.join(WS, "w%d.lock" % k), "w")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mine.append((k, f))
+        except OSError:
+            f.close()
+        k += 1
+    return mine
+
+
+def reference(k):
+    """The optimiser's cases as modules, beside worker k, and what build/warmc
+    makes of them"""
+    d = os.path.join(WS, "cases%d" % k)
     os.makedirs(d, exist_ok=True)
     wt = os.path.join(ROOT, "build", "tools", "bin", "wasm-tools")
     mods = []
@@ -300,9 +320,10 @@ def main():
     t0 = time.time()
     trim_wait()
     os.makedirs(WS, exist_ok=True)
-    ref = reference()
+    held = hold(jobs)
+    ref = reference(held[0][0])
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        workers = list(ex.map(lambda k: setup(k, ref, targets, sources, own), range(jobs)))
+        workers = list(ex.map(lambda h: setup(h[0], ref, targets, sources, own), held))
     print("%d workers built in %.0fs" % (jobs, time.time() - t0), flush=True)
     free = list(workers)
     lock = threading.Lock()
