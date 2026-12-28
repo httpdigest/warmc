@@ -96,6 +96,24 @@ ELEMS = {
 }
 INTS = ("i8s", "i8u", "i16s", "i16u", "i32", "i32", "i64", "l8u", "l16s", "l32s", "l32u")
 LONG = "(i32.wrap_i64 (local.get $i))"          # the number of a round that an i64 counts
+
+
+def wide(s):
+    """an index in terms of LONG with all of it in 64 bits: one that is put
+    together in 32 and then extended may have wrapped, for all the compiler
+    knows, and no loop with such an address becomes vectors"""
+    op, _, rest = s[1:-1].partition(" ")
+    if op == "i32.wrap_i64":
+        return rest
+    if op == "i32.const":
+        return "(i64.const %s)" % rest
+    if op not in ("i32.add", "i32.sub", "i32.mul", "i32.shl"):
+        return "(i64.extend_i32_u %s)" % s
+    depth = 0
+    for i, c in enumerate(rest):                # the first operand's end
+        depth += (c == "(") - (c == ")")
+        if not depth:
+            return "(i64.%s %s %s)" % (op[4:], wide(rest[:i + 1]), wide(rest[i + 2:]))
 ARRS = ("i8s", "i8u", "i16s", "i16u", "i32", "i32", "i64", "f32", "f64")
 CONST = {
     "i32": (0, 1, 2, 3, 5, 7, 8, 15, 16, 31, 100, 127, 128, 255, 256, 1000, 32767, 32768, 65535,
@@ -124,6 +142,7 @@ class Module:
         self.steps = 1                          # how often a loop may step by more than one
         self.turn = None                        # (start, step) of a loop that steps by a power of two
         self.long = False                       # the loop's counter is an i64
+        self.whole = False                      # and what a 64-bit memory is asked for reckoned from it in 64 bits
         self.throws = False                     # a function has a handler
         self.pokes = False                      # a loop calls what writes
         self.lists = False                      # an object holds the arrays
@@ -262,7 +281,7 @@ class Module:
                     "(i32.sub %s (i32.const %d))" % (i, -c)
             return "%s %s" % (m["v"], i)
         size = ELEMS[m["e"]][1]
-        whole = self.mem64 and i == LONG and self.p(.9)     # the counter is an address already
+        whole = self.whole and LONG in i
         long = self.long and i == LONG and not self.mem64 and self.p(.5)
         w, ext = ("i64", "(i64.extend_i32_%s %%s)" % r.choice("su")) if self.mem64 else ("i32", "%s")
         off, base = 0, None
@@ -277,8 +296,6 @@ class Module:
         elif c:
             if off + c * size >= 0 and off and self.p(.5):
                 off += c * size
-            elif whole:
-                i = "(i64.add (local.get $i) (i64.const %d))" % c
             elif not long:
                 i = "(i32.add %s (i32.const %d))" % (i, c)
         lg = {1: 0, 2: 1, 4: 2, 8: 3}[size]
@@ -286,7 +303,7 @@ class Module:
             i = "(i64.add (local.get $i) (i64.const %d))" % c if c else "(local.get $i)"
             i = "(i32.wrap_i64 (i64.shl %s (i64.const %d)))" % (i, lg + r.choice((0, 0, 0, 0, 0, 64, 32, 32)))
             lg = 0
-        i = ext % i if not whole else "(local.get $i)" if i == LONG else i
+        i = wide(i) if whole else ext % i
         if lg:
             i = "(%s.shl %s (%s.const %d))" % (w, i, w, lg) if self.p(.7) else \
                 "(%s.mul %s (%s.const %d))" % (w, i, w, size)
@@ -459,6 +476,8 @@ class Module:
         if w < .4 and t[0] == "i":              # how many
             c = self.cond(f, 1)
             return ["(local.set $%s (%s.add %s %s))" % (v, t, g, self.conv(c, "i32", t))]
+        if w > .92:                             # the last one, which nothing reads before the loop's end
+            return ["(local.set $%s %s)" % (v, x)]
         op = r.choice(("add", "add", "sub", "mul") if t[0] == "f" else ("add", "add", "xor", "or", "and") if f["plain"] else
                       ("add", "add", "add", "sub", "mul", "xor", "or", "and"))
         if op in ("and", "mul"):
@@ -889,6 +908,7 @@ class Module:
         else:
             if self.p(.6 if self.mem64 else .2):
                 self.long, f["i"], f["locals"]["i"] = True, LONG, "i64"
+                self.whole = self.mem64 and self.p(.9)      # one address that may wrap keeps a loop scalar
             text = self.loop(f, "i", self.counted(f))
             if self.p(.15):                     # a second loop behind it
                 f["src"] = []
@@ -909,7 +929,7 @@ class Module:
             f["out"].append(("caught", "i32"))
             self.throws = True
         out = "(local.get $i)" if self.long else "(i64.extend_i32_u (local.get $i))"
-        self.long = False
+        self.long = self.whole = False
         for v, t in f["out"]:
             v = "(local.get $%s)" % v
             v = {"i32": "(i64.extend_i32_u %s)", "i64": "%s", "f32": "(call $hf (f64.promote_f32 %s))",
