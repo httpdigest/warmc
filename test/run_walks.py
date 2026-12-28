@@ -40,6 +40,8 @@ of them does:
   arrays   10000 arrays, all of them live while 1200 more are made: the
            collector's list of roots at each (isel_core.inc add_gcroot,
            module_data.c sort_roots)
+  bytes    8000 byte shuffles, no two alike, that take two instructions
+           each or a table: which two (isel.c sh_plan)
 
 Usage: python3 test/run_walks.py [NAME ...]
 """
@@ -302,6 +304,27 @@ def facts_of(name, bounded):
     return [f], [(name, (p,), model(p)) for p in (0, 3, 11, 17, 60, 80)]
 
 
+def bytes_():
+    n = 8000
+    places = [[(a * k + b + (k >> 2) * c) % 32 for k in range(16)]
+              for c in range(8) for a in range(1, 32) for b in range(32)][:n - 64]
+    places += [[(k ^ q) % 16 if k & 1 else 16 + (k + q) % 16 for k in range(16)] for q in range(64)]
+    f = ('  (func (export "bytes") (param $x i32) (result i32) (local $v v128) (local $w v128) (local $s v128)\n'
+         "    (local.set $v (i8x16.splat (local.get $x)))\n"
+         "    (local.set $v (i8x16.add (local.get $v) (v128.const i8x16 %s)))\n" % " ".join(map(str, range(16))) +
+         "    (local.set $w (i8x16.add (local.get $v) (v128.const i8x16 %s)))\n" % " ".join(["16"] * 16) +
+         "".join("    (local.set $s (i8x16.add (i8x16.shuffle %s (local.get $v) (local.get $w))"
+                 " (i8x16.shl (local.get $s) (i32.const 1))))\n" % " ".join(map(str, p)) for p in places) +
+         "    (i32x4.extract_lane 0 (local.get $s)))\n")
+
+    def model(x):
+        s = [0] * 16
+        for p in places:
+            s = [(x + j + 2 * q) & 255 for j, q in zip(p, s)]
+        return sx(s[0] | s[1] << 8 | s[2] << 16 | s[3] << 24, 32)
+    return [f], [("bytes", (x,), model(x)) for x in (0, 1, 77, 255)]
+
+
 ARRAY_TRAP = "trap: out of bounds array access"
 
 
@@ -351,7 +374,7 @@ def arrays():
 SHAPES = {
     "sign": sign, "copies": copies, "bits": bits, "switch": switch, "bounds": bounds, "counter": counter,
     "facts": lambda: facts_of("facts", False), "known": lambda: facts_of("known", True),
-    "array": array, "arrays": arrays,
+    "array": array, "arrays": arrays, "bytes": bytes_,
 }
 
 

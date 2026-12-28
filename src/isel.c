@@ -2113,16 +2113,27 @@ static void sh_apply(const ShStep *st, const uint8_t *A, const uint8_t *Bm, uint
   }
 }
 
-typedef struct { uint8_t m[16]; ShStep st; } ShCand;
+/* which byte of its first operand a step's result starts with */
+static uint32_t sh_first(const ShStep *st) {
+  switch (st->op) {
+    case SH_DUP: return (uint32_t)st->k << st->e;
+    case SH_REV: return (1u << st->k) - (1u << st->e);
+    case SH_EXT: return st->k;
+    case SH_ZIP2: return 8;
+    case SH_UZP2: case SH_TRN2: return 1u << st->e;
+    default: return 0;
+  }
+}
 
-/* Every one-step result of the operands id[0..nop), whose bytes are m[id]:
-   with need >= 0, only those that read operand need. */
-static uint32_t sh_gen(const uint8_t (*m)[16], const uint8_t *id, uint32_t nop, int need,
-                       ShCand *out) {
+#define SH_MAX_STEPS 512
+
+/* Every step of the operands id[0..nop): with need >= 0, only those that
+   read operand need. */
+static uint32_t sh_gen(const uint8_t *id, uint32_t nop, int need, ShStep *out) {
   uint32_t n = 0;
 #define SH_ADD(OP, E, A, B, K) do { \
     ShStep st_ = { (OP), (uint8_t)(E), (A), (B), (uint8_t)(K), 0 }; \
-    out[n].st = st_; sh_apply(&st_, m[A], m[B], out[n].m); n++; } while (0)
+    out[n++] = st_; } while (0)
   for (uint32_t p = 0; p < nop; p++) {
     uint8_t a = id[p];
     for (uint32_t e = 0; e < 4; e++) {
@@ -2192,13 +2203,15 @@ static void sh_plan(const uint8_t *want0, bool one, uint32_t from, ShPlan *best)
   else { best->kind = SHK_TBL1; best->st[0].a = from == 2; best->cost = 5; }
   best->n = 1;
 
-  static _Thread_local ShCand c1[512], c2[512];
-  uint32_t n1 = sh_gen((const uint8_t (*)[16])m, id, nsrc, -1, c1);
+  ShStep s1[SH_MAX_STEPS], s2[SH_MAX_STEPS];
+  uint8_t r1[SH_MAX_STEPS][16];
+  uint32_t n1 = sh_gen(id, nsrc, -1, s1);
+  for (uint32_t i = 0; i < n1; i++) sh_apply(&s1[i], m[s1[i].a], m[s1[i].b], r1[i]);
   /* a base with lanes put in -- x or y copied, or a step's result -- or
      with none, x or y as it is or one step */
   for (uint32_t i = 0; i < nsrc + n1; i++) {
     ShPlan p;
-    const uint8_t *base = i < nsrc ? m[i] : c1[i - nsrc].m;
+    const uint8_t *base = i < nsrc ? m[i] : r1[i - nsrc];
     p.n = 0;
     if (!sh_ins(want, base, nsrc, &p) || 2u * p.n >= best->cost) continue;
     p.kind = SHK_INS;
@@ -2207,22 +2220,28 @@ static void sh_plan(const uint8_t *want0, bool one, uint32_t from, ShPlan *best)
       ShStep st = { SH_MOV, 0, (uint8_t)i, (uint8_t)i, 0, 0 };
       p.st[0] = st;
     } else {
-      p.st[0] = c1[i - nsrc].st;
+      p.st[0] = s1[i - nsrc];
     }
     *best = p;
   }
   if (best->cost <= 4) return;
-  /* two steps */
+  /* two steps: 200 first ones with 200 second ones each, for every shuffle
+     that comes here, of which one in twenty starts with the byte wanted */
+  uint8_t ids[3] = { 2, 0, 1 }, at[SH_MAX_STEPS];
+  uint32_t n2 = sh_gen(ids, nsrc + 1, 2, s2);
+  for (uint32_t j = 0; j < n2; j++) at[j] = (uint8_t)sh_first(&s2[j]);
   for (uint32_t i = 0; i < n1; i++) {
-    memcpy(m[2], c1[i].m, 16);
-    uint8_t ids[3] = { 2, 0, 1 };
-    uint32_t n2 = sh_gen((const uint8_t (*)[16])m, ids, nsrc + 1, 2, c2);
-    for (uint32_t j = 0; j < n2; j++)
-      if (!memcmp(want, c2[j].m, 16)) {
-        best->kind = SHK_PERM; best->n = 2; best->cost = 4;
-        best->st[0] = c1[i].st; best->st[1] = c2[j].st;
-        return;
-      }
+    memcpy(m[2], r1[i], 16);
+    for (uint32_t j = 0; j < n2; j++) {
+      const ShStep *t = &s2[j];
+      if (m[t->a][at[j]] != want[0]) continue;
+      uint8_t r[16];
+      sh_apply(t, m[t->a], m[t->b], r);
+      if (memcmp(want, r, 16)) continue;
+      best->kind = SHK_PERM; best->n = 2; best->cost = 4;
+      best->st[0] = s1[i]; best->st[1] = *t;
+      return;
+    }
   }
 }
 

@@ -29,6 +29,13 @@ M = {
                 '      ok = b0 / 16 < nsrc && cnt < SH_MAX_INS;'),
  'ins_bytes': m('      for (uint32_t b = 1; b < E && ok; b++) ok = want[L * E + b] == b0 + b;\n', ''),
  'ins_max': m('#define SH_MAX_INS 4\n', '#define SH_MAX_INS 5\n'),
+ # which byte a step starts with
+ 'first_dup': m('    case SH_DUP: return (uint32_t)st->k << st->e;\n', ''),
+ 'first_rev': m('    case SH_REV: return (1u << st->k) - (1u << st->e);\n', ''),
+ 'first_ext': m('    case SH_EXT: return st->k;\n', ''),
+ 'first_zip2': m('    case SH_ZIP2: return 8;\n', ''),
+ 'first_uzp2': m('    case SH_UZP2: case SH_TRN2: return 1u << st->e;\n', '    case SH_TRN2: return 1u << st->e;\n'),
+ 'first_trn2': m('    case SH_UZP2: case SH_TRN2: return 1u << st->e;\n', '    case SH_UZP2: return 1u << st->e;\n'),
  # which is taken
  'pl_one': m('    want[i] = one ? want0[i] & 15 : want0[i];', '    want[i] = want0[i];'),
  'pl_tbl2': m('  if (from == 3) { best->kind = SHK_TBL2; best->cost = 7; }',
