@@ -107,6 +107,7 @@ M = {
  'refs_lead': m('vemit(f, vguard, backward ? I_LEU : I_GEU, VT_I32, L->first, Q->first, 0, 0);', 'vemit(f, vguard, I_GEU, VT_I32, L->first, Q->first, 0, 0);'),
  'refs_lowest': m('#define V_LOWEST(G) (backward ?', '#define V_LOWEST(G) (0 ?'),
  'refs_last': m('             : vemit(f, vbody, I_SUB, VT_I32, cnt32, ir_emit(f, vbody, I_CONST, VT_I32, NULL, 0, 1, 0), 0, 0);\n', '             : cnt32;\n'),
+ 'refs_near': m('    f->blocks[vguard].cold = f->blocks[vbody].cold = f->blocks[vexit].cold = true;\n', ''),
  'refs_null_made': m('      if (gc_is_null_const(f, v))\n        v = ir_emit(f, vbody,', '      if (0)\n        v = ir_emit(f, vbody,'),
  # ---- the runtime's own loops
  'move_up': r('  if (d < s) {\n    for (; n >= 8; d += 8, s += 8, n -= 8)', '  if (d > s) {\n    for (; n >= 8; d += 8, s += 8, n -= 8)'),

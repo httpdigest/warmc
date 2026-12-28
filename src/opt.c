@@ -28422,6 +28422,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       ir_emit(f, vbody, I_ARRAY_OP, 0, a5, 5, type, ARRO_MK(ARRO_FILL, 0));
     }
 #undef V_LOWEST
+    /* Few loops are long enough for the call, and it must not cost the others
+       more than the count's test: what they keep in registers stays there,
+       and is saved around the call.  (Of a loop that fills a deque, which
+       grows seldom, the counter would be in the frame.) */
+    f->blocks[vguard].cold = f->blocks[vbody].cold = f->blocks[vexit].cold = true;
     f->blocks[vbody].term = T_JUMP;
     ir_add_edge(f, vbody, vexit, NULL, 0);
   }
