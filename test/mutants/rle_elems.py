@@ -25,7 +25,7 @@ M = {
                 '                  ? true'),
  'loop_set': m('        wel[bi] |= (uint16_t)(1u << rle_elem_kind((uint32_t)in->imm2,',
                '        wel[bi] |= 0 * (uint16_t)(1u << rle_elem_kind((uint32_t)in->imm2,'),
- 'loop_op': m('      else if (in->op == I_ARRAY_OP) wel[bi] = 0xffff;', '      else if (in->op == I_ARRAY_OP) wel[bi] = 0;'),
+ 'loop_op': m('      else if (rle_writes_elems(in)) wel[bi] = 0xffff;', '      else if (rle_writes_elems(in)) wel[bi] = 0;'),
  'loop_me': m('        if (inloop[x]) { m |= wmask[x]; me |= wel[x]; killed',
               '        if (inloop[x]) { m |= wmask[x]; killed'),
  # what a write gives, and a read's key

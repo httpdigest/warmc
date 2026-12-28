@@ -15,7 +15,7 @@ REGION = '    if (!ret[x] || B->rpo > g->blocks[bi].rpo) continue;\n' + AHEAD
 GLOBAL = '      return !fx->gany && (in->imm >= FX_GBITS || !(fx->gmask >> in->imm & 1));\n'
 FIXED = '      if (gc_field_immutable(g, v)) return true;\n      /* fall through */\n    case I_FIELD_SET:\n'
 FIELD = '      return !(fx->gc_field_mask & gc_off_bit(in->imm));\n'
-MEMORY = '    case I_LOAD: case I_VLOAD: case I_VLDN: case I_MEM_SIZE:\n      return !fx->writes_mem;\n'
+MEMORY = '    case I_LOAD: case I_MEM_SIZE:\n      return !fx->writes_mem;\n'
 TABLE = '    case I_TABLE_GET: case I_TABLE_SIZE:\n      return false;\n'
 M = {
  'at_the_call': m(DROP, 'if (in->op == I_CALL_REF && (cur >> j & 1)) {'),

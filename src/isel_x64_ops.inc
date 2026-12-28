@@ -2753,6 +2753,15 @@ static void emit_inst(Isel *s, Ref v) {
       break;
     }
 
+    case I_ELEM_PTR: {
+      int x = rd(s, a[0], S0), i = rd(s, a[1], S1);
+      emit_gc_canon(s, TMP1, x);
+      int d = wr(s, v, S0);
+      x64_lea(B, 1, d, TMP1, i, (int)in->imm2, (int32_t)in->imm);
+      commit(s, v, d);
+      break;
+    }
+
     case I_ARRAY_DATA:
       warmc_fatal("internal: array.data, a native import's, on x86-64");
 

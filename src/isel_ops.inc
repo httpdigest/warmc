@@ -2828,6 +2828,16 @@ static void emit_inst(Isel *s, Ref v) {
       break;
     }
 
+    case I_ELEM_PTR: {
+      int x = rd(s, a[0], S0), i = rd(s, a[1], S1);
+      int d = wr(s, v, S2);
+      a64_ubfm(B, SF64, TMP0, x, 0, 55);
+      a64_add_uxtw(B, d, TMP0, i, (int)in->imm2);
+      a64_add_imm(B, SF64, d, d, (uint32_t)in->imm, 0);
+      commit(s, v, d);
+      break;
+    }
+
     case I_ARRAY_DATA: {
       int x = rd(s, a[0], S0);
       if (in->imm2 & GCF_NULLCHK) trap_if_zero(s, SF64, x, TRAP_NULL_REF);

@@ -2587,7 +2587,7 @@ const char *ir_op_name(uint16_t op) {
     N(I_ARRAY_NEW, "array.new"), N(I_ARRAY_NEW_SEG, "array.new_seg"),
     N(I_ARRAY_OP, "array.op"),
     N(I_ARRAY_GET, "array.get"), N(I_ARRAY_SET, "array.set"),
-    N(I_ARRAY_LEN, "array.len"), N(I_ARRAY_DATA, "array.data"),
+    N(I_ARRAY_LEN, "array.len"), N(I_ARRAY_DATA, "array.data"), N(I_ELEM_PTR, "elem_ptr"),
     N(I_GC_LAB_OPEN, "gc.lab_open"), N(I_GC_LAB_FLUSH, "gc.lab_flush"),
     N(I_GC_BADMASK, "gc.badmask"),
     N(I_REF_TEST, "ref.test"), N(I_REF_SLOT, "ref.test.slot"), N(I_REF_CONVERT, "ref.convert"), N(I_REF_I31, "ref.i31"), N(I_I31_GET, "i31.get"),
@@ -2759,7 +2759,8 @@ static bool ir_is_mem_base(const IrFunc *f, Ref x) {
 
 /* Where an access reads or writes.  A native address is made by mem_ptr, or
    of mem_base, or of another native one; every other address is an index,
-   counted from its memory's base.  The back ends tell which of the two a
+   counted from its memory's base.  An element's in an array, which only a
+   vector access takes that says so (VMEM_ELEMS), is made by elem_ptr.  The back ends tell which of the two a
    load or a store has by the instructions that make it, a mem_ptr or a
    mem_addr of a mem_base, and add the base to any other.  So a merge, a copy
    or a sum of native addresses serves a vector access, which takes native
@@ -2767,6 +2768,7 @@ static bool ir_is_mem_base(const IrFunc *f, Ref x) {
    own, imm, is read only beside a mem_ptr.  Off unless WARMC_VERIFY_SSA is
    set. */
 static void ir_verify_addrs(IrFunc *f, const char *stage) {
+  enum { AT_MEM = 1, AT_ELEM = 2 };
   uint8_t *native = xcalloc(f->ninsts ? f->ninsts : 1, 1);
 #define NATIVE(x_) native[ir_resolve(f, (x_))]
   for (bool again = true; again;) {
@@ -2777,12 +2779,13 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
         Ref v = b->insts[i];
         Inst *in = &f->insts[v];
         Ref *a = ir_args(f, v);
-        bool n = native[v];
+        uint8_t n = native[v];
         switch (in->op) {
-          case I_MEM_PTR: case I_MEM_BASE: n = true; break;
-          case I_MEM_ADDR: n = in->nargs == 2 && NATIVE(a[1]); break;
-          case I_ADD: case I_SELECT: n = NATIVE(a[0]) || NATIVE(a[1]); break;
-          case I_SUB: n = NATIVE(a[0]) && !NATIVE(a[1]); break;
+          case I_MEM_PTR: case I_MEM_BASE: n = AT_MEM; break;
+          case I_ELEM_PTR: n = AT_ELEM; break;
+          case I_MEM_ADDR: n = in->nargs == 2 ? NATIVE(a[1]) : 0; break;
+          case I_ADD: case I_SELECT: n = NATIVE(a[0]) | NATIVE(a[1]); break;
+          case I_SUB: n = NATIVE(a[1]) ? 0 : NATIVE(a[0]); break;
           case I_COPY: n = NATIVE(a[0]); break;
           default: break;
         }
@@ -2792,7 +2795,8 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
         Edge *e = &b->succs[s];
         for (uint32_t j = 0; j < e->nargs; j++) {
           Ref p = f->blocks[e->target].params[j];
-          if (NATIVE(e->args[j]) && !native[p]) { native[p] = 1; again = true; }
+          uint8_t n = native[p] | NATIVE(e->args[j]);
+          if (n != native[p]) { native[p] = n; again = true; }
         }
       }
     }
@@ -2810,6 +2814,8 @@ static void ir_verify_addrs(IrFunc *f, const char *stage) {
       const char *bad = NULL;
       if (vec) {
         if (!native[at]) bad = "takes an index for a native address";
+        else if (native[at] != (in->imm2 & VMEM_ELEMS ? AT_ELEM : AT_MEM))
+          bad = "takes an element's address for the memory's, or the other way round";
       } else if (addr) {
         if (native[at]) bad = "takes a native address for an index";
       } else if (native[at] && ai->op != I_MEM_PTR &&

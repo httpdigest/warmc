@@ -10,16 +10,16 @@
 ;;                        to itself
 ;;   tables               three tables of eight ways
 ;;   down5                one of the five steps down: not copied
-;; (the shapes count the one check left and the test of $fill's loop).
+;; (the shapes count the one check left).
 ;; most5: five tables swap two bytes or not, and neither needs a check as an
 ;; index of an array of 256 (ir.c ir_value_max).
 ;; stats -O2: bce_versioned=6
 ;; shape: most5 b\.hs=0
-;; shape: step5 b\.hs=2
-;; shape: step15 b\.hs=2
-;; shape: step17 b\.hs=2
-;; shape: round15 b\.hs=2
-;; shape: down5 b\.hs=2
+;; shape: step5 b\.hs=1
+;; shape: step15 b\.hs=1
+;; shape: step17 b\.hs=1
+;; shape: round15 b\.hs=1
+;; shape: down5 b\.hs=1
 ;; run: step4 60 0 0 => i32:295254
 ;; run: step4 99 5 40 => i32:1455492
 ;; run: step4 100 17 88 => i32:556836

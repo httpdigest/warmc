@@ -131,7 +131,7 @@ HEAD = """\
 ;;                        to itself
 ;;   tables               three tables of eight ways
 ;;   down5                one of the five steps down: not copied
-;; (the shapes count the one check left and the test of $fill's loop).
+;; (the shapes count the one check left).
 ;; most5: five tables swap two bytes or not, and neither needs a check as an
 ;; index of an array of 256 (ir.c ir_value_max).
 """
@@ -144,7 +144,7 @@ def main(path):
     with open(path, "w", newline="\n") as f:
         f.write(HEAD)
         f.write(";; stats -O2: bce_versioned=6\n")
-        for fn, n in (("most5", 0), ("step5", 2), ("step15", 2), ("step17", 2), ("round15", 2), ("down5", 2)):
+        for fn, n in (("most5", 0), ("step5", 1), ("step15", 1), ("step17", 1), ("round15", 1), ("down5", 1)):
             f.write(";; shape: %s b\\.hs=%d\n" % (fn, n))
         for _, runs in fns:
             for r in runs:

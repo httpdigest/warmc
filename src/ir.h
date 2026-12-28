@@ -146,6 +146,13 @@ typedef enum {
      until the next safepoint -- the collector may move the array then --
      so it has an effect: nothing moves it from just before its call. */
   I_ARRAY_DATA,
+  /* args: an array, an i32 -> the address of the element of that number, as
+     a plain number without the reference's colour: imm past the array's own
+     address, elements of 1 << imm2 bytes.  Neither bound nor null is looked
+     at.  The collector may move the array at the next safepoint, so this has
+     an effect as I_ARRAY_DATA has; the vector loop it is made ahead of has
+     no safepoint, and nothing reads it after. */
+  I_ELEM_PTR,
 
   I_GC_LAB_OPEN,
   I_GC_LAB_FLUSH,
@@ -253,6 +260,9 @@ typedef enum {
 #define VLDN_LANE(x)      ((uint32_t)(x) & 0xffu)
 #define VLDN_S(x)         ((uint32_t)((x) >> 8) & 0xffu)
 #define VLDN_M(x)         ((uint32_t)((x) >> 16) & 0xffu)
+/* a vector load's or store's imm2: what it reads or writes is not linear
+   memory but elements of an array, off a pointer I_ELEM_PTR made */
+#define VMEM_ELEMS        (1u << 24)
 
 #define MEMF_SIZE(x)   ((x) & 7u)
 #define MEMF_SIGNED    8u
@@ -908,6 +918,9 @@ typedef struct {
      pass_dead_params) */
   uint64_t dead_params;
   uint64_t insts_emitted, spills, reloads, vectorized, self_tail, acc_tail, addr_nowrap;
+  /* loops that only move references, made one array.copy or array.fill
+     (opt.c vectorize_one) */
+  uint64_t ref_moves;
   /* tail calls of a function that tail-calls back, its body taken in
      (inline.c inline_tail_pairs) */
   uint64_t tail_pairs;

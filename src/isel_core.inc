@@ -1141,6 +1141,7 @@ static void analyse_function(Isel *s) {
           touches_instance = true;
           break;
         case I_VLOAD: case I_VSTORE: case I_VLDN:
+          if (in->imm2 & VMEM_ELEMS) break;
           s->needs_mem = true;
           touches_instance = true;
           break;

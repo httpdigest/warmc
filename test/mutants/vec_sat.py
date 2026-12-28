@@ -61,7 +61,7 @@ M_LO = '  Ref pl = vemit(f, c->vbody, I_VEXTMUL, VT_V128, x, yv, 1, c->lane + 1)
 M_HI = '  Ref ph = vemit(f, c->vbody, I_VEXTMUL, VT_V128, x, yv, 3, c->lane + 1);'
 M_NARROW = '  return vemit(f, c->vbody, I_VNARROW, VT_V128, pl, ph, 1, c->lane);'
 GOK = '  c->gok = c->gok == REF_NONE ? cond : vemit(c->f, c->vguard, I_AND, VT_I32, c->gok, cond, 0, 0);'
-AND = '  if (ctx.gok != REF_NONE) ok = vemit(f, vguard, I_AND, VT_I32, ok, ctx.gok, 0, 0);'
+AND = '  if (ctx.gok != REF_NONE) ok = v_both(f, vguard, ok, ctx.gok);'
 CAP = '    while (R > 1 && nld * R > 4 * ir_vec_copies()) R >>= 1;'
 NARROW = '      int t = d == y ? FTMP : d;'
 CMP_US = '        us = us && v_fits_lane(f, aj[0], ml) && v_fits_lane(f, aj[1], ml);'

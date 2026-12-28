@@ -6,8 +6,8 @@ a fixed distance apart only where their addresses are the same function of the
 counter, and an index's shift is taken by its own type's amount.  Killed by
 test/cases_opt/vec_addr.wat's answers and count."""
 O, I = 'src/opt.c', 'src/ir.c'
-GOES = '''  return a->store == G->store && a->base == G->base && a->mem == G->mem &&
-         a->ivx == G->ivx && a->coeff == G->coeff;
+GOES = '''  return a->store == G->store && a->arr == G->arr && a->base == G->base &&
+         a->mem == G->mem && a->ivx == G->ivx && a->coeff == G->coeff;
 '''
 LEAST = '''  for (uint32_t t = 1; t < kG; t++)
     if ((acc[pick[t]].off - acc[low].off) & sign) low = pick[t];
@@ -17,7 +17,7 @@ APART = 'bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff =
 M = {
  'member_store': (O, [(GOES, GOES.replace('a->store == G->store && ', ''))]),
  'member_base': (O, [(GOES, GOES.replace('a->base == G->base && ', ''))]),
- 'member_mem': (O, [(GOES, GOES.replace('a->mem == G->mem &&\n', '\n'))]),
+ 'member_mem': (O, [(GOES, GOES.replace('a->mem == G->mem && ', ''))]),
  'member_counter': (O, [(GOES, GOES.replace('a->ivx == G->ivx && ', ''))]),
  'member_stride': (O, [(GOES, GOES.replace(' && a->coeff == G->coeff', ''))]),
  'rise_none': (O, [('    if (t == 0) G->rise = d + a->extra;\n', '    if (t == 0) G->rise = 0;\n')]),
@@ -49,7 +49,7 @@ M = {
  'apart_coeff': (O, [(APART, APART.replace('A->coeff == Bg->coeff', 'A->m == Bg->m'))]),
  'apart_counter': (O, [(APART, APART.replace('A->ivx == Bg->ivx && ', ''))]),
  'apart_base': (O, [(APART, APART.replace('A->base == Bg->base && ', ''))]),
- 'traps_none': (O, [('      uint8_t traps = memsz[g] == REF_NONE ? IRF_TRAPS : 0;\n', '      uint8_t traps = 0;\n')]),
+ 'traps_none': (O, [('      uint8_t traps = memsz[g] == REF_NONE && G->arr == REF_NONE ? IRF_TRAPS : 0;\n', '      uint8_t traps = 0;\n')]),
  'traps_wide': (O, [('          f->insts[raw[c][v]].flags |= traps;\n', '')]),
  'traps_ways': (O, [('            f->insts[G->loaded[c][v]].flags |= traps;\n', '')]),
  'traps_unseen': (I, [('return !(in->flags & IRF_TRAPS);', 'return true;')]),

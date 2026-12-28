@@ -10,10 +10,10 @@ M = {
  'nm_lane0': m('        int l = k == 1 ? 0 : v_lane_of_term(&ctx, redterm[nred][t], VEC_DEPTH);',
                '        int l = v_lane_of_term(&ctx, redterm[nred][t], VEC_DEPTH);'),
  # which counters
- 'iv_backward': m('  if (k == 1 && !backward)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]',
-                  '  if (k == 1)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]'),
- 'iv_k': m('  if (k == 1 && !backward)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]',
-           '  if (!backward)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]'),
+ 'iv_backward': m('  if (k == 1 && !backward && !refs)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]',
+                  '  if (k == 1 && !refs)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]'),
+ 'iv_k': m('  if (k == 1 && !backward && !refs)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]',
+           '  if (!backward && !refs)\n    for (uint32_t p = 0; p < np; p++)\n      if (isiv[p]'),
  'iv_width': m('      if (isiv[p] && v_natural_width((ValType)f->insts[hparam[p]].type) == width)',
                '      if (isiv[p])'),
  # their vectors
@@ -30,7 +30,7 @@ M = {
  'iv_used': m('        c->ivused[q] = true;\n', ''),
  'iv_unused': m('''  for (uint32_t q = 0; q < ctx.niv; q++)
     if (!ctx.ivused[q])
-      for (uint32_t bi = 0; bi < (R > 1 ? 2u : 1u); bi++) bod[bi].nextiv[q] = bod[bi].piv[q];
+      for (uint32_t bi = 0; bi < nbod; bi++) bod[bi].nextiv[q] = bod[bi].piv[q];
 ''', ''),
  'iv_mid': m('    for (uint32_t q = 0; q < ctx.niv; q++) vb_args[nvb++] = bod[0].nextiv[q];\n',
              '    for (uint32_t q = 0; q < ctx.niv; q++) vb_args[nvb++] = vivinit[q];\n'),

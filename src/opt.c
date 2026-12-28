@@ -14431,7 +14431,10 @@ bool opt_once_keeps(IrFunc *g, const OptOpts *o, Ref c, Ref v) {
       return !(fx->gc_field_mask & gc_off_bit(in->imm));
     case I_ARRAY_GET:
       return !fx->gc_array_write;
-    case I_LOAD: case I_VLOAD: case I_VLDN: case I_MEM_SIZE:
+    case I_VLOAD: case I_VLDN:
+      if (in->imm2 & VMEM_ELEMS) return !fx->gc_array_write;
+      /* fall through */
+    case I_LOAD: case I_MEM_SIZE:
       return !fx->writes_mem;
     case I_TABLE_GET: case I_TABLE_SIZE:
       return false;
@@ -18650,6 +18653,8 @@ static void loop_effects(IrFunc *f, const OptOpts *o, const uint32_t *lblk,
            is checked against, so it writes, as far as a load knows,
            anywhere */
         case I_VSTORE:
+          if (f->insts[v].imm2 & VMEM_ELEMS) { lf->gc_array_clobber = true; break; }
+          /* fall through */
         case I_MEM_COPY: case I_MEM_FILL: case I_MEM_INIT:
           lf->writes_mem = lf->writes_anywhere = true;
           break;
@@ -19120,7 +19125,8 @@ static bool inst_hoistable(IrFunc *f, Ref v, bool reach_mem, bool reach_any,
   /* a vector load reads memory as a load does: out of a loop that writes
      none, and only from where the loop always reaches it, since it can
      trap where a guard inside the loop kept it from running */
-  if (in->op == I_VLOAD || in->op == I_VLDN) return reach_mem && !lf->writes_mem;
+  if (in->op == I_VLOAD || in->op == I_VLDN)
+    return reach_mem && !(in->imm2 & VMEM_ELEMS) && !lf->writes_mem;
   if (in->op == I_GLOBAL_GET)
     return !lf->glob_any &&
            (in->imm >= FX_GBITS ||
@@ -23612,15 +23618,26 @@ static bool pass_mem_ptr(IrFunc *f) {
 /* The most copies of the vector body one iteration of the vector loop
    holds; see vectorize_one. */
 #define VEC_MAX_COPY 4
+/* the fewest references a loop has to move for one call of the runtime to do
+   it in less time (vectorize_one): a shift down by one place and a fill took
+   as long either way at 24, a copy from array to array at 11 */
+#define VEC_LEAST_REFS 24u
 
 /* Its address is (base + coeff * counter + off) + extra: the sum in the
    memory's index type, where it wraps, and extra, the access's static
    offset, on top of it, where it does not -- past the last address of all,
    the access traps.  disp is off + extra as if it wrapped too: two accesses
    of one base, coefficient and counter whose disps are d apart are d apart
-   themselves, wherever neither traps for that. */
+   themselves, wherever neither traps for that.
+
+   An access of an array has the array too, arr, and V_ARRAYS for its memory:
+   element base + ecoeff * counter + eoff of it, a sum of 32 bits.  coeff, off
+   and disp say the same in bytes, small enough not to wrap (v_elem_index). */
+#define V_ARRAYS UINT32_MAX
 typedef struct {
   Ref inst;
+  Ref arr;
+  uint32_t ecoeff, eoff;
   Ref base;
   uint64_t off, extra;
   uint64_t disp;
@@ -23638,6 +23655,8 @@ typedef struct {
 } VAcc;
 
 typedef struct {
+  Ref arr;
+  uint32_t ecoeff, eoff;    /* (of the lowest place) */
   Ref base;
   uint32_t ivx;
   uint64_t coeff;
@@ -23655,6 +23674,7 @@ typedef struct {
   Ref member[VEC_MAX_MEMB];
   uint32_t pos[VEC_MAX_MEMB];
   Ref ptr;
+  Ref first;    /* the first iteration's address of it, or index */
   Ref loaded[VEC_MAX_COPY][VEC_MAX_VEC];
   Ref lo, hi;
   bool spec;
@@ -23737,7 +23757,8 @@ static bool v_same_load(const VecCtx *c, Ref a, Ref b) {
   }
   if (!x || !y || x->store || y->store) return false;
   const Inst *ia = &c->f->insts[a], *ib = &c->f->insts[b];
-  return x->base == y->base && x->ivx == y->ivx && x->coeff == y->coeff &&
+  return x->arr == y->arr && x->base == y->base && x->ivx == y->ivx &&
+         x->coeff == y->coeff &&
          x->disp == y->disp && x->mem == y->mem && x->width == y->width &&
          x->spec == y->spec && x->cond == y->cond && x->pol == y->pol &&
          ia->imm2 == ib->imm2 && ia->type == ib->type;
@@ -23831,10 +23852,46 @@ static uint32_t v_natural_width(ValType t) {
   return vt_is_64(t) ? 8u : 4u;
 }
 
+/* A load or a store of linear memory, or of an array: GCF_SIZE and
+   GCF_SIGNED are where MEMF_SIZE and MEMF_SIGNED are. */
+_Static_assert(GCF_SIGNED == MEMF_SIGNED && GCF_SIZE(~0u) == MEMF_SIZE(~0u), "an access's flags");
+static bool v_is_load(uint16_t op) { return op == I_LOAD || op == I_ARRAY_GET; }
+static bool v_is_store(uint16_t op) { return op == I_STORE || op == I_ARRAY_SET; }
+
+/* the value a store stores */
+static Ref v_stored(IrFunc *f, Ref r) {
+  return ir_args(f, r)[f->insts[r].op == I_ARRAY_SET ? 2 : 1];
+}
+
+/* An access of an array that can trap only for there being none, which the
+   guard looks at: its bounds were checked ahead of the loop, or need not be
+   (pass_bce_version, bce). */
+static bool v_plain_elem(const Inst *in) {
+  return (in->imm2 & GCF_NOBOUND) &&
+         !(in->imm2 & (GCF_LENARG | GCF_BIASARG | GCF_MASKARG));
+}
+
+/* The number of the element access a reads or writes, in a counter iv: false
+   where it is no sum of one, or where what it comes to in bytes, stepped by
+   step a round, could be too much for 32 bits' worth of them. */
+static bool v_elem_index(IrFunc *f, const uint8_t *inloop, Ref iv, int64_t step, VAcc *a) {
+  uint64_t cf, of;
+  if (!v_affine(f, inloop, iv, ir_args(f, a->inst)[1], VEC_DEPTH, 0xffffffffu, &a->base, &cf, &of))
+    return false;
+  int64_t c = (int32_t)cf, o = (int32_t)of, most = (int64_t)1 << 26;
+  if (c == 0 || c > most || c < -most || o > most || o < -most) return false;
+  if (step > most || step < -most || c * step > most || c * step < -most) return false;
+  a->ecoeff = (uint32_t)cf; a->eoff = (uint32_t)of;
+  a->coeff = (uint64_t)(c * (int64_t)a->width) & 0xffffffffu;
+  a->off = a->disp = (uint64_t)(o * (int64_t)a->width) & 0xffffffffu;
+  a->extra = 0;
+  a->stride = (uint64_t)(c * step * (int64_t)a->width) & 0xffffffffu;
+  return true;
+}
+
 static ValType v_acc_type(IrFunc *f, Ref r) {
   Inst *in = &f->insts[r];
-  return in->op == I_LOAD ? (ValType)in->type
-                          : (ValType)f->insts[ir_args(f, r)[1]].type;
+  return v_is_load(in->op) ? (ValType)in->type : (ValType)f->insts[v_stored(f, r)].type;
 }
 
 static uint32_t v_lane_of(ValType t) {
@@ -24074,7 +24131,7 @@ static bool v_fits_lane_d(IrFunc *f, Ref v, uint32_t lane, int depth) {
   uint32_t bits = 8u << (uint32_t)VLANE_SIZE(lane);
   if (bits >= 64) return true;
   if (in->op == I_CONST) return in->imm < (1ull << bits);
-  if (in->op == I_LOAD && !(in->imm2 & MEMF_SIGNED) &&
+  if (v_is_load(in->op) && !(in->imm2 & MEMF_SIGNED) &&
       MEMF_SIZE(in->imm2) <= (uint32_t)VLANE_SIZE(lane))
     return true;
   if (((ValType)in->type == VT_I32 || (ValType)in->type == VT_I64) &&
@@ -24890,7 +24947,7 @@ static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dep
     }
   }
 
-  if (op0 == I_LOAD) {
+  if (v_is_load(op0)) {
 
     if (k * st != c->mpv) return REF_NONE;
     for (uint32_t g = 0; g < c->ngrp; g++) {
@@ -25297,7 +25354,7 @@ static int v_lane_of_term(VecCtx *c, Ref v, int depth) {
   IrFunc *f = c->f;
   if (depth <= 0) return -1;
   Inst *in = &f->insts[v];
-  if (in->op == I_LOAD) {
+  if (v_is_load(in->op)) {
     for (uint32_t g = 0; g < c->ngrp; g++)
       for (uint32_t t = 0; t < c->grp[g].n; t++)
         if (c->grp[g].member[t] == v) return (int)t;
@@ -25363,7 +25420,9 @@ static uint32_t v_log2(uint64_t x) {
    T >> log2(U), for a caller that can leave past the loop when no
    iteration is left over; *T_out, if asked for, is then T itself.  A step
    that is not a power of two divides instead of shifting: a loop LLVM
-   unrolled by three walks its array 12 or 24 bytes at a time. */
+   unrolled by three walks its array 12 or 24 bytes at a time.  lim are nlim
+   numbers of iterations more, of type ct, none of which the groups may
+   pass. */
 /* D >> ks, its shift amount made even when it is zero, as it always was */
 static Ref gt_shr(IrFunc *f, uint32_t gb, ValType ct, Ref D, uint32_t ks) {
   Ref sh = ir_emit(f, gb, I_CONST, ct, NULL, 0, ks, 0);
@@ -25373,7 +25432,7 @@ static Ref gt_shr(IrFunc *f, uint32_t gb, ValType ct, Ref D, uint32_t ks) {
 static Ref guard_trip_count(IrFunc *f, uint32_t gb, ValType ct, IrOp rel,
                             uint64_t K, bool down, Ref q0, Ref bound,
                             bool clone_bound, uint32_t U, bool whole,
-                            Ref *T_out, Ref *ok_out) {
+                            const Ref *lim, uint32_t nlim, Ref *T_out, Ref *ok_out) {
   uint32_t cbits = ct == VT_I64 ? 64 : 32;
   uint32_t ks = v_log2(K), us = v_log2(U);
   Ref zero = ir_emit(f, gb, I_CONST, ct, NULL, 0, 0, 0);
@@ -25435,6 +25494,8 @@ static Ref guard_trip_count(IrFunc *f, uint32_t gb, ValType ct, IrOp rel,
   }
 
   Ref M = whole ? T : vemit(f, gb, I_SUB, ct, T, one, 0, 0);
+  for (uint32_t i = 0; i < nlim; i++)
+    M = vemit3(f, gb, I_SELECT, ct, lim[i], M, vemit(f, gb, I_LTU, VT_I32, lim[i], M, 0, 0), 0, 0);
   Ref ush = ir_emit(f, gb, I_CONST, ct, NULL, 0, us, 0);
   Ref cnt = us ? vemit(f, gb, I_SHRU, ct, M, ush, 0, 0) : M;
   Ref cntnz = vemit(f, gb, I_NE, VT_I32, cnt, zero, 0, 0);
@@ -25508,10 +25569,13 @@ static int v_live_slot(IrFunc *f, const uint8_t *inloop, Ref v, const Ref *back,
    need[p] says whether back[p] is read outside the loop other than on the
    exit edge, and so has to become a parameter of the exit block; which
    only a block the latch alone enters can have read so (then everything
-   past the loop is past that block), and only such a block can take. */
+   past the loop is past that block), and only such a block can take.  past,
+   of a loop with other ways out, says of each block which it is reached by
+   (v_past): one the latch's exit does not lead to reads the scalar loop's
+   values as before, one that both do can read none. */
 static bool v_exit_live(IrFunc *f, const uint8_t *inloop, uint32_t latch,
                         uint32_t xsucc, const Ref *back, uint32_t np,
-                        uint8_t *need) {
+                        const uint8_t *past, uint8_t *need) {
   const Edge *ex = &f->blocks[latch].succs[xsucc];
   const Block *xb = &f->blocks[ex->target];
   if (ex->eh || xb->is_pad || inloop[ex->target]) return false;
@@ -25520,13 +25584,35 @@ static bool v_exit_live(IrFunc *f, const uint8_t *inloop, uint32_t latch,
     if (v_live_slot(f, inloop, ex->args[j], back, np) < 0) return false;
   bool ok = true;
 #define V_LIVE(x) do { int p_ = v_live_slot(f, inloop, (x), back, np);      \
-    if (p_ < 0) ok = false; else if (p_ < (int)np) need[p_] = 1; } while (0)
-  for (uint32_t oi = 0; oi < f->norder && ok; oi++)
-    if (!inloop[f->order[oi]]) V_EACH_USE(&f->blocks[f->order[oi]], V_LIVE);
+    if (p_ < 0 || (p_ < (int)np && both)) ok = false;                      \
+    else if (p_ < (int)np) need[p_] = 1; } while (0)
+  for (uint32_t oi = 0; oi < f->norder && ok; oi++) {
+    uint32_t b = f->order[oi];
+    if (inloop[b] || (past && !(past[b] & 1))) continue;
+    bool both = past && (past[b] & 2);
+    V_EACH_USE(&f->blocks[b], V_LIVE);
+  }
 #undef V_LIVE
   for (uint32_t p = 0; p < np && ok; p++)
     if (need[p] && xb->npreds != 1) ok = false;
   return ok;
+}
+
+/* Marks with bit the blocks reached from block from without going into the
+   loop.  work holds as many blocks as f has. */
+static void v_past(IrFunc *f, const uint8_t *inloop, uint32_t from, uint8_t bit, uint8_t *past,
+                   uint32_t *work) {
+  uint32_t n = 0;
+  if (!inloop[from] && !(past[from] & bit)) { past[from] |= bit; work[n++] = from; }
+  while (n) {
+    const Block *b = &f->blocks[work[--n]];
+    for (uint32_t s = 0; s < b->nsuccs; s++) {
+      uint32_t t = b->succs[s].target;
+      if (inloop[t] || (past[t] & bit)) continue;
+      past[t] |= bit;
+      work[n++] = t;
+    }
+  }
 }
 
 /* The loop's constants that something past it reads -- CSE gives the code
@@ -25577,12 +25663,14 @@ static void v_hoist_out_consts(IrFunc *f, const uint8_t *inloop, uint32_t pre) {
    parameter par[p]: in the blocks v_exit_live looked at, the ones reached
    before the vector loop was made (f->order is not yet redone). */
 static void v_exit_rewrite(IrFunc *f, const uint8_t *inloop, const Ref *back,
-                           uint32_t np, const Ref *par) {
+                           uint32_t np, const uint8_t *past, const Ref *par) {
 #define V_SWAP(x) do { for (uint32_t p_ = 0; p_ < np; p_++)                 \
     if (par[p_] != REF_NONE && (x) == back[p_]) { (x) = par[p_]; break; } \
   } while (0)
-  for (uint32_t oi = 0; oi < f->norder; oi++)
-    if (!inloop[f->order[oi]]) V_EACH_USE(&f->blocks[f->order[oi]], V_SWAP);
+  for (uint32_t oi = 0; oi < f->norder; oi++) {
+    uint32_t b = f->order[oi];
+    if (!inloop[b] && !(past && !(past[b] & 1))) V_EACH_USE(&f->blocks[b], V_SWAP);
+  }
 #undef V_SWAP
 }
 #undef V_EACH_USE
@@ -25602,8 +25690,8 @@ static uint32_t v_unroll_for(uint64_t Sa) {
    members from one iteration to the next: a[2i + 1] lies beside a[i + 2] in
    the first only. */
 static bool v_goes_with(const VAcc *a, const VGroup *G) {
-  return a->store == G->store && a->base == G->base && a->mem == G->mem &&
-         a->ivx == G->ivx && a->coeff == G->coeff;
+  return a->store == G->store && a->arr == G->arr && a->base == G->base &&
+         a->mem == G->mem && a->ivx == G->ivx && a->coeff == G->coeff;
 }
 
 /* The accesses like group G's at disp + t * width, t < kG, into pick: ones
@@ -25631,6 +25719,244 @@ static int v_window(const VAcc *acc, uint32_t nacc, const uint8_t *used,
     pick[t] = found;
   }
   return fresh;
+}
+
+/* The loop of header hb and its one way round, from latch: the blocks that
+   reach the latch without going through the header, those two among them; 0
+   for more than cap. */
+static uint32_t v_loop_blocks(IrFunc *f, uint32_t hb, uint32_t latch, uint32_t *set, uint32_t cap) {
+  uint32_t n = 0;
+  set[n++] = hb;
+  if (latch != hb) set[n++] = latch;
+  for (uint32_t i = 1; i < n; i++) {
+    const Block *b = &f->blocks[set[i]];
+    for (uint32_t p = 0; p < b->npreds; p++) {
+      uint32_t k = 0;
+      while (k < n && set[k] != b->preds[p]) k++;
+      if (k < n) continue;
+      if (n == cap) return 0;
+      set[n++] = b->preds[p];
+    }
+  }
+  return n;
+}
+
+/* ---- Tests in the body that leave the loop -------------------------------
+
+   Kotlin's a[i] is if (i < 0 || i >= a.size) throw, Go's and Rust's a branch
+   to a panic, two such tests to a round of c[i] += x * b[i], and each a way
+   out of the loop.  Where a test is of a counter against what the loop does
+   not change, the rounds it lets pass can be counted before the first: the
+   vectors take no more rounds than every such test does, and the scalar
+   loop, which keeps its tests, goes on from there -- past the end, or out by
+   the test that fails, having done all it did before.  A loop with two ends,
+   while (i < n && i < m), is one of these too. */
+#define VEC_MAX_TEST 16
+
+/* the loop goes on from the block that ends in it where cond holds (stay), or
+   where it does not */
+typedef struct { Ref cond; bool stay; } VExit;
+
+/* What the loop goes on for, x rel y: x = base + cf * counter ivx + of, mod
+   2^32 or 2^64 as its type t is wide, d more a round; y a value from outside
+   the loop or a constant, or, y REF_NONE, the length of the array arr. */
+typedef struct {
+  IrOp rel;
+  Ref base, y, arr;
+  uint64_t cf, of;
+  uint32_t ivx;
+  int64_t d;
+  ValType t;
+} VTest;
+
+typedef struct {
+  uint32_t np;
+  const Ref *param;
+  const bool *is, *add;
+  const uint64_t *step;
+} VCounters;
+
+static bool v_test_rel(IrOp r) {
+  switch (r) {
+    case I_LTU: case I_LTS: case I_LEU: case I_LES:
+    case I_GTU: case I_GTS: case I_GEU: case I_GES: case I_NE:
+      return true;
+    default: return false;
+  }
+}
+
+/* Adds to ts what the loop goes on for at an exit: one test, or both of an
+   and that has to hold, or both of an or that must not.  False where one is
+   none the guard can count the rounds of. */
+static bool v_exit_tests(IrFunc *f, const uint8_t *inloop, const VCounters *C, Ref cond, bool stay,
+                         int depth, VTest *ts, uint32_t *n) {
+  const Inst *in = &f->insts[cond];
+  if (depth <= 0) return false;
+  if (in->op == I_EQZ && in->nargs == 1)
+    return v_exit_tests(f, inloop, C, ir_args(f, cond)[0], !stay, depth - 1, ts, n);
+  if (in->op == (stay ? I_AND : I_OR) && in->nargs == 2)
+    return v_exit_tests(f, inloop, C, ir_args(f, cond)[0], stay, depth - 1, ts, n) &&
+           v_exit_tests(f, inloop, C, ir_args(f, cond)[1], stay, depth - 1, ts, n);
+  Ref x, y;
+  IrOp rel = v_continue_rel(f, cond, stay, &x, &y);
+  if (!v_test_rel(rel)) return false;
+  for (int side = 0; side < 2; side++) {
+    if (side) { Ref t = x; x = y; y = t; rel = v_mirror(rel); }
+    VTest T;
+    memset(&T, 0, sizeof T);
+    T.rel = rel;
+    T.t = (ValType)f->insts[x].type;
+    T.y = y;
+    T.arr = REF_NONE;
+    const Inst *yi = &f->insts[y];
+    if (T.t != VT_I32 && T.t != VT_I64) return false;
+    if (inloop[yi->block] && yi->op != I_CONST) {
+      if (yi->op != I_ARRAY_LEN) continue;
+      T.arr = ir_args(f, y)[0];         /* (from outside the loop, as all are) */
+      T.y = REF_NONE;
+    }
+    uint64_t mask = T.t == VT_I64 ? ~0ull : 0xffffffffu;
+    for (uint32_t p = 0; p < C->np; p++) {
+      if (!C->is[p]) continue;
+      if (!v_affine(f, inloop, C->param[p], x, VEC_DEPTH, mask, &T.base, &T.cf, &T.of) || !T.cf)
+        continue;
+      uint64_t d = T.cf * (C->add[p] ? C->step[p] : (uint64_t)0 - C->step[p]);
+      T.d = T.t == VT_I64 ? (int64_t)d : (int64_t)(int32_t)(uint32_t)d;
+      T.ivx = p;
+      uint64_t a = T.d < 0 ? (uint64_t)0 - (uint64_t)T.d : (uint64_t)T.d;
+      if (!a || a > (1u << 20) || (a & (a - 1))) return false;
+      for (uint32_t i = 0; i < *n; i++) {
+        const VTest *o = &ts[i];
+        bool same_y = o->arr != REF_NONE || T.arr != REF_NONE ? o->arr == T.arr : o->y == T.y;
+        if (o->rel == T.rel && o->base == T.base && o->cf == T.cf && o->of == T.of &&
+            o->ivx == p && o->t == T.t && same_y)
+          return true;
+      }
+      if (*n == VEC_MAX_TEST) return false;
+      ts[(*n)++] = T;
+      return true;
+    }
+  }
+  return false;
+}
+
+/* base + cf * p0 + of in block gb, of type t, mod 2^32 or 2^64: what an
+   address, an index or a test's side is in the first round, whose counter
+   p0 is.  REF_NONE for base: none. */
+static Ref v_first(IrFunc *f, uint32_t gb, ValType t, uint64_t cf, Ref p0, Ref base, uint64_t of) {
+  uint64_t mask = t == VT_I64 ? ~0ull : 0xffffffffu, p0v;
+  Ref a0 = REF_NONE;
+  if (is_const(f, p0, &p0v)) {
+    of = (of + cf * p0v) & mask;
+  } else {
+    a0 = p0;
+    if ((ValType)f->insts[a0].type != t)
+      a0 = vemit(f, gb, I_WRAP, t, a0, REF_NONE, 0, 0);
+    if (cf != 1)
+      a0 = vemit(f, gb, I_MUL, t, a0, ir_emit(f, gb, I_CONST, t, NULL, 0, cf, 0), 0, 0);
+  }
+  if (base != REF_NONE) {
+    if ((ValType)f->insts[base].type != t)
+      base = vemit(f, gb, I_WRAP, t, base, REF_NONE, 0, 0);
+    a0 = a0 == REF_NONE ? base : vemit(f, gb, I_ADD, t, a0, base, 0, 0);
+  }
+  if (of || a0 == REF_NONE) {
+    Ref dc = ir_emit(f, gb, I_CONST, t, NULL, 0, of, 0);
+    a0 = a0 == REF_NONE ? dc : vemit(f, gb, I_ADD, t, a0, dc, 0, 0);
+  }
+  return a0;
+}
+
+/* a and b, where a may be none yet */
+static Ref v_both(IrFunc *f, uint32_t gb, Ref a, Ref b) {
+  return a == REF_NONE ? b : vemit(f, gb, I_AND, VT_I32, a, b, 0, 0);
+}
+
+/* Emits into gb how many rounds from the first pass test T, or fewer, and
+   ands into *ok that the first does.  x goes from e by D up or down: to y, or
+   to the end of its numbers on a side y does not bound -- no further, as it
+   wraps there.  Where the count needs more bits than there are it comes out
+   small, which is no harm.  REF_NONE: every round the loop's own end allows,
+   where the first passes: walks says that x is the counter that end is of,
+   which gets there without a wrap. */
+static Ref v_test_rounds(IrFunc *f, uint32_t gb, const VTest *T, Ref p0, bool walks, Ref *ok) {
+  ValType t = T->t;
+  bool up = T->d > 0;
+  uint64_t D = (uint64_t)(up ? T->d : -T->d), mask = t == VT_I64 ? ~0ull : 0xffffffffu, ek;
+  uint64_t smin = t == VT_I64 ? 1ull << 63 : 1ull << 31;
+  Ref e = v_first(f, gb, t, T->cf, p0, T->base, T->of);
+  Ref y;
+  if (T->arr != REF_NONE) {
+    y = vemit(f, gb, I_ARRAY_LEN, VT_I32, T->arr, REF_NONE, 0, 0);
+  } else {
+    uint64_t yk;
+    y = is_const(f, T->y, &yk) ? ir_emit(f, gb, I_CONST, t, NULL, 0, yk, 0) : T->y;
+  }
+  bool above = T->rel == I_GTU || T->rel == I_GTS || T->rel == I_GEU || T->rel == I_GES;
+  bool incl = T->rel == I_LEU || T->rel == I_LES || T->rel == I_GEU || T->rel == I_GES;
+  bool sgn = T->rel == I_LTS || T->rel == I_LES || T->rel == I_GTS || T->rel == I_GES;
+  bool ne = T->rel == I_NE;
+  /* (from 0 up to a number that has no sign, the count, which has to be
+     some, says it) */
+  bool zero = up && is_const(f, e, &ek) && ek == 0 &&
+              (T->rel == I_LTU || (T->rel == I_LTS && T->arr != REF_NONE));
+  if (!ne && !zero)
+    *ok = v_both(f, gb, *ok, vemit(f, gb, T->rel, VT_I32, e, y, 0, 0));
+  bool toward = ne || above != up;       /* x walks to y, not away from it */
+  if (!toward) {
+    if (walks && sgn) return REF_NONE;
+    y = ir_emit(f, gb, I_CONST, t, NULL, 0, (up ? (sgn ? smin - 1 : ~0ull) : (sgn ? smin : 0)) & mask, 0);
+    incl = true;
+  }
+  Ref room = vemit(f, gb, I_SUB, t, up ? y : e, up ? e : y, 0, 0);
+  Ref lg = ir_emit(f, gb, I_CONST, t, NULL, 0, v_log2(D), 0);
+  if (!incl && D > 1)
+    room = vemit(f, gb, I_ADD, t, room, ir_emit(f, gb, I_CONST, t, NULL, 0, D - 1, 0), 0, 0);
+  if (D > 1) room = vemit(f, gb, I_SHRU, t, room, lg, 0, 0);
+  if (incl)
+    room = vemit(f, gb, I_ADD, t, room, ir_emit(f, gb, I_CONST, t, NULL, 0, 1, 0), 0, 0);
+  return room;
+}
+
+/* The rounds v_test_rounds would count for test T from a first value p0 and,
+   on the other side, y: ~0 for no limit. */
+static uint64_t v_test_rounds_of(const VTest *T, uint64_t p0, uint64_t y) {
+  uint32_t bits = T->t == VT_I64 ? 64 : 32;
+  uint64_t mask = T->t == VT_I64 ? ~0ull : 0xffffffffu, top = 1ull << (bits - 1);
+  uint64_t e = (T->cf * p0 + T->of) & mask;
+  bool up = T->d > 0;
+  uint64_t D = (uint64_t)(up ? T->d : -T->d);
+  y &= mask;
+  bool above = T->rel == I_GTU || T->rel == I_GTS || T->rel == I_GEU || T->rel == I_GES;
+  bool incl = T->rel == I_LEU || T->rel == I_LES || T->rel == I_GEU || T->rel == I_GES;
+  bool sgn = T->rel == I_LTS || T->rel == I_LES || T->rel == I_GTS || T->rel == I_GES;
+  if (T->rel != I_NE) {
+    uint64_t a = sgn ? e ^ top : e, b = sgn ? y ^ top : y;
+    if (!(above ? a > b : a < b) && !(incl && a == b)) return 0;
+    if (above == up) return ~0ull;
+  }
+  uint64_t room = (up ? y - e : e - y) & mask;
+  return incl ? room / D + 1 : room / D + (room % D != 0);
+}
+
+/* Whether the loads of group L read every element before the stores of group
+   Q, of the same pointer and pace, write it: they sweep ahead of them, d
+   bytes, the way the loop goes, as in a[i] = a[i + 1].  An iteration's
+   loads then read nothing the iterations before it wrote, and where its own
+   stores write what it loads they do so after -- so it is with vectors,
+   whose loads all come before their stores, however many iterations they
+   hold. */
+static bool v_loads_lead(const VAcc *acc, uint32_t nacc, const VGroup *L, const VGroup *Q,
+                         uint64_t d, uint32_t width) {
+  if (d % width) return false;
+  for (uint32_t i = 0; i < nacc; i++) {
+    if (acc[i].store || !v_goes_with(&acc[i], L)) continue;
+    for (uint32_t j = 0; j < nacc; j++)
+      if (acc[j].store && v_goes_with(&acc[j], Q) && acc[j].disp == acc[i].disp &&
+          acc[j].pos < acc[i].pos)
+        return false;
+  }
+  return true;
 }
 
 /* Splits the address of group G's lowest place, pick[0]'s, into the least of
@@ -25704,6 +26030,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   bool gpol[VEC_MAX_BLK];
   VSel sels[VEC_MAX_SEL];
   uint32_t nsel = 0;
+  VExit xit[VEC_MAX_TEST];
+  uint32_t nxit = 0;
+  uint32_t nat[VEC_MAX_BLK], nnat = v_loop_blocks(f, hb, latch, nat, VEC_MAX_BLK);
+  if (!nnat) VREJ("body too many blocks");
   {
     uint32_t cur = hb;
     for (;;) {
@@ -25720,6 +26050,19 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       uint32_t arm, arm2 = REF_NONE, mrg;
       bool taken_is_arm;
 
+      /* a way out of the loop (VTest): whether its test is one the guard
+         can count the rounds of, the counters say, further down */
+      bool xin = false, yin = false;
+      for (uint32_t i = 0; i < nnat; i++) { xin |= nat[i] == x; yin |= nat[i] == y; }
+      if (xin != yin) {
+        if (nxit == VEC_MAX_TEST) VREJ("too many ways out of the loop");
+        xit[nxit].cond = cb->term_arg;
+        xit[nxit++].stay = xin;
+        cur = xin ? x : y;
+        if (f->blocks[cur].nparams || f->blocks[cur].npreds != 1) VREJ("a test leads into a merge");
+        continue;
+      }
+
       if (v_is_arm(f, x, y)) { arm = x; mrg = y; taken_is_arm = true; }
       else if (v_is_arm(f, y, x)) { arm = y; mrg = x; taken_is_arm = false; }
 
@@ -25734,11 +26077,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       else {
 
         Block *bx = &f->blocks[x], *by = &f->blocks[y];
-        uint32_t lrpo = f->blocks[latch].rpo, hrpo = h->rpo;
-        bool xout = bx->rpo > lrpo || bx->rpo < hrpo;
-        bool yout = by->rpo > lrpo || by->rpo < hrpo;
-        if (xout || yout) VREJ("body branches out of the loop");
-        else if (x == latch || y == latch) VREJ("body branches to the latch");
+        if (x == latch || y == latch) VREJ("body branches to the latch");
         else if (bx->rpo <= cb->rpo || by->rpo <= cb->rpo)
           VREJ("body has a nested loop");
         else if (bx->npreds != 1 && by->npreds != 1)
@@ -25839,6 +26178,14 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       case I_LOAD: case I_STORE: case I_MEM_ADDR: case I_MEM_PTR:
 
       case I_MEM_BASE:
+        break;
+      case I_ARRAY_GET: case I_ARRAY_SET:
+        if (!v_plain_elem(in)) VREJ_OP("body op with a check", in->op);
+        /* fall through */
+      /* a test's: the guard reads it for itself */
+      case I_ARRAY_LEN:
+        if (inloop[f->insts[ir_args(f, body[i])[0]].block]) VREJ("array made in the loop");
+        break;
       case I_EQ: case I_NE: case I_LTU: case I_LTS: case I_GTU: case I_GTS:
       case I_LEU: case I_LES: case I_GEU: case I_GES: case I_EQZ:
       case I_SELECT:
@@ -25848,7 +26195,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
       case I_EXTENDU: case I_EXTENDS: case I_WRAP:
       case I_EXT8S: case I_EXT16S: case I_EXT32S:
-      case I_NOP: case I_PARAM:
+      case I_NOP: case I_PARAM: case I_REF_NULL: case I_REF_CONVERT:
         break;
       /* -fexact-trap's check of a store's range (ir_build.c's mem_ea), or
          one of an offset past the guard region: each is of one of the
@@ -25885,25 +26232,52 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   }
   if (!niv) VREJ("no induction variable");
 
+  VTest test[VEC_MAX_TEST];
+  uint32_t ntest = 0;
+  {
+    VCounters C = { np, hparam, isiv, ivadd, ivstep };
+    for (uint32_t i = 0; i < nxit; i++)
+      if (!v_exit_tests(f, inloop, &C, xit[i].cond, xit[i].stay, VEC_DEPTH, test, &ntest))
+        VREJ("body branches out of the loop");
+  }
+
   VAcc acc[VEC_MAX_ACC];
   uint32_t nacc = 0;
+  /* References go through no lane: each load has the collector's barrier to
+     pass.  A loop that does nothing but move them, cast or not -- the shift
+     behind ArrayList.remove, a copy, a fill -- is one array.copy or
+     array.fill of all its rounds in the vector loop's place. */
+  bool refs = false;
   for (uint32_t i = 0; i < nbody; i++) {
     Ref r = body[i];
     Inst *in = &f->insts[r];
-    if (in->op != I_LOAD && in->op != I_STORE) continue;
+    if (!v_is_load(in->op) && !v_is_store(in->op)) continue;
     if (nacc == VEC_MAX_ACC) VREJ("too many accesses");
     acc[nacc].spec = bspec[i];
     acc[nacc].cond = bcond[i];
     acc[nacc].pol = bpol[i];
     uint32_t w, ln;
-    if (!v_acc_shape(f, r, &w, &ln)) VREJ("access shape");
+    bool elem = in->op == I_ARRAY_GET || in->op == I_ARRAY_SET;
+    if (elem && vt_is_ref(v_acc_type(f, r))) { refs = true; w = 8; ln = VLANE_I64; }
+    else if (!v_acc_shape(f, r, &w, &ln)) VREJ("access shape");
     acc[nacc].inst = r;
     acc[nacc].pos = i;
-    acc[nacc].store = in->op == I_STORE;
-    acc[nacc].mem = MEMF_MEM(in->imm2);
+    acc[nacc].store = v_is_store(in->op);
+    acc[nacc].arr = elem ? ir_args(f, r)[0] : REF_NONE;
+    acc[nacc].ecoeff = acc[nacc].eoff = 0;
+    acc[nacc].mem = elem ? V_ARRAYS : MEMF_MEM(in->imm2);
     acc[nacc].width = w;
     acc[nacc].lane = ln;
     nacc++;
+  }
+  if (refs) {
+    const VAcc *Q = &acc[nacc - 1];
+    Ref sv = Q->store ? gc_ref_root(f, v_stored(f, Q->inst)) : REF_NONE;
+    bool copies = nacc == 2 && !acc[0].store && sv == acc[0].inst;
+    bool fills = nacc == 1 && sv != REF_NONE &&
+                 (!inloop[f->insts[sv].block] || gc_is_null_const(f, sv));
+    if ((!copies && !fills) || acc[0].spec || Q->spec || niv != np)
+      VREJ("references it does more than move");
   }
   /* A loop that touches no memory vectorises for what it carries round, in
      its lanes, one element an iteration: gobench/bigstruct sums (r & 3) +
@@ -25944,6 +26318,13 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     for (uint32_t p = 0; p < np && !found; p++) {
       ValType ivt = (ValType)f->insts[hparam[p]].type;
       if (!isiv[p] || (ivt != at && !(at == VT_I32 && ivt == VT_I64))) continue;
+      if (acc[i].arr != REF_NONE) {
+        uint64_t st = ivadd[p] ? ivstep[p] : (uint64_t)0 - ivstep[p];
+        found = v_elem_index(f, inloop, hparam[p], ivt == VT_I64 ? (int64_t)st : (int32_t)st,
+                             &acc[i]);
+        acc[i].ivx = p;
+        continue;
+      }
       Ref b;
       uint64_t cf, of, ex;
       if (!v_access_addr(f, inloop, hparam[p], acc[i].inst, VEC_DEPTH, amask,
@@ -25986,6 +26367,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     nvec = (uint32_t)(Sa / VEC_BYTES);
     if (nvec > VEC_MAX_VEC) VREJ("stride spans too many vectors");
   }
+  if (refs) {
+    if (Sa != width) VREJ("references with others between them");
+    U = 1;
+  }
   uint32_t k = (uint32_t)(Sa / width);
   uint32_t mpv = k / nvec;
   uint32_t W = (uint32_t)(Sa * U);
@@ -26005,7 +26390,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   ctx.half = -1; ctx.awidth = width; ctx.alane = lane;
   /* the counters a lane may hold: of the lanes' width, one element an
      iteration, forward (backward, the lanes run against the iterations) */
-  if (k == 1 && !backward)
+  if (k == 1 && !backward && !refs)
     for (uint32_t p = 0; p < np; p++)
       if (isiv[p] && v_natural_width((ValType)f->insts[hparam[p]].type) == width)
         ctx.ivpar[ctx.niv++] = hparam[p];
@@ -26020,6 +26405,8 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     if (ctx.ngrp == VEC_MAX_GRP) VREJ("too many groups");
     VGroup *G = &ctx.grp[ctx.ngrp++];
     memset(G, 0, sizeof *G);
+    G->arr = acc[i].arr;
+    G->ecoeff = acc[i].ecoeff;
     G->base = acc[i].base;
     G->ivx = acc[i].ivx;
     G->coeff = acc[i].coeff;
@@ -26065,6 +26452,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       if (best <= 0) VREJ("group not contiguous");
     }
     G->disp = gdisp;
+    G->eoff = acc[pick[0]].eoff;
     if (!v_group_rise(acc, pick, kG, width, amask, G)) VREJ("group's offsets do not line up");
 
     uint64_t ev;
@@ -26094,6 +26482,26 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
               ctx.grp[g].m, ctx.grp[g].nv, ctx.grp[g].n);
   }
 
+  /* The arrays that must not be null for the vector loop to run, and may
+     be, are looked at ahead of the guard, which reads the lengths of some:
+     at one that is, the scalar loop traps, where it comes to it. */
+  Ref nul[VEC_MAX_GRP + VEC_MAX_TEST];
+  uint32_t nnul = 0;
+  for (uint32_t i = 0; i < ctx.ngrp + nbody; i++) {
+    Ref a = REF_NONE;
+    if (i < ctx.ngrp) {
+      a = ctx.grp[i].arr;
+    } else {
+      Ref r = body[i - ctx.ngrp];
+      if (f->insts[r].op == I_ARRAY_LEN) a = ir_args(f, r)[0];
+    }
+    for (uint32_t k = 0; k < nnul && a != REF_NONE; k++)
+      if (nul[k] == a) a = REF_NONE;
+    if (a == REF_NONE || gc_nonnull_at(f, a, pre, f->blocks[pre].ninsts)) continue;
+    if (nnul == VEC_MAX_GRP + VEC_MAX_TEST) VREJ("too many arrays that may be null");
+    nul[nnul++] = a;
+  }
+
   uint32_t chk[VEC_MAX_CHECK][2];
   uint32_t nchk = 0;
   /* the most vector iterations' worth of elements a store and another
@@ -26105,7 +26513,12 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       if (!A->store && !Bg->store) continue;
 
       if (!mem_may_be(f->m, A->mem, Bg->mem)) continue;
+      /* (no array holds numbers of two types) */
+      if (A->arr != REF_NONE &&
+          v_acc_type(f, A->member[0]) != v_acc_type(f, Bg->member[0])) continue;
 
+      /* (two arrays are one, or have nothing in common) */
+      bool one = A->arr == Bg->arr;
       bool same_root = A->base == Bg->base && A->ivx == Bg->ivx && A->coeff == Bg->coeff;
       /* Two groups apart by a constant stay that far apart only when they
          move as fast: one interleaved m ways steps m times as far as one
@@ -26116,28 +26529,33 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
          coefficients of their own: a counter that steps by four takes i and
          i * 0x40000001 equally far, mod 2^32, and how far apart they are is
          up to where it starts. */
-      if (!same_root && !(A->stat && Bg->stat && A->m == Bg->m)) {
-        if (nchk == VEC_MAX_CHECK) VREJ("too many alias checks");
-        chk[nchk][0] = g;
-        chk[nchk][1] = g2;
-        nchk++;
-        continue;
+      if (same_root || (A->stat && Bg->stat && A->m == Bg->m)) {
+        uint64_t d = same_root ? ((A->disp - Bg->disp) & amask)
+                               : ((A->stat_addr - Bg->stat_addr) & amask);
+        uint64_t dist = d < asign ? d : ANEG(d);
+        const char *harm = NULL;
+        if (dist == 0) {
+          /* of every way too: where a[2i] is read before both are stored and
+             a[2i + 1] after, no one order of two vectors does */
+          bool a_first = A->pos[0] < Bg->pos[0];
+          for (uint32_t t = 1; t < A->n; t++)
+            if ((A->pos[t] < Bg->pos[t]) != a_first) harm = "order differs by lane";
+          if ((a_first ? A : Bg)->store) harm = "store read back in the same iteration";
+        } else if (same_root && A->store != Bg->store && ((d < asign) != backward) == Bg->store &&
+                   v_loads_lead(acc, nacc, Bg->store ? A : Bg, Bg->store ? Bg : A, dist, width)) {
+          /* (as many vectors an iteration as the loop likes) */
+        } else if (refs || !one || dist < W * A->m) {
+          harm = "overlapping groups";
+        } else if (dist / ((uint64_t)W * A->m) < rcap) {
+          rcap = dist / ((uint64_t)W * A->m);
+        }
+        if (!harm) continue;
+        if (one) VREJ(harm);
       }
-      uint64_t d = same_root ? ((A->disp - Bg->disp) & amask)
-                             : ((A->stat_addr - Bg->stat_addr) & amask);
-      uint64_t dist = d < asign ? d : ANEG(d);
-      if (dist == 0) {
-        /* of every way too: where a[2i] is read before both are stored and
-           a[2i + 1] after, no one order of two vectors does */
-        bool a_first = A->pos[0] < Bg->pos[0];
-        for (uint32_t t = 1; t < A->n; t++)
-          if ((A->pos[t] < Bg->pos[t]) != a_first) VREJ("order differs by lane");
-        if ((a_first ? A : Bg)->store) VREJ("store read back in the same iteration");
-      } else if (dist < W * A->m) {
-        VREJ("overlapping groups");
-      } else if (dist / ((uint64_t)W * A->m) < rcap) {
-        rcap = dist / ((uint64_t)W * A->m);
-      }
+      if (nchk == VEC_MAX_CHECK) VREJ("too many alias checks");
+      chk[nchk][0] = g;
+      chk[nchk][1] = g2;
+      nchk++;
     }
   }
 
@@ -26281,7 +26699,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           if ((ValType)ni->type != VT_I32) VREJ("widening extend is not from i32");
           if (ismul) VREJ("widening terms are not all multiplies");
           bool nsg;
-          if (ni->op == I_LOAD && (ni->imm2 & MEMF_SIGNED) &&
+          if (v_is_load(ni->op) && (ni->imm2 & MEMF_SIGNED) &&
               MEMF_SIZE(ni->imm2) == (uint32_t)VLANE_SIZE(lane)) {
             if (ti->op != I_EXTENDS) VREJ("widening extend disagrees with its load");
             nsg = true;
@@ -26304,7 +26722,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           Ref *ma = ir_args(f, redterm[nred][t]);
           Inst *m0 = &f->insts[ma[0]], *m1 = &f->insts[ma[1]];
 
-          if (m0->op != I_LOAD || m1->op != I_LOAD)
+          if (!v_is_load(m0->op) || !v_is_load(m1->op))
             VREJ("widening multiply is not of two loads");
           if (MEMF_SIZE(m0->imm2) != (uint32_t)VLANE_SIZE(lane) ||
               MEMF_SIZE(m1->imm2) != (uint32_t)VLANE_SIZE(lane))
@@ -26327,7 +26745,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           sg = false;
           continue;
         }
-        if (ti->op != I_LOAD) VREJ("widening term is not a load");
+        if (!v_is_load(ti->op)) VREJ("widening term is not a load");
 
         if (MEMF_SIZE(ti->imm2) != (uint32_t)VLANE_SIZE(lane))
           VREJ("widening term is not the lane's width");
@@ -26561,9 +26979,18 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     } else if (bound != REF_NONE && is_const(f, iventry[tp], &zc) && zc == 0) {
       dmax = ir_value_max(f, bound, 6);
     }
-    if (dmax != ~0ull && dmax / K + 1 <= (uint64_t)U)
-      VREJ("trip count cannot fill a vector");
+    const uint64_t few = refs ? VEC_LEAST_REFS - 1 : U;
+    if (dmax != ~0ull && dmax / K + 1 <= few) VREJ("trip count cannot fill a vector");
     if (dmax != ~0ull) tmax = dmax / K + 1;
+    for (uint32_t i = 0; i < ntest; i++) {
+      uint64_t p0, y;
+      if (test[i].arr != REF_NONE || test[i].base != REF_NONE || !is_const(f, test[i].y, &y) ||
+          !is_const(f, iventry[test[i].ivx], &p0))
+        continue;
+      uint64_t n = v_test_rounds_of(&test[i], p0, y);
+      if (n < (refs ? VEC_LEAST_REFS : (uint64_t)U)) VREJ("a test leaves before a vector is full");
+      if (n < tmax) tmax = n;
+    }
   }
 
   /* Copies.  A loop of one vector an iteration bumps every group's pointer
@@ -26583,7 +27010,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
      a store and another access through the same pointer are less than R
      vectors apart -- the copies' loads all come before their stores. */
   uint32_t R = 1;
-  if (nvec == 1 && !npay) {
+  if (nvec == 1 && !npay && !refs) {
     R = v_copies_wanted();
     while (R > 1 && (rcap < R || tmax <= (uint64_t)U * R)) R >>= 1;
     /* Fewer, too, where the copies' loads together are more vectors than
@@ -26605,7 +27032,20 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   uint32_t xsucc = taken_continues ? 1u : 0u;
   uint32_t xb = lb->succs[xsucc].target;
   uint8_t xneed[16];
-  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, xneed);
+  uint8_t *past = NULL;
+  if (nxit) {
+    uint32_t *work = xmalloc(f->nblocks * sizeof *work);
+    past = ir_alloc(f, f->nblocks);
+    memset(past, 0, f->nblocks);
+    v_past(f, inloop, xb, 1, past, work);
+    for (uint32_t i = 0; i < nbl; i++) {
+      if (bl[i] == latch) continue;
+      for (uint32_t s = 0; s < f->blocks[bl[i]].nsuccs; s++)
+        v_past(f, inloop, f->blocks[bl[i]].succs[s].target, 2, past, work);
+    }
+    xfree(work);
+  }
+  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, xneed);
   v_hoist_out_consts(f, inloop, pre);
 
   uint32_t vguard = ir_new_block(f);
@@ -26618,15 +27058,48 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   if (prestep) bound = ir_emit(f, vguard, I_CONST, ct, NULL, 0, pre_bound, 0);
   uint32_t us = v_log2(U);
   Ref q0 = iventry[tp];
+  /* the rounds the body's tests let pass, in the counter's type: of a test
+     in 64 bits beside an i32 counter the low 32, which are no more of them */
+  Ref lim[VEC_MAX_TEST], okt = REF_NONE;
+  uint32_t nlim = 0;
+  for (uint32_t i = 0; i < ntest; i++) {
+    const VTest *t = &test[i];
+    bool walks = t->ivx == tp && t->base == REF_NONE && t->cf == 1 && !t->of && t->t == ct &&
+                 (rel == I_LTS || rel == I_LES || rel == I_GTS || rel == I_GES);
+    Ref n = v_test_rounds(f, vguard, t, iventry[t->ivx], walks, &okt);
+    if (n == REF_NONE) continue;
+    if (t->t == VT_I32 && ct == VT_I64) {
+      n = vemit(f, vguard, I_EXTENDU, VT_I64, n, REF_NONE, 0, 0);
+    } else if (t->t == VT_I64 && ct == VT_I32) {
+      n = vemit(f, vguard, I_WRAP, VT_I32, n, REF_NONE, 0, 0);
+    }
+    lim[nlim++] = n;
+  }
   Ref ok, T;
   Ref cnt = guard_trip_count(f, vguard, ct, rel, K, down, q0, bound,
-                             clone_bound, U, skip, &T, &ok);
+                             clone_bound, U, skip, lim, nlim, &T, &ok);
+  if (okt != REF_NONE) ok = vemit(f, vguard, I_AND, VT_I32, ok, okt, 0, 0);
+  if (refs)
+    ok = vemit(f, vguard, I_AND, VT_I32, ok,
+               vemit(f, vguard, I_GEU, VT_I32, cnt,
+                     ir_emit(f, vguard, I_CONST, ct, NULL, 0, VEC_LEAST_REFS, 0), 0, 0), 0, 0);
   if (npay) {
     /* at most 2^24 vector iterations, so a position stays below 2^28 */
     Ref cap = ir_emit(f, vguard, I_CONST, ct, NULL, 0, 0x00ffffffu, 0);
     ok = vemit(f, vguard, I_AND, VT_I32, ok,
                vemit(f, vguard, I_LEU, VT_I32, cnt, cap, 0, 0), 0, 0);
   }
+
+  /* So far what a loop too short for the vectors comes to; one that is not
+     goes on to where the groups start and whether they lie apart, twenty
+     instructions and more, in a block of its own.  (Java's sort merges runs
+     of one and two numbers by the thousand, each merge with a copy of the
+     one or two left over.) */
+  const uint32_t vcount = vguard;
+  const Ref okcount = ok;
+  vguard = ctx.vguard = ir_new_block(f);
+  h = &f->blocks[hb];
+  ok = REF_NONE;
 
   Ref cnt32 = ct == VT_I64 ? vemit(f, vguard, I_WRAP, VT_I32, cnt, REF_NONE, 0, 0) : cnt;
   Ref cnt64 = ct == VT_I64 ? cnt
@@ -26643,7 +27116,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   Ref memsz[VEC_MAX_GRP];
   for (uint32_t g = 0; g < ctx.ngrp; g++) memsz[g] = REF_NONE;
   for (uint32_t g = 0; g < ctx.ngrp; g++) {
-    if (!ctx.grp[g].spec && !idx64 && !exact) continue;
+    if (ctx.grp[g].arr != REF_NONE || (!ctx.grp[g].spec && !idx64 && !exact)) continue;
 
     for (uint32_t q = 0; q < g; q++)
       if (memsz[q] != REF_NONE && ctx.grp[q].mem == ctx.grp[g].mem)
@@ -26657,33 +27130,68 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                      ir_emit(f, vguard, I_CONST, VT_I64, NULL, 0, 16, 0), 0, 0);
   }
 
+  /* A group at the very addresses of an earlier one -- the store back of
+     an in-place update -- goes through that group's pointer, one bump
+     fewer an iteration (vecbench/inplace). */
+  uint32_t gown[VEC_MAX_GRP];
+  for (uint32_t g = 0; g < ctx.ngrp; g++) {
+    const VGroup *G = &ctx.grp[g];
+    gown[g] = g;
+    for (uint32_t q = 0; q < g && gown[g] == g; q++) {
+      const VGroup *Q = &ctx.grp[q];
+      if (Q->arr == G->arr && Q->base == G->base && Q->ivx == G->ivx &&
+          Q->coeff == G->coeff && Q->disp == G->disp && Q->m == G->m && Q->mem == G->mem)
+        gown[g] = q;
+    }
+  }
+
   for (uint32_t g = 0; g < ctx.ngrp; g++) {
     VGroup *G = &ctx.grp[g];
-    Ref p0 = iventry[G->ivx];
-    uint64_t coeff = G->coeff;
-
-    Ref a0 = REF_NONE;
-    uint64_t cst = G->off, p0v;
-    if (is_const(f, p0, &p0v)) {
-      cst = (cst + coeff * p0v) & amask;
-    } else {
-      a0 = p0;
-      if ((ValType)f->insts[a0].type != at)
-        a0 = vemit(f, vguard, I_WRAP, at, a0, REF_NONE, 0, 0);
-      if (coeff != 1)
-        a0 = vemit(f, vguard, I_MUL, at, a0,
-                   ir_emit(f, vguard, I_CONST, at, NULL, 0, coeff, 0), 0, 0);
-    }
-    if (G->base != REF_NONE) {
-      Ref gb = G->base;
-      if ((ValType)f->insts[gb].type != at)
-        gb = vemit(f, vguard, I_WRAP, at, gb, REF_NONE, 0, 0);
-      a0 = a0 == REF_NONE ? gb : vemit(f, vguard, I_ADD, at, a0, gb, 0, 0);
-    }
-
-    if (cst || a0 == REF_NONE) {
-      Ref dc = ir_emit(f, vguard, I_CONST, at, NULL, 0, cst, 0);
-      a0 = a0 == REF_NONE ? dc : vemit(f, vguard, I_ADD, at, a0, dc, 0, 0);
+    bool elems = G->arr != REF_NONE;
+    Ref a0 = v_first(f, vguard, at, elems ? G->ecoeff : G->coeff, iventry[G->ivx], G->base,
+                     elems ? G->eoff : G->off);
+    G->first = a0;
+    if (refs) continue;
+    if (elems) {
+      /* a0 is the number of the element the first iteration's lowest place
+         is.  The scalar loop reads or writes every element the vectors do,
+         none out of bounds, so the vectors need no test of their own, and
+         neither the numbers nor the addresses wrap.  Where it does so only
+         on a condition, the array has to hold them all. */
+      if (gown[g] != g) {
+        const VGroup *Q = &ctx.grp[gown[g]];
+        G->lo = Q->lo; G->hi = Q->hi; G->ptr = Q->ptr;
+        continue;
+      }
+      uint64_t one = (uint64_t)Sa * G->m;
+      const Inst *mi = &f->insts[G->member[0]];
+      Ref pa[2] = { G->arr, a0 };
+      Ref p = ir_emit(f, vguard, I_ELEM_PTR, VT_I64, pa, 2, f->m->types[mi->imm].hdr_size, gran);
+      Ref gbytes = G->m == 1 ? bytes
+                 : vemit(f, vguard, I_MUL, VT_I64, bytes,
+                         ir_emit(f, vguard, I_CONST, VT_I64, NULL, 0, G->m, 0), 0, 0);
+      if (G->spec) {
+        Ref low = vemit(f, vguard, I_EXTENDU, VT_I64, a0, REF_NONE, 0, 0);
+        Ref lg = ir_emit(f, vguard, I_CONST, VT_I64, NULL, 0, gran, 0);
+        Ref n = vemit(f, vguard, I_SHRU, VT_I64, gbytes, lg, 0, 0);
+        Ref len = vemit(f, vguard, I_EXTENDU, VT_I64,
+                        vemit(f, vguard, I_ARRAY_LEN, VT_I32, G->arr, REF_NONE, 0, 0), REF_NONE, 0, 0);
+        Ref end = v_add64(f, vguard, low, one >> gran);
+        if (backward)
+          ok = v_both(f, vguard, ok, vemit(f, vguard, I_LEU, VT_I32, n, end, 0, 0));
+        else
+          end = vemit(f, vguard, I_ADD, VT_I64, low, n, 0, 0);
+        ok = v_both(f, vguard, ok, vemit(f, vguard, I_LEU, VT_I32, end, len, 0, 0));
+      }
+      if (backward) {
+        G->hi = v_add64(f, vguard, p, one);
+        G->lo = vemit(f, vguard, I_SUB, VT_I64, G->hi, gbytes, 0, 0);
+        G->ptr = v_add64(f, vguard, p, one - (uint64_t)W * G->m);
+      } else {
+        G->ptr = G->lo = p;
+        G->hi = vemit(f, vguard, I_ADD, VT_I64, p, gbytes, 0, 0);
+      }
+      continue;
     }
     /* The places' least sum in the first iteration, whole, and from there
        on in 64 bits: how far a place lies above the sum wraps nowhere, as
@@ -26709,30 +27217,30 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       uint64_t one = (uint64_t)Sa * G->m;
       hi = v_add64(f, vguard, a64, G->rise + one);
       Ref room = G->rise ? v_add64(f, vguard, a64, one) : hi;
-      ok = vemit(f, vguard, I_AND, VT_I32, ok,
-                 vemit(f, vguard, I_LEU, VT_I32, gbytes, room, 0, 0), 0, 0);
+      ok = v_both(f, vguard, ok,
+                 vemit(f, vguard, I_LEU, VT_I32, gbytes, room, 0, 0));
       lo = vemit(f, vguard, I_SUB, VT_I64, hi, gbytes, 0, 0);
       first = v_add64(f, vguard, a64, G->rise + one - (uint64_t)W * G->m);
     } else {
       first = lo = v_add64(f, vguard, a64, G->rise);
       hi = vemit(f, vguard, I_ADD, VT_I64, lo, gbytes, 0, 0);
       if (idx64)
-        ok = vemit(f, vguard, I_AND, VT_I32, ok,
-                   vemit(f, vguard, I_LEU, VT_I32, lo, hi, 0, 0), 0, 0);
+        ok = v_both(f, vguard, ok,
+                   vemit(f, vguard, I_LEU, VT_I32, lo, hi, 0, 0));
     }
     /* a 64-bit memory's sums reach as far as the 64 bits do */
     if (idx64 && (backward || G->rise))
-      ok = vemit(f, vguard, I_AND, VT_I32, ok,
-                 vemit(f, vguard, I_LEU, VT_I32, a64, backward ? hi : lo, 0, 0), 0, 0);
+      ok = v_both(f, vguard, ok,
+                 vemit(f, vguard, I_LEU, VT_I32, a64, backward ? hi : lo, 0, 0));
 
     Ref fits = vemit(f, vguard, I_LEU, VT_I32, hi,
                      idx64 ? memsz[g] : limit, 0, 0);
-    ok = vemit(f, vguard, I_AND, VT_I32, ok, fits, 0, 0);
+    ok = v_both(f, vguard, ok, fits);
     /* a 32-bit group whose size was read above, a speculative one or any
        with -fexact-trap, is tested against it */
     if (!idx64 && memsz[g] != REF_NONE)
-      ok = vemit(f, vguard, I_AND, VT_I32, ok,
-                 vemit(f, vguard, I_LEU, VT_I32, hi, memsz[g], 0, 0), 0, 0);
+      ok = v_both(f, vguard, ok,
+                 vemit(f, vguard, I_LEU, VT_I32, hi, memsz[g], 0, 0));
     G->lo = lo;
     G->hi = hi;
     G->ptr = vemit(f, vguard, I_MEM_PTR, VT_I64, first == a64 ? a0 : first, REF_NONE,
@@ -26741,10 +27249,19 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
   for (uint32_t i = 0; i < nchk; i++) {
     VGroup *A = &ctx.grp[chk[i][0]], *Bg = &ctx.grp[chk[i][1]];
+    if (refs) {
+      /* array.copy reads all it is to write before it writes any: as the
+         loop does whose load is ahead of its store, or of another array */
+      const VGroup *L = A->store ? Bg : A, *Q = A->store ? A : Bg;
+      Ref apart = vemit(f, vguard, I_NE, VT_I32, L->arr, Q->arr, 0, 0);
+      Ref lead = vemit(f, vguard, backward ? I_LEU : I_GEU, VT_I32, L->first, Q->first, 0, 0);
+      ok = v_both(f, vguard, ok, vemit(f, vguard, I_OR, VT_I32, apart, lead, 0, 0));
+      continue;
+    }
     Ref before = vemit(f, vguard, I_LEU, VT_I32, A->hi, Bg->lo, 0, 0);
     Ref after = vemit(f, vguard, I_LEU, VT_I32, Bg->hi, A->lo, 0, 0);
     Ref apart = vemit(f, vguard, I_OR, VT_I32, before, after, 0, 0);
-    ok = vemit(f, vguard, I_AND, VT_I32, ok, apart, 0, 0);
+    ok = v_both(f, vguard, ok, apart);
   }
 
   IrOp redvop[VEC_MAX_RED];
@@ -26757,21 +27274,6 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
               : redop[r] == I_ADD ? I_VADD
               : redop[r] == I_AND ? I_VAND
               : redop[r] == I_OR  ? I_VOR : I_VXOR;
-
-  /* A group at the very addresses of an earlier one -- the store back of
-     an in-place update -- goes through that group's pointer, one bump
-     fewer an iteration (vecbench/inplace). */
-  uint32_t gown[VEC_MAX_GRP];
-  for (uint32_t g = 0; g < ctx.ngrp; g++) {
-    const VGroup *G = &ctx.grp[g];
-    gown[g] = g;
-    for (uint32_t q = 0; q < g && gown[g] == g; q++) {
-      const VGroup *Q = &ctx.grp[q];
-      if (Q->base == G->base && Q->ivx == G->ivx && Q->coeff == G->coeff &&
-          Q->disp == G->disp && Q->m == G->m && Q->mem == G->mem)
-        gown[g] = q;
-    }
-  }
 
   /* Bytes or halfwords may be computed in lanes twice as wide (see VecCtx)
      where everything the loop does is store them. */
@@ -26806,9 +27308,10 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
      one copy after it. */
   uint32_t vbody1 = R > 1 ? ir_new_block(f) : REF_NONE;
   VBody bod[2];
+  const uint32_t nbod = refs ? 0 : R > 1 ? 2 : 1;
   Ref accval[VEC_MAX_RED][VEC_MAX_COPY][VEC_MAX_VEC];
   Ref accbefore[VEC_MAX_RED][VEC_MAX_VEC];
-  for (uint32_t bi = 0; bi < (R > 1 ? 2u : 1u); bi++) {
+  for (uint32_t bi = 0; bi < nbod; bi++) {
     VBody *B = &bod[bi];
     uint32_t vb = bi ? vbody1 : vbody, RC = bi ? 1u : R;
     B->blk = vb;
@@ -26842,13 +27345,14 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       if (G->store) continue;
       /* where the loop's guard leaves the memory's end to the guard pages,
          the loads stay for their traps, read or not */
-      uint8_t traps = memsz[g] == REF_NONE ? IRF_TRAPS : 0;
+      uint8_t traps = memsz[g] == REF_NONE && G->arr == REF_NONE ? IRF_TRAPS : 0;
+      uint64_t what = G->arr != REF_NONE ? VMEM_ELEMS : 0;
       /* three or four interleaved ways are streams of one ld3 or ld4 */
       if (G->m > 2) {
         for (uint32_t c = 0; c < RC; c++)
           for (uint32_t v = 0; v < G->m; v++) {
             G->loaded[c][v] = vemit(f, vb, I_VLDN, VT_V128, B->pptr[g], REF_NONE,
-                                    c * G->m * VEC_BYTES, VLDN_IMM2(lane, v, G->m));
+                                    c * G->m * VEC_BYTES, VLDN_IMM2(lane, v, G->m) | what);
             f->insts[G->loaded[c][v]].flags |= traps;
           }
         continue;
@@ -26857,7 +27361,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       for (uint32_t c = 0; c < RC; c++)
         for (uint32_t v = 0; v < G->nv; v++) {
           raw[c][v] = vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
-                            (c * G->nv + v) * VEC_BYTES, lane);
+                            (c * G->nv + v) * VEC_BYTES, lane | what);
           f->insts[raw[c][v]].flags |= traps;
         }
       for (uint32_t c = 0; c < RC; c++) {
@@ -26885,7 +27389,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           for (uint32_t v = 0; v < G->nv && !bad; v++) {
             Ref tuple[VEC_MAX_MEMB];
             for (uint32_t t = 0; t < mpv; t++)
-              tuple[t] = ir_args(f, G->member[v_slot(G, mpv, v, t)])[1];
+              tuple[t] = v_stored(f, G->member[v_slot(G, mpv, v, t)]);
             stored[g][c][v] = ctx.wide ? v_build_wide(&ctx, tuple, mpv)
                                        : v_build(&ctx, tuple, mpv, 1, VEC_DEPTH);
             if (stored[g][c][v] == REF_NONE) bad = true;
@@ -26931,7 +27435,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
         Ref old[VEC_MAX_VEC];
         for (uint32_t v = 0; v < G->nv; v++)
           old[v] = vemit(f, vb, I_VLOAD, VT_V128, B->pptr[g], REF_NONE,
-                         (c * G->nv + v) * VEC_BYTES, lane);
+                         (c * G->nv + v) * VEC_BYTES, lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0));
         if (G->m > 1) {
           Ref o0 = old[0], o1 = old[1];
           old[0] = vemit(f, vb, I_VUZP1, VT_V128, o0, o1, gran, lane);
@@ -26957,19 +27461,20 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     for (uint32_t g = 0; g < ctx.ngrp; g++) {
       VGroup *G = &ctx.grp[g];
       if (!G->store) continue;
+      uint64_t what = lane | (G->arr != REF_NONE ? VMEM_ELEMS : 0);
       for (uint32_t c = 0; c < RC; c++) {
         uint64_t co = (uint64_t)c * G->nv * VEC_BYTES;
         if (G->m == 1) {
           for (uint32_t v = 0; v < G->nv; v++)
             vemit(f, vb, I_VSTORE, (ValType)0, B->pptr[g], stored[g][c][v],
-                  co + v * VEC_BYTES, lane);
+                  co + v * VEC_BYTES, what);
         } else {
           Ref z0 = vemit(f, vb, I_VZIP1, VT_V128, stored[g][c][0], stored[g][c][1],
                          gran, lane);
           Ref z1 = vemit(f, vb, I_VZIP2, VT_V128, stored[g][c][0], stored[g][c][1],
                          gran, lane);
-          vemit(f, vb, I_VSTORE, (ValType)0, B->pptr[g], z0, co, lane);
-          vemit(f, vb, I_VSTORE, (ValType)0, B->pptr[g], z1, co + VEC_BYTES, lane);
+          vemit(f, vb, I_VSTORE, (ValType)0, B->pptr[g], z0, co, what);
+          vemit(f, vb, I_VSTORE, (ValType)0, B->pptr[g], z1, co + VEC_BYTES, what);
         }
       }
     }
@@ -27071,7 +27576,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
      prune_params takes for the value it enters with, unread */
   for (uint32_t q = 0; q < ctx.niv; q++)
     if (!ctx.ivused[q])
-      for (uint32_t bi = 0; bi < (R > 1 ? 2u : 1u); bi++) bod[bi].nextiv[q] = bod[bi].piv[q];
+      for (uint32_t bi = 0; bi < nbod; bi++) bod[bi].nextiv[q] = bod[bi].piv[q];
 
   Ref eacc[VEC_MAX_RED], epay[VEC_MAX_PAY];
   for (uint32_t r = 0; r < nred; r++)
@@ -27079,11 +27584,50 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   for (uint32_t i = 0; i < npay; i++)
     epay[i] = ir_add_param(f, vexit, VT_V128);
 
+  uint32_t vfirst = vcount;
+  if (nnul) {
+    vfirst = ir_new_block(f);
+    Ref any = REF_NONE;
+    for (uint32_t i = 0; i < nnul; i++) {
+      Ref z = vemit(f, vfirst, I_REF_IS_NULL, VT_I32, nul[i], REF_NONE, 0, 0);
+      any = any == REF_NONE ? z : vemit(f, vfirst, I_OR, VT_I32, any, z, 0, 0);
+    }
+    f->blocks[vfirst].term = T_BRIF;
+    f->blocks[vfirst].term_arg = any;
+    ir_add_edge(f, vfirst, hb, entry_args, np);
+    ir_add_edge(f, vfirst, vcount, NULL, 0);
+  }
   for (uint32_t s = 0; s < f->blocks[pre].nsuccs; s++)
     if (f->blocks[pre].succs[s].target == hb) {
-      f->blocks[pre].succs[s].target = vguard;
+      f->blocks[pre].succs[s].target = vfirst;
       f->blocks[pre].succs[s].nargs = 0;
     }
+
+  if (refs) {
+    const VGroup *Q = &ctx.grp[0], *L = NULL;
+    if (ctx.ngrp == 2) { L = &ctx.grp[Q->store]; Q = &ctx.grp[!Q->store]; }
+    const Inst *set = &f->insts[Q->member[0]];
+    Ref back = !backward ? REF_NONE
+             : vemit(f, vbody, I_SUB, VT_I32, cnt32, ir_emit(f, vbody, I_CONST, VT_I32, NULL, 0, 1, 0), 0, 0);
+#define V_LOWEST(G) (backward ? vemit(f, vbody, I_SUB, VT_I32, (G)->first, back, 0, 0) : (G)->first)
+    uint64_t type = set->imm;
+    if (L) {
+      Ref di = V_LOWEST(Q), si = V_LOWEST(L);
+      Ref a5[5] = { Q->arr, di, L->arr, si, cnt32 };
+      ir_emit(f, vbody, I_ARRAY_OP, 0, a5, 5, type, ARRO_MK(ARRO_COPY, 0));
+    } else {
+      Ref v = gc_ref_root(f, v_stored(f, Q->member[0]));
+      const Inst *vi = &f->insts[v];
+      if (gc_is_null_const(f, v))
+        v = ir_emit(f, vbody, (IrOp)vi->op, (ValType)vi->type, NULL, 0, vi->imm, vi->imm2);
+      Ref di = V_LOWEST(Q);
+      Ref a5[5] = { Q->arr, di, cnt32, v, ir_emit(f, vbody, I_CONST, VT_I64, NULL, 0, 0, 0) };
+      ir_emit(f, vbody, I_ARRAY_OP, 0, a5, 5, type, ARRO_MK(ARRO_FILL, 0));
+    }
+#undef V_LOWEST
+    f->blocks[vbody].term = T_JUMP;
+    ir_add_edge(f, vbody, vexit, NULL, 0);
+  }
 
   Ref vb_args[VEC_MAX_GRP + 1 + VEC_MAX_RED * VEC_MAX_COPY + VEC_MAX_PAY + 1 + 16];
   Ref ident[VEC_MAX_RED];
@@ -27123,18 +27667,23 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                              0x0000000100000000ull, 0x0000000300000002ull);
   }
   for (uint32_t q = 0; q < ctx.niv; q++) vb_args[nvb++] = vivinit[q];
-  if (ctx.gok != REF_NONE) ok = vemit(f, vguard, I_AND, VT_I32, ok, ctx.gok, 0, 0);
-  f->blocks[vguard].term = T_BRIF;
-  f->blocks[vguard].term_arg = ok;
+  if (refs) nvb = 0;
+  if (ctx.gok != REF_NONE) ok = v_both(f, vguard, ok, ctx.gok);
+  f->blocks[vcount].term = T_BRIF;
+  f->blocks[vcount].term_arg = okcount;
+  ir_add_edge(f, vcount, vguard, NULL, 0);
+  ir_add_edge(f, vcount, hb, entry_args, np);
+  f->blocks[vguard].term = ok == REF_NONE ? T_JUMP : T_BRIF;
+  if (ok != REF_NONE) f->blocks[vguard].term_arg = ok;
   if (R == 1) {
     ir_add_edge(f, vguard, vbody, vb_args, nvb);
-    ir_add_edge(f, vguard, hb, entry_args, np);
+    if (ok != REF_NONE) ir_add_edge(f, vguard, hb, entry_args, np);
   } else {
     /* count / R iterations of R copies if there are any, the rest one copy
        at a time */
     uint32_t vsel = ir_new_block(f);
     ir_add_edge(f, vguard, vsel, NULL, 0);
-    ir_add_edge(f, vguard, hb, entry_args, np);
+    if (ok != REF_NONE) ir_add_edge(f, vguard, hb, entry_args, np);
     Ref cntR = vemit(f, vsel, I_SHRU, ct, cnt,
                      ir_emit(f, vsel, I_CONST, ct, NULL, 0, v_log2(R), 0), 0, 0);
     Ref zero = ir_emit(f, vsel, I_CONST, ct, NULL, 0, 0, 0);
@@ -27162,7 +27711,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
     ir_add_edge(f, vsel, vbody1, vb_args, nvb);
   }
 
-  for (uint32_t bi = 0; bi < (R > 1 ? 2u : 1u); bi++) {
+  for (uint32_t bi = 0; bi < nbod; bi++) {
     VBody *B = &bod[bi];
     nvb = 0;
     for (uint32_t g = 0; g < ctx.ngrp; g++)
@@ -27327,13 +27876,17 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
       edge_push_arg_at(f, latch, xsucc, back_args[p]);
       xargs[nx++] = exit_args[p];
     }
-    v_exit_rewrite(f, inloop, back_args, np, xpar);
-    if (U == 1) {
+    v_exit_rewrite(f, inloop, back_args, np, past, xpar);
+    if (U == 1 && !nlim) {
       f->blocks[vexit].term = T_JUMP;
       ir_add_edge(f, vexit, xb, xargs, nx);
     } else {
-      Ref left = vemit(f, vexit, I_AND, ct, T,
-                       ir_emit(f, vexit, I_CONST, ct, NULL, 0, U - 1, 0), 0, 0);
+      /* what a test cut the count short by is left over, too */
+      Ref left = nlim ? vemit(f, vexit, I_SUB, ct, T,
+                              vemit(f, vexit, I_SHL, ct, cnt,
+                                    ir_emit(f, vexit, I_CONST, ct, NULL, 0, us, 0), 0, 0), 0, 0)
+                      : vemit(f, vexit, I_AND, ct, T,
+                              ir_emit(f, vexit, I_CONST, ct, NULL, 0, U - 1, 0), 0, 0);
       Ref zero = ir_emit(f, vexit, I_CONST, ct, NULL, 0, 0, 0);
       f->blocks[vexit].term = T_BRIF;
       f->blocks[vexit].term_arg = vemit(f, vexit, I_NE, VT_I32, left, zero, 0, 0);
@@ -27345,10 +27898,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
 
   if (warmc_getenv("WARMC_VEC_DEBUG"))
     fprintf(stderr, "vec: fn=%s b%u lane=%u width=%u k=%u U=%u groups=%u red=%u"
-            " copies=%u past=%d\n",
+            " copies=%u past=%d tests=%u\n",
             f->m->funcs[f->func_index].sym, hb, lane, width, k, U, ctx.ngrp, nred,
-            R, (int)skip);
-  g_stats.vectorized++;
+            R, (int)skip, ntest);
+  if (refs) g_stats.ref_moves++;
+  else g_stats.vectorized++;
   return true;
 #undef VREJ
 }
@@ -28879,7 +29433,7 @@ static bool unroll_one(IrFunc *f, uint32_t hb, Ref *fixmap, uint32_t *cycleid,
                                bound,
                                bound != REF_NONE &&
                                    unr_in_cycle(f, cyc, ncyc, bound),
-                               uk, false, NULL, &ok);
+                               uk, false, NULL, 0, NULL, &ok);
 
     Ref bpar[17];
     for (uint32_t p = 0; p < np; p++)
@@ -30389,6 +30943,12 @@ static void rle_kill_elems(RleSet *st, uint32_t kind, bool all) {
   st->n = k;
 }
 
+/* whether it writes elements that are not told apart: a bulk operation, or
+   a loop's vectors */
+static bool rle_writes_elems(const Inst *in) {
+  return in->op == I_ARRAY_OP || (in->op == I_VSTORE && (in->imm2 & VMEM_ELEMS));
+}
+
 static bool rle_kills_all(uint16_t op) {
   switch (op) {
     case I_CALL: case I_CALL_INDIRECT: case I_CALL_REF:
@@ -30603,7 +31163,7 @@ static bool pass_gc_rle(IrFunc *f) {
       else if (in->op == I_ARRAY_SET && in->nargs >= 3)
         wel[bi] |= (uint16_t)(1u << rle_elem_kind((uint32_t)in->imm2,
                                                    (ValType)f->insts[ir_args(f, b->insts[i])[2]].type));
-      else if (in->op == I_ARRAY_OP) wel[bi] = 0xffff;
+      else if (rle_writes_elems(in)) wel[bi] = 0xffff;
     }
   }
   bool changed = false;
@@ -30805,7 +31365,7 @@ static bool pass_gc_rle(IrFunc *f) {
            just ended what was known of the element) */
         if (vt_width(vt) == (1u << size))
           rle_put(&cur, (RleEnt){ root, val, off, size, vt });
-      } else if (in->op == I_ARRAY_OP) {
+      } else if (rle_writes_elems(in)) {
         rle_kill_elems(&cur, 0, true);
       } else if (rle_kills_all(in->op)) {
         cur.n = 0;
