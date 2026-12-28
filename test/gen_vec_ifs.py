@@ -215,6 +215,8 @@ def functions():
     F.loop("count_low", "d", when(op("gt_s", V, K, "i64"), more("s", "add", c(1))), k="i64")
     F.loop("count_low_not", "al", when(op("eq", op("and", V, c(3, "i64"), "i64"), K, "i64"), "(nop)", more("s", "add", c(1))), [(0, 36, 0, 1, 7)], k="i64")
     F.loop("count_low_ne", "d", when(op("ne", op("and", V, c(3, "i64"), "i64"), K, "i64"), more("s", "sub", c(1))), [(0, 36, 0, 1, 7)], k="i64")
+    # an i32's own compare, for which there are no lanes of 64 bits
+    F.loop("some_by_low", "d", when(op("lt_u", op("add", low, c(5)), c(1 << 30)), more("s", "add", V, "i64")), s="i64", stays=True)
     F.loop("some_low", "d", when(op("gt_s", V, K, "i64"), more("s", "add", low)), k="i64")
     F.loop("some_low_either", "d", when(op("ne", op("and", V, c(3, "i64"), "i64"), K, "i64"), more("s", "add", low),
                                         more("s", "add", op("xor", "(i32.wrap_i64 %s)" % W, c(77)))), [(0, 36, 0, 1, 7), (62, 71, 3, 2, 0)], k="i64", elem2="d2")

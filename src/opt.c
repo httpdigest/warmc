@@ -24783,6 +24783,7 @@ static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dept
   } else {
     ml = VLANE_IS_FLOAT(c->lane) ? c->lane - VLANE_F32 + VLANE_I32 : c->lane;
     if (v_lane_of(ct) != ml) {
+      if (VLANE_SIZE(v_lane_of(ct)) < VLANE_SIZE(ml)) return REF_NONE;
       /* A compare of values wider than the lane is the lane's where both
          are the lane's values.  Signed ones compare as they are, either
          way: extending by the sign keeps the unsigned order too.  Unsigned
