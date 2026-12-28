@@ -191,6 +191,8 @@ def shapes(path, x64=False):
     out = []
     for line in open(path):
         m = SHAPE_LINE.match(line.rstrip("\n"))
+        if m and "\\\\" in m.group(3):
+            sys.exit("%s: no instruction has the backslash this asks for, so it counts none: %s" % (path, m.group(0)))
         if m and (m.group(1) == "x64") == x64:
             out.append((m.group(2), m.group(3), int(m.group(4)), m.group(1)))
     return out

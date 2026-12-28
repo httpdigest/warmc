@@ -18,10 +18,10 @@
 ;; shape: rsum64 \seor\.16b\s=5
 ;; shape: rtwo \seor\.16b\s=5
 ;; shape: fill \smla\.4s\s=5
-;; shape: fillback \\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s=0
-;; shape: fillpairs \\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s=0
-;; shape: fillbytes \\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s=0
-;; shape: fsum \\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s=0
+;; shape: fillback \s[a-z0-9]+\.(16b|8h|4s|2d)\s=0
+;; shape: fillpairs \s[a-z0-9]+\.(16b|8h|4s|2d)\s=0
+;; shape: fillbytes \s[a-z0-9]+\.(16b|8h|4s|2d)\s=0
+;; shape: fsum \s[a-z0-9]+\.(16b|8h|4s|2d)\s=0
 ;;
 ;; run: rsum 0 => i32:0
 ;; run: rsum 1 => i32:1014

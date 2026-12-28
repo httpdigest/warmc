@@ -127,7 +127,7 @@ case('fillback', '(param $n i32) (result i32)', '(local $i i32)', '''
         (br $l)))
     (call $h (i32.const 1024) (local.get $n))''',
      lambda n: h32(list(range(n))),
-     [(n,) for n in NS], [(r'\\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s', 0)])
+     [(n,) for n in NS], [(r'\s[a-z0-9]+\.(16b|8h|4s|2d)\s', 0)])
 
 # two elements an iteration: a[2i] and a[2i+1] both i, not i and i + 1
 case('fillpairs', '(param $n i32) (result i32)', '(local $i i32)', '''
@@ -140,7 +140,7 @@ case('fillpairs', '(param $n i32) (result i32)', '(local $i i32)', '''
         (br $l)))
     (call $h (i32.const 1024) (i32.shl (local.get $n) (i32.const 1)))''',
      lambda n: h32([i for i in range(n) for _ in (0, 1)]),
-     [(n,) for n in NS], [(r'\\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s', 0)])
+     [(n,) for n in NS], [(r'\s[a-z0-9]+\.(16b|8h|4s|2d)\s', 0)])
 
 # bytes of a 32-bit counter: lanes narrower than it
 case('fillbytes', '(param $n i32) (result i32)', '(local $i i32)', '''
@@ -153,7 +153,7 @@ case('fillbytes', '(param $n i32) (result i32)', '(local $i i32)', '''
     (call $h (i32.const 1024) (i32.shr_u (local.get $n) (i32.const 2)))''',
      lambda n: h32([int.from_bytes(bytes((i + 7) & 255 for i in range(4 * w, 4 * w + 4)), 'little')
                     for w in range(n >> 2)]),
-     [(n,) for n in NS], [(r'\\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s', 0)])
+     [(n,) for n in NS], [(r'\s[a-z0-9]+\.(16b|8h|4s|2d)\s', 0)])
 
 # a float sum, which is not reassociable
 case('fsum', '(param $n i32) (result f64)', '(local $i i32) (local $s f64)', '''
@@ -164,7 +164,7 @@ case('fsum', '(param $n i32) (result f64)', '(local $i i32) (local $s f64)', '''
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $l)))
     (local.get $s)''',
-     None, [(n,) for n in NS], [(r'\\s[a-z0-9]+\\.(16b|8h|4s|2d)\\s', 0)])
+     None, [(n,) for n in NS], [(r'\s[a-z0-9]+\.(16b|8h|4s|2d)\s', 0)])
 
 
 def fsum_model(n):
