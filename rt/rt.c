@@ -4522,20 +4522,25 @@ static void arr_store(u8 *at, u32 width, u64 lo, u64 hi) {
 
 /* n elements of width bytes from at, each lo, or of 16 bytes lo and hi.  A
    reference is stored whole, whatever thread reads it: as eight bytes, or as
-   one half of sixteen, which no processor warmc knows tears. */
+   one half of sixteen, which no processor warmc knows tears.  (Sixteen bytes
+   of them take as long to make as a few elements to store: where there are
+   not as many, each is stored by itself.) */
 static void arr_fill(u8 *at, u32 width, u64 n, u64 lo, u64 hi) {
-  u64 w[2] = { lo, hi }, left = n * width;
-  if (width == 1) w[0] = (u8)lo * 0x0101010101010101ull;
-  if (width == 2) w[0] = (u16)lo * 0x0001000100010001ull;
-  if (width == 4) w[0] = (u32)lo * 0x0000000100000001ull;
-  if (width < 16) w[1] = w[0];
-  v16 v;
-  __builtin_memcpy(&v, w, 16);
-  for (; left >= 64; at += 64, left -= 64) {
-    __builtin_memcpy(at, &v, 16);      __builtin_memcpy(at + 16, &v, 16);
-    __builtin_memcpy(at + 32, &v, 16); __builtin_memcpy(at + 48, &v, 16);
+  u64 left = n * width;
+  if (left >= 16) {
+    u64 w[2] = { lo, hi };
+    if (width == 1) w[0] = (u8)lo * 0x0101010101010101ull;
+    if (width == 2) w[0] = (u16)lo * 0x0001000100010001ull;
+    if (width == 4) w[0] = (u32)lo * 0x0000000100000001ull;
+    if (width < 16) w[1] = w[0];
+    v16 v;
+    __builtin_memcpy(&v, w, 16);
+    for (; left >= 64; at += 64, left -= 64) {
+      __builtin_memcpy(at, &v, 16);      __builtin_memcpy(at + 16, &v, 16);
+      __builtin_memcpy(at + 32, &v, 16); __builtin_memcpy(at + 48, &v, 16);
+    }
+    for (; left >= 16; at += 16, left -= 16) __builtin_memcpy(at, &v, 16);
   }
-  for (; left >= 16; at += 16, left -= 16) __builtin_memcpy(at, &v, 16);
   for (; left; at += width, left -= width) arr_store(at, width, lo, hi);
 }
 

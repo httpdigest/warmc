@@ -14,8 +14,9 @@ turns on: an access in vectors says whether its address is an element's or the
 memory's (VMEM_ELEMS), and has to have that.
 
 Not mutated: that I_ELEM_PTR takes a reference's colour off, which arm64 looks
-past in every access and two references of a loop have alike; and
-VEC_LEAST_REFS, which only says from when a call is worth it."""
+past in every access and two references of a loop have alike; and what only
+says from when something is worth it, a call for VEC_LEAST_REFS and sixteen
+bytes made of the elements for arr_fill."""
 O, R, A = 'src/opt.c', 'rt/rt.c', 'src/isel_ops.inc'
 def m(old, new): return (O, [(old, new)])
 def r(old, new): return (R, [(old, new)])
