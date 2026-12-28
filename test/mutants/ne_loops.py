@@ -24,8 +24,7 @@ M = {
  'eq_as_ne': m('    case I_EQ:  return I_NE;  case I_NE:  return I_EQ;\n', '    case I_EQ:  return I_EQ;  case I_NE:  return I_NE;\n'),
  'not_mirrored': m('    case I_EQ: case I_NE: return op;\n    default: return I_NOP;\n  }\n}\n\n/* x, the value a way',
                    '    default: return I_NOP;\n  }\n}\n\n/* x, the value a way'),
- 'bound_in_loop': m('(f->insts[m].op != I_CONST &&\n                            f->insts[m].block < nb0 && inloop[f->insts[m].block])', '0'),
- 'const_in_loop': m('(f->insts[m].op != I_CONST &&\n                            f->insts[m].block < nb0', '(f->insts[m].block < nb0'),
+ 'bound_in_loop': m('(f->insts[m].type != pt ||\n                            (f->insts[m].block < nb0 && inloop[f->insts[m].block])))\n        continue;', '(f->insts[m].type != pt))\n        continue;'),
  'wrap_first': m('  *c = (int64_t)((uint64_t)*c + (uint64_t)cw);\n  return true;\n', '  if (*c) return false;\n  *c = cw;\n  return true;\n'),
  'wrap_behind': m('  *c = (int64_t)((uint64_t)*c + (uint64_t)cw);\n', '  *c = cw;\n'),
  # ---- the copy's test

@@ -34,14 +34,11 @@ M = {
             '    for (uint32_t i = 0; i < b->nparams; i++) {\n      Ref v = i < b->nparams'),
  'first_block': m('  for (uint32_t k = 0; k < nd; k++) {\n    const Block *b = &f->blocks[def[k]];', '  for (uint32_t k = 0; k < 1; k++) {\n    const Block *b = &f->blocks[def[k]];'),
  # which way out of a header a block lies behind
- 'owner_header_nearer': m(' || (under && dominates(f, t, hb))) continue;', ') continue;'),
  'owner_nearest': m('    if (best == ROT_NO_OWNER || (t != h->succs[best].target && dominates(f, h->succs[best].target, t)))\n      best = s;',
                     '    if (best == ROT_NO_OWNER)\n      best = s;'),
- 'owner_self': m('  if (b == hb || !f->blocks[b].reachable) return ROT_NO_OWNER;', '  if (!f->blocks[b].reachable) return ROT_NO_OWNER;'),
  # the search's marks
  'marks_stay': m('  for (uint32_t i = 0; i < n; i++) inloop[o[i]] = 0;\n', ''),
  'marks_short': m('  *n = f->blocks[S->latch].rpo - h->rpo + 1;', '  *n = f->blocks[S->latch].rpo - h->rpo;'),
- 'second_way_in': m('  for (uint32_t i = 1; i < *n; i++)\n    for (uint32_t p = 0;', '  for (uint32_t i = 1; i < 1; i++)\n    for (uint32_t p = 0;'),
 }
 CASES = ['python3', 'test/run_optcases.py', 'thread_order', 'thread_known', 'thread_eval', 'rot_shared', 'vec_order',
          'vec_ways', 'vec_search', 'loops_handler', 'vec_iv']

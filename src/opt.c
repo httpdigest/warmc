@@ -18174,8 +18174,8 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         c0 -= step;
         if (c0 != 0) continue;
       }
-      if (m != REF_NONE && (f->insts[m].type != pt || (f->insts[m].op != I_CONST &&
-                            f->insts[m].block < nb0 && inloop[f->insts[m].block])))
+      if (m != REF_NONE && (f->insts[m].type != pt ||
+                            (f->insts[m].block < nb0 && inloop[f->insts[m].block])))
         continue;
       /* the arrays read and written behind the test at the counter */
       Ref arr[BV_ARRS];
@@ -22430,25 +22430,24 @@ static uint32_t rot_esc_cap(void) {
 
 enum { ROT_NO_OWNER = UINT32_MAX };
 
-/* Which of header hb's successors block b lies past, the nearest that b is
-   or that dominates it, unless the header comes nearer: its index, or
-   ROT_NO_OWNER.  By the dominators' intervals: asked of the few blocks that
-   read what the header makes, not of every block of the function. */
+/* Which of header hb's successors another block b lies past, the nearest
+   that b is or that dominates it: its index, or ROT_NO_OWNER.  By the
+   dominators' intervals: asked of the few blocks that read what the header
+   makes, not of every block of the function. */
 static uint32_t rot_owner(IrFunc *f, uint32_t hb, uint32_t b) {
   const Block *h = &f->blocks[hb];
-  if (b == hb || !f->blocks[b].reachable) return ROT_NO_OWNER;
-  bool under = dominates(f, hb, b);
+  if (!f->blocks[b].reachable) return ROT_NO_OWNER;
   uint32_t best = ROT_NO_OWNER;
   for (uint32_t s = 0; s < h->nsuccs; s++) {
     uint32_t t = h->succs[s].target;
-    if (t == hb || !dominates(f, t, b) || (under && dominates(f, t, hb))) continue;
+    if (t == hb || !dominates(f, t, b)) continue;
     if (best == ROT_NO_OWNER || (t != h->succs[best].target && dominates(f, h->succs[best].target, t)))
       best = s;
   }
   return best;
 }
 
-/* Whether p, a param of loop header hb, is one of its counters: a constant
+/* Whether p is a param of loop header hb and one of its counters: a constant
    more or less each time round, whichever way it goes, or the same. */
 static bool rot_counter(IrFunc *f, uint32_t hb, Ref p) {
   const Block *h = &f->blocks[hb];
@@ -22476,7 +22475,7 @@ static bool rot_counted(IrFunc *f, uint32_t hb, Ref v, int depth) {
   const Inst *in = &f->insts[v];
   if (in->op == I_CONST) return true;
   if (in->block != hb && rot_owner(f, hb, in->block) == ROT_NO_OWNER) return true;
-  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);
+  if (in->op == I_PARAM) return rot_counter(f, hb, v);
   if (depth <= 0) return false;
   switch (in->op) {
     case I_EQ: case I_NE: case I_LTU: case I_LTS: case I_GTU: case I_GTS:
@@ -28929,11 +28928,12 @@ static bool vs_invariant(IrFunc *f, const uint8_t *inloop, Ref r) {
             f->m->funcs[f->func_index].sym, hb, w); return false; } while (0)
 
 /* The loop of header hb if one value goes round it, from one latch, and one
-   way leads in: S->latch and S->entry, and in inloop, which is all zero
-   before, the *n blocks from the header to the latch in f->order, which are
-   the loop's if no other way leads into them -- *n is 0 where the header is
-   not such a one.  The caller clears them again (vs_unmark): a function of
-   many loops is not walked for each. */
+   way leads to the header: S->latch and S->entry, and in inloop, which is
+   all zero before, the *n blocks from the header to the latch in f->order,
+   the loop's among them -- *n is 0 where the header is not such a one.  The
+   caller clears them again (vs_unmark): a function of many loops is not
+   walked for each.  (A way into the loop's middle goes with no counter: the
+   latch reads the header's.) */
 static bool vs_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S, uint32_t *n) {
   Block *h = &f->blocks[hb];
   *n = 0;
@@ -28952,9 +28952,6 @@ static bool vs_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, VSearch *S, uint32_
   *n = f->blocks[S->latch].rpo - h->rpo + 1;
   const uint32_t *o = &f->order[h->rpo];
   for (uint32_t i = 0; i < *n; i++) inloop[o[i]] = 1;
-  for (uint32_t i = 1; i < *n; i++)
-    for (uint32_t p = 0; p < f->blocks[o[i]].npreds; p++)
-      if (!inloop[f->blocks[o[i]].preds[p]]) VSREJ("a body block has a second way in");
   return true;
 }
 

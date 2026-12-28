@@ -14,8 +14,8 @@ NEXT = '''      if (next != p && !((in->op == I_ADD || in->op == I_SUB) && ir_ar
         return false;
     }
 '''
-BEFORE = '  if (in->block != hb && rot_owner(f, hb, in->block) == ROT_NO_OWNER) return true;\n  if (in->op == I_PARAM) return in->block == hb && rot_counter'
-PARAM = '  if (in->op == I_PARAM) return in->block == hb && rot_counter(f, hb, v);\n'
+BEFORE = '  if (in->block != hb && rot_owner(f, hb, in->block) == ROT_NO_OWNER) return true;\n  if (in->op == I_PARAM) return rot_counter'
+PARAM = '  if (in->op == I_PARAM) return rot_counter(f, hb, v);\n'
 READS = '    bool reads = in->op == I_ARRAY_LEN || in->op == I_FIELD_GET;\n'
 WAY = '''      if (own == ROT_NO_OWNER || f->blocks[q].term != T_BRIF ||
           !rot_counted(f, hb, f->blocks[q].term_arg, 6) ||
@@ -47,12 +47,11 @@ M = {
  'counter_not_its': m('  if (pi < 0) return false;\n  for (uint32_t k = 0; k < h->npreds; k++) {\n    const Block *q', '  if (pi < 0) return true;\n  for (uint32_t k = 0; k < h->npreds; k++) {\n    const Block *q'),
  # ---- a test of counters
  'const_not': m('  if (in->op == I_CONST) return true;\n' + BEFORE, BEFORE),
- 'before_not': m(BEFORE, '  if (in->op == I_PARAM) return in->block == hb && rot_counter'),
+ 'before_not': m(BEFORE, '  if (in->op == I_PARAM) return rot_counter'),
  'header_as_before': m(BEFORE, BEFORE.replace('in->block != hb && ', '')),
  'body_as_before': m(BEFORE, BEFORE.replace(' && rot_owner(f, hb, in->block) == ROT_NO_OWNER', '')),
  'param_any': m(PARAM, '  if (in->op == I_PARAM) return true;\n'),
  'param_header': m(PARAM, '  if (in->op == I_PARAM) return in->block == hb;\n'),
- 'param_block': m(PARAM, '  if (in->op == I_PARAM) return rot_counter(f, hb, v);\n'),
  'op_any': m(OPS, OPS.replace('default: return false', 'default: break')),
  'first_arg': m('  for (uint32_t i = 0; i < f->insts[v].nargs; i++)\n    if (!rot_counted(', '  for (uint32_t i = 0; i < 1; i++)\n    if (!rot_counted('),
  # ---- what the header may read
@@ -86,7 +85,6 @@ for op in ('EQ NE LTU LTS GTU GTS LEU LES GEU GES EQZ AND OR ADD SUB MUL SHL '
            'WRAP EXTENDS EXTENDU ARRAY_LEN').split():
     M['op_' + op.lower()] = m(OPS, OPS.replace('case I_%s:' % op, '', 1))
 EQUIVALENT = {
- 'param_block': 'rot_counter says no to what is no param of the header',
  'way_pad': "only a call's way out leads to a pad, and a block that ends in one goes on by a jump",
  'copy_flags': "what has a flag is a call, or a vector loop's load, and no header turned round holds either: no loop runs in vectors yet",
 }
