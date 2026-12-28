@@ -132,6 +132,24 @@ class Fns:
             self.stays.append(name)
         self.runs += [(name, *r) for r in runs or [SHORT, LONG]]
 
+    def apart(self, name, elem, body, elem2=None, first="", stays=False):
+        """One loop of n rounds, with nothing beside it: a loop unrolled in the
+        same function has equal instructions merged after the vectoriser has
+        run.  Hashes s and some of what was written."""
+        h = "(i64.extend_i32_s %s)" % S
+        for j in range(3):
+            for q in (0, 40, 88, 136):
+                h = op("add", op("mul", h, c(1000003, "i64"), "i64"), "(i64.load (i32.const %d))" % (32768 + 160 * j + q), "i64")
+        self.text.append("\n".join(
+            ["  (func $%s (export \"%s\") (param $n i32) (param $p i32) (param $k i32) (result i64)" % (name, name),
+             "    (local $i i32) (local $s i32) (local $c i32) (local $v %s) (local $w %s) (local $u i32)" % (ELEM[elem][0], ELEM[elem2 or elem][0])] +
+            (["    " + first] if first else []) +
+            ["    (loop $l"] + ["      " + x for x in [put("v", ELEM[elem][1]), put("w", ELEM[elem2][1]) if elem2 else ""] + body if x] +
+            ["      (br_if $l (i32.lt_s (local.tee $i (i32.add %s (i32.const 1))) (local.get $n))))" % I, "    (i64.add %s (i64.extend_i32_s %s)))" % (h, C)]))
+        if stays:
+            self.stays.append(name)
+        self.runs += [(name, 36, 0, 1), (name, 33, 3, -(1 << 30))]
+
 
 REL = ["gt_s", "ge_s", "lt_s", "le_s", "gt_u", "ge_u", "lt_u", "le_u"]
 LOW, TOP = -(1 << 31), (1 << 31) - 1
@@ -339,6 +357,13 @@ def functions():
     # two numbers the loop does not change, the second a byte or not
     F.loop("limits_two", "b", when(both(op("ne", V, K), op("ne", V, U)), more("s", "add", c(1))),
            [(240, 257, 0, 5, 0), (240, 257, 0, 17, 0), (240, 257, 0, 300, 0)], first=put("u", op("xor", K, c(300))))
+    # one number that bytes are compared with in their own lanes and in the
+    # wider ones of a product, which it may fit alone
+    sb2 = lambda more=0: "(i32.load8_s %s)" % at(4096, 0, more)
+    F.loop("limit_widths", "sb", ["(i32.store8 %s %s)" % (at(32768, 0), op("shr_u", op("add",
+               op("mul", "(select %s %s %s)" % (V, sb2(), op("gt_s", K, sb2(320))), sb2()),
+               "(select %s %s %s)" % (c(1000), c(7), op("lt_s", V, K))), c(8)))],
+           [(240, 257, 0, e, 0) for e in (100, 127, 128, 200, 300, -129, -300)])
     F.loop("range_word", "w", when(span(97, 26), more("s", "add", c(1))))
     # written, and not kept
     F.loop("store_and", "w", ["(i32.store %s %s)" % (at(32768, 2), "(select %s %s %s)" % (V, W, both(p, q)))], elem2="w2")
@@ -355,6 +380,33 @@ def functions():
     F.loop("store_some", "w", [when(p, "(i32.store %s %s)" % (at(32768, 2), V) + more("s", "add", c(1)))])
     F.loop("store_inner", "w", [when(p, when(op("lt_s", W, K), "(i32.store %s %s)" % (at(32768, 2), V) + more("s", "add", V)))],
            elem2="w2", stays=True)
+
+    # one condition for several values, which are chosen by one mask: also by
+    # one that is set where it does not hold, and beside the condition's
+    # number; conditions each of which is made of two of the row before it;
+    # and more values than a loop mostly has, with one read twice at each step
+    store = lambda j, x: "(i32.store %s %s)" % (at(32768, 2, 160 * j), x)
+    pick = lambda x, y, z: "(select %s %s %s)" % (x, y, z)
+    for n, cond in (("and", both(p, q)), ("ne", op("ne", V, K)), ("nand", no(both(v3, q)))):
+        F.apart("shared_" + n, "w", [store(0, pick(V, W, cond)), store(1, pick(W, V, cond)), store(2, pick(c(7), V, cond))], elem2="w2")
+        F.apart("shared_number_" + n, "w", [store(0, cond), store(1, pick(W, V, cond)), store(2, op("add", cond, W))], elem2="w2")
+        F.apart("shared_number_last_" + n, "w", [store(1, pick(W, V, cond)), store(0, cond)], elem2="w2")
+    row = [op("lt_s", V, K), op("lt_s", W, U), op("lt_s", op("xor", V, W), c(77))]
+    for i in range(5):
+        row = [op("or" if (i + j) % 2 else "and", row[j], row[(j + 1) % 3]) for j in range(3)]
+    F.apart("shared_rows", "w", [store(0, pick(V, W, both(row[0], row[1])))], elem2="w2", first=put("u", op("xor", K, c(1 << 29))))
+    many, power, x = [op("xor", V, c(77 * j + 5)) for j in range(64)], W, low
+    while len(many) > 1:
+        many = [op("add", *two) for two in zip(many[::2], many[1::2])]
+    for j in range(6):
+        power = op("mul", power, power)
+    F.apart("shared_many", "w", [store(0, many[0]), store(1, power)], elem2="w2")
+    # (an i32 beside elements of 64 bits: its lanes' high halves are anything,
+    # which a sum may leave so, and a compare not)
+    for j in range(4):
+        x = op("xor", x, op("add", x, c(77 * j + 5)))
+    F.apart("shared_low", "d", [more("s", "add", x)])
+    F.apart("shared_low_compared", "d", [more("s", "add", op("xor", low, c(5))), when(op("lt_s", op("xor", low, c(5)), K), more("c", "add", c(1)))], stays=True)
 
     # --- what the way reads itself, and does
     F.loop("way_reads", "w", when(op("gt_s", V, K), put("w", ELEM["w2"][1]) + more("s", "add", W)), elem2="w2")
@@ -474,6 +526,8 @@ HEAD = r""";; Vectorised loops that keep a value with an if (opt.c v_shape, and
 ;;   pair_*      two elements a round
 ;;   round_*     a round that fills a vector, or half of one
 ;;   limit_*     a number of the loop's compared in lanes of two widths
+;;   shared_*    a condition, or a value, that several others read, in a loop
+;;               of n rounds from an element on, alone in its function
 ;;   less* terms_*
 ;;               no ifs: differences, and several terms for each lane
 ;;   not_*       what is no reduction
@@ -483,8 +537,8 @@ HEAD = r""";; Vectorised loops that keep a value with an if (opt.c v_shape, and
 ;;               -ffloat-reassoc allows it
 ;;
 ;; What the masks are made into: a count takes the mask away from the sum, a
-;; sum of some is an and or a bic, one vector serves each number, and a loop
-;; that is not vectorised keeps its branches.
+;; sum of some is an and or a bic, one vector serves each number, one mask each
+;; condition, and a loop that is not vectorised keeps its branches.
 ;;
 ;; stats -O2 a64: vectorised=%s
 ;; shape: count_w \sand\.16b\s=0
@@ -495,6 +549,11 @@ HEAD = r""";; Vectorised loops that keep a value with an if (opt.c v_shape, and
 ;; shape: some_add_long \sand\.16b\s=5
 ;; shape: some_add_not \sbic\.16b\s=5
 ;; shape: range_kinds \sdup\.16b\s=10
+;; shape: shared_and \scm(gt|hi)\.4s\s=10
+;; shape: shared_ne \scmeq\.4s\s=5
+;; shape: shared_rows \scmgt\.4s\s=15
+;; shape: shared_many \smul\.4s\s=30
+;; shape: shared_low \seor\.16b\s=20
 ;; shape: ifs_stay \scsel\s=0
 ;; shape: ifs_kept \scsel\s=0
 ;;

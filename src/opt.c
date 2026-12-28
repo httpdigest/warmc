@@ -24017,7 +24017,6 @@ static bool pass_mem_ptr(IrFunc *f) {
 #define VEC_MAX_PAY  4
 
 #define VEC_MAX_WIDEN 3
-#define VEC_MAX_MEMO 128
 
 #define VEC_MAX_CHECK 8
 #define VEC_DEPTH    12
@@ -24092,10 +24091,16 @@ static uint32_t v_slot(const VGroup *G, uint32_t mpv, uint32_t v, uint32_t j) {
   return G->m > 1 ? (v + j * G->m) : (v * mpv + j);
 }
 
+/* What is built for a tuple: the vector of its values; one of 64-bit lanes
+   whose low halves they are (v_build_low); and the mask of where its
+   conditions hold, or with swap of where they do not */
+enum { VMADE_VALUES, VMADE_LOW, VMADE_MASK };
 typedef struct {
   Ref key[VEC_MAX_MEMB];
   uint32_t n, st;
   int half;
+  uint8_t kind;
+  bool swap;
   Ref val;
 } VMemo;
 
@@ -24122,13 +24127,16 @@ typedef struct {
   uint32_t copy;
   VGroup grp[VEC_MAX_GRP];
   uint32_t ngrp;
-  VMemo memo[VEC_MAX_MEMO];
-  uint32_t nmemo;
+  /* all that was built for the copy, each thing once, however often it is
+     read: what is built twice has its operands built twice, and theirs in
+     turn */
+  VMemo *memo;
+  uint32_t nmemo, cap_memo;
   bool failed;
   /* what the build asks to hold before the vector loop runs (v_guard) */
   Ref gok;
-  /* the values it asks a lane's range of already (v_guard_fits): the halves
-     of a value and the narrow factors in them ask of different lanes */
+  /* the values it asks a lane's range of already (v_guard_fits): of the
+     lane twice as wide, too, where some values are built in that */
   struct { Ref v; uint32_t lane; bool sg; } fit[4];
   uint32_t nfit;
   /* the numbers there is a vector of already (v_number) */
@@ -24643,6 +24651,34 @@ static Ref v_number(VecCtx *c, ValType t, uint64_t k) {
   return v;
 }
 
+/* What was made of a tuple, of the kind asked for, NULL if nothing yet.  The
+   halves' lanes are alike, unless the tuple fills both: what one made before
+   the loop serves the other. */
+static const VMemo *v_made(const VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, uint8_t kind) {
+  for (uint32_t i = 0; i < c->nmemo; i++) {
+    const VMemo *m = &c->memo[i];
+    if (m->n == k && m->st == st && m->kind == kind &&
+        (m->half == c->half ||
+         (m->half >= 0 && c->half >= 0 && k * c->width <= VEC_BYTES &&
+          c->f->insts[m->val].block == c->vguard)) &&
+        !memcmp(m->key, tuple, k * sizeof(Ref)))
+      return m;
+  }
+  return NULL;
+}
+
+static void v_make(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, Ref val, uint8_t kind, bool swap) {
+  if (c->nmemo == c->cap_memo) {
+    c->cap_memo = c->cap_memo ? c->cap_memo * 2 : 32;
+    c->memo = xrealloc(c->memo, c->cap_memo * sizeof *c->memo);
+  }
+  VMemo *m = &c->memo[c->nmemo++];
+  memcpy(m->key, tuple, k * sizeof(Ref));
+  m->n = k; m->st = st; m->half = c->half;
+  m->kind = kind; m->swap = swap;
+  m->val = val;
+}
+
 /* v is 0 or 1 as what makes it says: a compare, or compares both of which
    hold, or either */
 static bool v_truth(IrFunc *f, Ref v, int depth) {
@@ -24693,6 +24729,7 @@ static Ref v_choose(VecCtx *c, Ref mask, Ref x, Ref y) {
 }
 
 static void v_guard(VecCtx *c, Ref cond);
+static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth, bool *swap_arms);
 
 /* The vector loop runs only where v, which it does not change, is a value of
    the lane's, signed or not. */
@@ -24723,8 +24760,8 @@ static void v_guard_fits(VecCtx *c, Ref v, uint32_t lane, bool sg) {
    operands included, so an f32 compare can choose between i32 values -- the
    bounds tests TinyGo puts around a saturating conversion -- but nothing
    narrower. */
-static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth,
-                  bool *swap_arms) {
+static Ref v_new_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth,
+                      bool *swap_arms) {
   IrFunc *f = c->f;
   uint16_t op0 = f->insts[tuple[0]].op;
   uint64_t vop;
@@ -24836,6 +24873,15 @@ static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int dept
     if (y == REF_NONE) return REF_NONE;
   }
   return vemit(f, c->vbody, I_VCMP, VT_V128, x, y, vop, ml);
+}
+
+static Ref v_mask(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth,
+                  bool *swap_arms) {
+  const VMemo *m = v_made(c, tuple, k, st, VMADE_MASK);
+  if (m) { *swap_arms = m->swap; return m->val; }
+  Ref v = v_new_mask(c, tuple, k, st, depth, swap_arms);
+  if (v != REF_NONE) v_make(c, tuple, k, st, v, VMADE_MASK, *swap_arms);
+  return v;
 }
 
 /* The unsigned saturating add and subtract of a narrow lane, as a producer
@@ -25435,18 +25481,8 @@ static Ref v_still(VecCtx *c, const Ref *tuple, uint32_t k) {
 
 static Ref v_build(VecCtx *c, const Ref *tuple, uint32_t k, uint32_t st, int depth) {
   IrFunc *f = c->f;
-  for (uint32_t i = 0; i < c->nmemo; i++) {
-    /* the halves' lanes are alike, unless the tuple fills both: what one
-       made before the loop serves the other */
-    if (c->memo[i].n != k || c->memo[i].st != st ||
-        (c->memo[i].half != c->half &&
-         (c->memo[i].half < 0 || c->half < 0 || k * c->width > VEC_BYTES ||
-          f->insts[c->memo[i].val].block != c->vguard)))
-      continue;
-    bool same = true;
-    for (uint32_t j = 0; j < k && same; j++) same = c->memo[i].key[j] == tuple[j];
-    if (same) return c->memo[i].val;
-  }
+  const VMemo *made = v_made(c, tuple, k, st, VMADE_VALUES);
+  if (made) return made->val;
   if (depth <= 0) VBFAIL("expression is too deep");
 
   ValType t = (ValType)f->insts[tuple[0]].type;
@@ -25937,12 +25973,7 @@ shift_var:
   }
 
 done:
-  if (c->nmemo < VEC_MAX_MEMO) {
-    VMemo *m = &c->memo[c->nmemo++];
-    m->n = k; m->st = st; m->half = c->half;
-    for (uint32_t j = 0; j < k; j++) m->key[j] = tuple[j];
-    m->val = out;
-  }
+  v_make(c, tuple, k, st, out, VMADE_VALUES, false);
   return out;
 }
 
@@ -26659,6 +26690,8 @@ static Ref v_combine(IrFunc *f, uint32_t b, IrOp op, Ref x, Ref y, uint32_t lane
    wrapped at its end takes */
 static Ref v_build_low(VecCtx *c, const Ref *tuple, uint32_t k, int depth) {
   IrFunc *f = c->f;
+  const VMemo *made = v_made(c, tuple, k, 1, VMADE_LOW);
+  if (made) return made->val;
   const uint32_t lane = c->lane;
   uint16_t op = f->insts[tuple[0]].op;
   bool still = true, conds = true, same = true;
@@ -26712,6 +26745,7 @@ static Ref v_build_low(VecCtx *c, const Ref *tuple, uint32_t k, int depth) {
     c->fail = "an i32 in lanes of 64 bits";
   }
   c->lane = lane;
+  if (out != REF_NONE) v_make(c, tuple, k, 1, out, VMADE_LOW, false);
   return out;
 }
 
@@ -28184,7 +28218,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
           if (accval[r][c][v] == REF_NONE) bad = true;
         }
       if (bad) {
-        xfree(rd.v); xfree(past);
+        xfree(rd.v); xfree(past); xfree(ctx.memo);
         VREJ_OP2("body is not vectorisable", ctx.fail ? ctx.fail : "no reason recorded");
       }
 
@@ -28216,7 +28250,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                                    keep_new ? old[v] : stored[g][c][v], 0, lane);
         }
       }
-      if (bad) { xfree(rd.v); xfree(past); VREJ("conditional store"); }
+      if (bad) { xfree(rd.v); xfree(past); xfree(ctx.memo); VREJ("conditional store"); }
     }
 
     for (uint32_t g = 0; g < ctx.ngrp; g++) {
@@ -28691,7 +28725,7 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
   for (uint32_t i = 0; i < rd.n; i++) readers_note(f, rx, rd.v[i]);
   readers_note(f, rx, pre);
   readers_new(f, rx);
-  xfree(rd.v); xfree(past);
+  xfree(rd.v); xfree(past); xfree(ctx.memo);
   ir_order_spliced(f, nb0, pre, bl, nbl);
   if (refs) g_stats.ref_moves++;
   else g_stats.vectorized++;
