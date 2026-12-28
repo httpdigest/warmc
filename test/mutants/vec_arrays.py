@@ -76,6 +76,7 @@ M = {
  'refs_value': m(FILLS, FILLS.replace('''                 (!inloop[f->insts[sv].block] || gc_is_null_const(f, sv));
 ''', '                 sv < f->ninsts;\n')),
  'refs_null': m(FILLS, FILLS.replace(' || gc_is_null_const(f, sv)', '')),
+ 'refs_slot': m('    if (gctype_slot(f->m, (uint32_t)f->insts[Q->inst].imm) == UINT32_MAX)\n', '    if (0)\n'),
  'refs_overlap': m(APART, APART.replace('vemit(f, vguard, I_OR, VT_I32, apart, lead, 0, 0)', 'vemit(f, vguard, I_OR, VT_I32, apart, apart, 0, 0)')),
  'refs_any': m('      ' + APART, '      (void)apart; (void)lead;\n      continue;'),
  'refs_lead': m('vemit(f, vguard, backward ? I_LEU : I_GEU, VT_I32, L->first, Q->first, 0, 0);', 'vemit(f, vguard, I_GEU, VT_I32, L->first, Q->first, 0, 0);'),

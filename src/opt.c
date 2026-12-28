@@ -26290,6 +26290,11 @@ static bool vectorize_one(IrFunc *f, uint32_t hb, uint8_t *reach, uint8_t *inloo
                  (!inloop[f->insts[sv].block] || gc_is_null_const(f, sv));
     if ((!copies && !fills) || acc[0].spec || Q->spec || niv != np)
       VREJ("references it does more than move");
+    /* (the runtime looks the type up, and is told only of those the module
+       makes arrays of: not of one whose arrays another module makes, or this
+       one by a second name of the type) */
+    if (gctype_slot(f->m, (uint32_t)f->insts[Q->inst].imm) == UINT32_MAX)
+      VREJ("references in an array of a type the runtime is not told");
   }
   /* A loop that touches no memory vectorises for what it carries round, in
      its lanes, one element an iteration: gobench/bigstruct sums (r & 3) +
