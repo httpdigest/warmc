@@ -14,6 +14,11 @@ def m(old, new): return (O, [(old, new)])
 RANGE = '  return by > -2 * all && by < 2 * all && lo + by >= (int64_t)m - all && hi + by < all;\n'
 SETS = 'while (s < sets && (got[s * k + (uint32_t)l] || (held[s] && redless[nred][s] != tless[t]))) s++;'
 LIVE = '  bool skip = v_exit_live(f, inloop, latch, xsucc, back_args, np, past, &rd, xneed);\n'
+UNDO_INSTS = '''  if (undo) {
+    for (uint32_t i = S->nins; i-- > 0;) f->insts[S->ins[i].v] = S->ins[i].was;
+    for (uint32_t i = 0; i < S->nmade; i++) ir_make_nop(&f->insts[S->made[i]]);
+  }
+'''
 M = {
  # ---- a condition, and what is made of its mask
  'mask_not': m('in->op != I_VNOT && in->op != I_VAND && in->op != I_VOR &&', 'in->op != I_VAND && in->op != I_VOR &&'),
@@ -133,7 +138,11 @@ M = {
  'select_first': m('  for (uint32_t i = S->n; i-- > 0;) vsh_select(S, S->set[i], latch);\n', '  for (uint32_t i = 0; i < S->n; i++) vsh_select(S, S->set[i], latch);\n'),
  'undone': m('  vsh_done(&S, shaped && !got);\n', '  vsh_done(&S, false);\n'),
  'moved_early': m(LIVE, LIVE + '  v_hoist_out_consts(f, inloop, &rd, pre);\n'),
+ # (the instructions as they were behind the blocks, which say where each is)
+ 'undone_where': (O, [(UNDO_INSTS, ''), ('    xfree(K->kept);\n  }\n', '    xfree(K->kept);\n  }\n' + UNDO_INSTS)]),
+ 'undone_block': m('      for (uint32_t j = 0; j < K->ninsts; j++) f->insts[B->insts[j]].block = K->b;\n', ''),
  'undone_blocks': m('  return S->nblk != 0;\n', '  return S->nins != 0;\n'),
+ # ---- what it costs a function of many loops
  'limits_asked_once': m('  if (S->nmade + 6 * VSH_CHAIN > VSH_INSTS || S->nins == VSH_INSTS) return REF_NONE;\n  IrOp op = nx', '  IrOp op = nx'),
 }
 EQUIVALENT = {

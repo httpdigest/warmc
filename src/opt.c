@@ -29292,6 +29292,12 @@ static void vsh_keep(VShape *S, uint32_t b) {
 /* the loop as it was, where undo, and what S holds of it let go */
 static void vsh_done(VShape *S, bool undo) {
   IrFunc *f = S->f;
+  /* (ahead of the blocks, which say where each instruction is: one that was
+     changed after its way's block had gone into another says the other) */
+  if (undo) {
+    for (uint32_t i = S->nins; i-- > 0;) f->insts[S->ins[i].v] = S->ins[i].was;
+    for (uint32_t i = 0; i < S->nmade; i++) ir_make_nop(&f->insts[S->made[i]]);
+  }
   for (uint32_t i = 0; i < S->nblk; i++) {
     VShBlock *K = &S->blk[i];
     if (undo) {
@@ -29312,10 +29318,6 @@ static void vsh_done(VShape *S, bool undo) {
       B->term = K->term; B->term_arg = K->term_arg;
     }
     xfree(K->kept);
-  }
-  if (undo) {
-    for (uint32_t i = S->nins; i-- > 0;) f->insts[S->ins[i].v] = S->ins[i].was;
-    for (uint32_t i = 0; i < S->nmade; i++) ir_make_nop(&f->insts[S->made[i]]);
   }
 }
 

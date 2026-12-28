@@ -2916,8 +2916,15 @@ static void ir_verify_ssa(IrFunc *f, const char *stage) {
   for (uint32_t bi = 0; bi < f->nblocks; bi++) {
     Block *b = &f->blocks[bi];
     if (!b->reachable) continue;
-    for (uint32_t p = 0; p < b->nparams; p++) pos[b->params[p]] = 0;
-    for (uint32_t i = 0; i < b->ninsts; i++) pos[b->insts[i]] = (int32_t)i + 1;
+    for (uint32_t i = 0; i < b->nparams + b->ninsts; i++) {
+      Ref v = i < b->nparams ? b->params[i] : b->insts[i - b->nparams];
+      if (pos[v] >= 0 || f->insts[v].block != bi)
+        warmc_fatal("ir_verify(%s): b%u of %s holds v%u, %s, which %s b%u", stage, bi,
+                    f->m->funcs[f->func_index].sym, v, ir_op_name(f->insts[v].op),
+                    pos[v] >= 0 ? "it or another holds already, and which says" : "says it is in",
+                    f->insts[v].block);
+      pos[v] = i < b->nparams ? 0 : (int32_t)(i - b->nparams) + 1;
+    }
   }
 #define SSA_SEE(use_, bi_, at_, what_) do {                                     \
     Ref d_ = ir_resolve(f, (use_));                                           \
