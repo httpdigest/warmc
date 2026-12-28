@@ -24139,9 +24139,6 @@ typedef struct {
      lane twice as wide, too, where some values are built in that */
   struct { Ref v; uint32_t lane; bool sg; } fit[4];
   uint32_t nfit;
-  /* the numbers there is a vector of already (v_number) */
-  struct { uint64_t k; uint32_t lane; Ref v; } num[16];
-  uint32_t nnum;
 
   const char *fail;
   /* the body's accesses, for v_same_load */
@@ -24635,20 +24632,12 @@ static bool v_is_fcmp(uint16_t op) {
          op == I_FLE || op == I_FGE;
 }
 
-/* k in every lane of c->lane's kind, made once ahead of the loop */
+/* k in every lane of c->lane's kind, made ahead of the loop (each time it is
+   asked for: the merging of equal values behind the vectoriser leaves one) */
 static Ref v_number(VecCtx *c, ValType t, uint64_t k) {
-  IrFunc *f = c->f;
   if (VLANE_SIZE(c->lane) < 3) k &= (1ull << (8u << (uint32_t)VLANE_SIZE(c->lane))) - 1;
-  for (uint32_t i = 0; i < c->nnum; i++)
-    if (c->num[i].k == k && c->num[i].lane == c->lane) return c->num[i].v;
-  Ref v = ir_emit(f, c->vguard, I_CONST, t, NULL, 0, k, 0);
-  v = vemit(f, c->vguard, I_VSPLAT, VT_V128, v, REF_NONE, 0, c->lane);
-  if (c->nnum < sizeof c->num / sizeof c->num[0]) {
-    c->num[c->nnum].k = k;
-    c->num[c->nnum].lane = c->lane;
-    c->num[c->nnum++].v = v;
-  }
-  return v;
+  Ref v = ir_emit(c->f, c->vguard, I_CONST, t, NULL, 0, k, 0);
+  return vemit(c->f, c->vguard, I_VSPLAT, VT_V128, v, REF_NONE, 0, c->lane);
 }
 
 /* What was made of a tuple, of the kind asked for, NULL if nothing yet.  The
