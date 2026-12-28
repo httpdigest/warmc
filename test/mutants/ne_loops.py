@@ -20,7 +20,7 @@ M = {
  'unsigned_too': m(NE, NE.replace('rel == before && c0 == 0', '(rel == before || (!down && rel == I_LTU)) && c0 == 0')),
  'step_any': m(NE, NE.replace(' && (step == 1 || step == -1)', '')),
  'top_too': m(NE, NE.replace('bottom && ', '')),
- 'not_zero': m('        rel = I_NE;\n      }\n      if (!cont_true)', '        continue;\n      }\n      if (!cont_true)'),
+ 'not_zero': m('    r = I_NE;\n  }\n  if (!cont_true)', '    return false;\n  }\n  if (!cont_true)'),
  'eq_as_ne': m('    case I_EQ:  return I_NE;  case I_NE:  return I_EQ;\n', '    case I_EQ:  return I_EQ;  case I_NE:  return I_NE;\n'),
  'not_mirrored': m('    case I_EQ: case I_NE: return op;\n    default: return I_NOP;\n  }\n}\n\n/* x, the value a way',
                    '    default: return I_NOP;\n  }\n}\n\n/* x, the value a way'),

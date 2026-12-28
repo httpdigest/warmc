@@ -44,7 +44,7 @@ class Fns:
         self.text, self.runs, self.shapes, self.copied, self.vecs = [], [], [], 0, 0
 
     def loop(self, name, shape, test, runs, t="i32", down=False, by=1, off=0, body=None, more="", behind="",
-             ahead="", old=False, copied=True, vec=True, grid=True):
+             ahead="", locals="", old=False, copied=True, vec=True, grid=True):
         """a loop over a, a[i + off] in every round, i stepping by one from its
         argument, whose test to go on is `test` of {c}, the counter before
         the step, {i}, the one after it, and {m}, the bound:
@@ -54,7 +54,7 @@ class Fns:
              leave   body of i;  leaves where not test;  i = i + 1
              top     leaves where not test;  body of i;  i = i + 1
 
-        ahead of the loop, more of the body and behind the step: wasm text;
+        ahead of the loop, more of the body, behind the step, locals: wasm text;
         old: c is read past the loop.  runs: (length, i, m), the length -1
         for no array.  copied, vec: what becomes of it"""
         step = "(local.set $i (%s.%s (local.get $i) (%s.const %d)))" % (t, "sub" if down else "add", t, by)
@@ -71,9 +71,9 @@ class Fns:
         w = (lambda v: v) if t == "i64" else (lambda v: "(i64.extend_i32_s %s)" % v)
         self.text.append(
             "  (func $%s (param $a (ref null $i32)) (param $b (ref null $i32)) (param $i %s) (param $m %s) (result i64)\n"
-            "    (local $s i32) (local $c %s) (local $k i32)\n    %s\n"
+            "    (local $s i32) (local $c %s) (local $k i32)%s\n    %s\n"
             "    (i64.xor (i64.extend_i32_u (i32.add (local.get $s) (local.get $k))) (i64.mul %s (i64.const 0x100000001B3))))"
-            % (name, t, t, t, "\n      ".join(x for x in [ahead] + o if x),
+            % (name, t, t, t, locals, "\n      ".join(x for x in [ahead] + o if x),
                w(get("i")) if not old else "(i64.add %s (i64.mul %s (i64.const 1000003)))" % (w(get("i")), w(get("c")))))
         self.text.append(
             '  (func (export "%s") (param $n i32) (param $i %s) (param $m %s) (result i64) (local $b (ref null $i32)) (local $r i64)\n'
@@ -249,14 +249,13 @@ HEAD = """\
 """
 
 
-def main(path):
-    F = cases()
+def write(path, head, F, more=""):
     text = "(module\n" + PRE + "\n".join(F.text) + ")\n"
     M = wateval.Module(text)
     with open(path, "w", newline="\n") as f:
-        f.write(HEAD)
+        f.write(head)
         # (and $ints' loop, which is vectorised)
-        f.write(";; stats -O2 -fno-inline: bce_versioned=%d vectorised=%d bce_version_sym=2\n" % (F.copied, F.vecs + 1))
+        f.write(";; stats -O2 -fno-inline: bce_versioned=%d vectorised=%d%s\n" % (F.copied, F.vecs + 1, more))
         for name, n in F.shapes:
             f.write(";; shape: %s b\\.hs=%d\n" % (name, n))
         for r in F.runs:
@@ -266,4 +265,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    write(sys.argv[1], HEAD, cases(), " bce_version_sym=2")

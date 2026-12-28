@@ -1243,7 +1243,7 @@ that level controls.
 | `edge-tests` | Eliminate tests settled by earlier loop branches. Requires `vectorize`, `guard-pages` and `branch`. |
 | `vectorize` | Vectorise loops over memory and GC arrays with contiguous or interleaved access, searches, reductions and tests that leave the loop early. Turn loops that only move references into one bulk copy or fill. Use runtime alias checks and a scalar fallback. |
 | `mem` | Forward stores to loads and remove redundant stores using per-function effect summaries. |
-| `bce` | Prove memory and GC array accesses in bounds using value ranges and dominating checks. Copy loops over GC arrays that count to a bound, while `i < n` or `i != n`, behind a test of the whole range, with no bounds checks in the copy. |
+| `bce` | Prove memory and GC array accesses in bounds using value ranges and dominating checks. Copy loops over GC arrays that count to a bound, while `i < n` or `i != n`, behind a test of the whole range. The copy has no bounds checks and, going on while `i != n`, none of the program's own index tests, as Kotlin's arrays have them. |
 | `addroff`, `memptr`, `ldcomb` | Fold offsets into addressing modes, reuse native pointers and combine narrow loads. The latter two require `guard-pages`. |
 | `gloop`, `gssa` | Keep globals in registers in loops or promote them to SSA values. `-fgssa-all` promotes every eligible global. |
 | `arr-bias` | On AArch64, fold the array header into a scaled index for integer elements where possible. |

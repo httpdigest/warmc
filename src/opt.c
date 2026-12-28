@@ -17512,10 +17512,12 @@ static void gc_way_add(const GcWay *w, Ref y, Ref *set, uint32_t *n,
    prover cannot tie to a length.  A loop that goes on at its end while i
    is not m, stepping by one -- Kotlin's for (i in a..b), LLVM's loops --
    does so while i < m in its copy (i > m, down), entered from a start
-   where that says the same.  Only where an access is behind the
-   test (dominated by the test's way on into the loop), in a loop of at
-   most BV_MAX instructions with no landing pad, whose values read after it
-   are numbers, at -O2 (WARMC_NO_BCE_VERSION=1: none). */
+   where that says the same; what the program tests i + c for itself, a
+   length of such an array or 0, is answered ahead of that copy as well
+   (BvTst).  Only where an access, or such a test, is behind the test
+   (dominated by the test's way on into the loop), in a loop of at most
+   BV_MAX instructions with no landing pad, whose values read after it are
+   numbers, at -O2 (WARMC_NO_BCE_VERSION=1: none). */
 #define BV_MAX 400
 #define BV_ARRS 4
 #define BV_SYMS 8
@@ -17657,11 +17659,51 @@ static bool bv_mono(IrFunc *f, Ref x, Ref p, uint32_t hb, const uint8_t *inloop,
   return true;
 }
 
+/* the test block b leaves the loop by, as one that p + *c0 is *rel *m where
+   it goes on to *on; one of a value that is no compare is that it is not 0,
+   an *m of none */
+static bool bv_test(IrFunc *f, uint32_t b, Ref p, const uint8_t *inloop, uint32_t nb0,
+                    uint32_t *on, IrOp *rel, int64_t *c0, Ref *m) {
+  Block *T = &f->blocks[b];
+  if (T->term != T_BRIF || T->nsuccs != 2) return false;
+  uint32_t t0 = T->succs[0].target, t1 = T->succs[1].target;
+  bool in0 = t0 < nb0 && inloop[t0];
+  if (in0 == (t1 < nb0 && inloop[t1])) return false;
+  *on = in0 ? t0 : t1;
+  bool cont_true = in0;
+  Ref cond = ir_resolve(f, T->term_arg);
+  while (f->insts[cond].op == I_EQZ && f->insts[cond].nargs == 1) {
+    cond = ir_resolve(f, ir_args(f, cond)[0]);
+    cont_true = !cont_true;
+  }
+  IrOp r = (IrOp)f->insts[cond].op;
+  Ref a = cond;
+  *m = REF_NONE;
+  if (bv_negate(r) != I_NOP) {
+    a = ir_resolve(f, ir_args(f, cond)[0]);
+    *m = ir_resolve(f, ir_args(f, cond)[1]);
+  } else {
+    r = I_NE;
+  }
+  if (!cont_true) r = bv_negate(r);
+  if (rp_lin(f, a, c0) != p) {
+    if (*m == REF_NONE || rp_lin(f, *m, c0) != p) return false;
+    *m = a;
+    r = bv_mirror(r);
+  }
+  *rel = r;
+  return true;
+}
+
 /* a symbolic group (bv_sym_index), and a counter's job: its test's m, rel
    and c0, start, and the arrays and groups behind the test; next, where the
    copy has a test of its own in place of the loop's last: that next, the
    counter's value for the next time round, is rel m + moff */
 typedef struct { Ref arr, V; int qi; int64_t cmin, cmax; } BvSym;
+/* a test the program makes of an index: that block blk leaves the loop by
+   unless the counter + c is below arr's length, or, arr none, not negative */
+typedef struct { uint32_t blk; Ref arr; int64_t c; } BvTst;
+#define BV_TSTS 16
 #define BV_JOBS 4
 typedef struct {
   Ref start, m;
@@ -17675,6 +17717,8 @@ typedef struct {
   int64_t cmin[BV_ARRS], cmax[BV_ARRS];
   BvSym sym[BV_SYMS];
   Ref sacc[BV_SACC];
+  uint32_t ntst;
+  BvTst tst[BV_TSTS];
 } BvJob;
 
 #define BV_REJ(why) do { if (warmc_getenv("WARMC_BV_DEBUG")) \
@@ -17740,38 +17784,16 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
     Ref start = pe->args[pi];
     for (uint32_t tb = 0; tb < nb0; tb++) {
       if (!inloop[tb]) continue;
-      Block *T = &f->blocks[tb];
-      if (T->term != T_BRIF || T->nsuccs != 2) continue;
-      uint32_t t0 = T->succs[0].target, t1 = T->succs[1].target;
-      if ((t0 < nb0 && inloop[t0]) == (t1 < nb0 && inloop[t1])) continue;
-      uint32_t on = t0 < nb0 && inloop[t0] ? t0 : t1;
+      uint32_t on;
+      IrOp rel;
+      int64_t c0;
+      Ref m;
+      if (!bv_test(f, tb, p, inloop, nb0, &on, &rel, &c0, &m)) continue;
       /* a test whose way on is the way round, at the loop's end: of the
          next value, which every time round but the first is the counter
          (the first, start, tested too) */
       bool bottom = tb == tail && on == (tail == latch ? hb : latch);
       if (bottom ? mono : f->blocks[on].npreds != 1) continue;
-      bool cont_true = on == t0;
-      Ref cond = ir_resolve(f, T->term_arg);
-      while (f->insts[cond].op == I_EQZ && f->insts[cond].nargs == 1) {
-        cond = ir_resolve(f, ir_args(f, cond)[0]);
-        cont_true = !cont_true;
-      }
-      /* (a value that is no compare: that it is not 0, a b of none) */
-      IrOp rel = (IrOp)f->insts[cond].op;
-      Ref a = cond, b = REF_NONE;
-      if (bv_negate(rel) != I_NOP) {
-        a = ir_resolve(f, ir_args(f, cond)[0]);
-        b = ir_resolve(f, ir_args(f, cond)[1]);
-      } else {
-        rel = I_NE;
-      }
-      if (!cont_true) rel = bv_negate(rel);
-      int64_t c0;
-      if (rp_lin(f, a, &c0) != p) {
-        if (b == REF_NONE || rp_lin(f, b, &c0) != p) continue;
-        Ref t = a; a = b; b = t;
-        rel = bv_mirror(rel);
-      }
       /* A test at the loop's end that the counter is not m, stepping by
          one: Kotlin's a..b steps i, runs the body with the i before that
          and goes round while it was not b.  p + c0 != m says that the next
@@ -17800,7 +17822,6 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         c0 -= step;
         if (c0 != 0) continue;
       }
-      Ref m = b;
       if (m != REF_NONE && (f->insts[m].type != pt || (f->insts[m].op != I_CONST &&
                             f->insts[m].block < nb0 && inloop[f->insts[m].block])))
         continue;
@@ -17823,11 +17844,38 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       BvSym sym[BV_SYMS];
       Ref sacc[BV_SACC];
       uint32_t nsym = 0, nsacc = 0;
+      /* and what the program itself tests an index for, Kotlin's i < 0 and
+         i >= length that throw, with no check left behind them.  Where the
+         copy has a test of its own (next), every round of it has the counter
+         between start and m, and tests ahead of it answer those: that an
+         index is not negative too, unless it is one so far above the others
+         (ctop) that it may have wrapped. */
+      BvTst tst[BV_TSTS];
+      uint32_t ntst = 0;
+      int64_t ctop = 0;
       bool sym_on = !mono && !down && pt == VT_I32 && c0 == 0 && dominates(f, tb, latch) &&
                     !warmc_getenv("WARMC_NO_BV_SYM");
       for (uint32_t bi = 0; bi < nb0 && !full; bi++) {
         if (!inloop[bi] || (!bottom && !dominates(f, on, bi))) continue;
         Block *B = &f->blocks[bi];
+        uint32_t on2;
+        IrOp r2;
+        int64_t c2;
+        Ref m2;
+        if (next != REF_NONE && pt == VT_I32 && bi != tb && ntst < BV_TSTS &&
+            bv_test(f, bi, p, inloop, nb0, &on2, &r2, &c2, &m2) && m2 != REF_NONE) {
+          uint64_t z;
+          if (r2 == I_GES && is_const(f, m2, &z) && (uint32_t)z == 0) {
+            tst[ntst++] = (BvTst){ bi, REF_NONE, c2 };
+          } else if ((r2 == I_LTS || r2 == I_LTU) && f->insts[m2].op == I_ARRAY_LEN) {
+            Ref o = ir_resolve(f, ir_args(f, m2)[0]);
+            if (!(f->insts[o].block < nb0 && inloop[f->insts[o].block])) {
+              tst[ntst++] = (BvTst){ bi, o, c2 };
+              if (c2 > ctop) ctop = c2;
+              nacc++;
+            }
+          }
+        }
         for (uint32_t k = 0; k < B->ninsts; k++) {
           Ref v = B->insts[k];
           const Inst *in = &f->insts[v];
@@ -17883,6 +17931,9 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       memcpy(J->cmax, cmax, narr * sizeof(int64_t));
       memcpy(J->sym, sym, nsym * sizeof(BvSym));
       memcpy(J->sacc, sacc, nsacc * sizeof(Ref));
+      J->ntst = 0;
+      for (uint32_t k = 0; k < ntst; k++)
+        if (tst[k].arr != REF_NONE || tst[k].c <= ctop) J->tst[J->ntst++] = tst[k];
       break;
     }
   }
@@ -17934,6 +17985,10 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
       L->term = T_NONE;
       L->reachable = false;
     }
+    for (uint32_t k = 0; k < J->ntst; k++) {
+      uint32_t ob = J->tst[k].blk, nb = bcopy[ob], t0 = f->blocks[ob].succs[0].target;
+      f->blocks[nb].term_arg = ir_const(f, nb, VT_I32, t0 < nb0 && inloop[t0]);
+    }
     if (J->next == REF_NONE) continue;
     Ref ca[2] = { map[J->next], J->m };
     f->blocks[t2].term_arg = ir_emit(f, t2, on0 ? J->rel : bv_negate(J->rel), VT_I32, ca, 2, 0, 0);
@@ -17967,7 +18022,7 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
   /* each test block: succs[0] the way on (taken where the condition
      holds), succs[1] the original; the way on added as the next block
      is made, the last's to the copy */
-  uint32_t ntests = 0, tests[BV_JOBS * (4 * BV_ARRS + 5 * BV_SYMS + 6)];
+  uint32_t ntests = 0, tests[BV_JOBS * (4 * BV_ARRS + 5 * BV_SYMS + 2 * BV_TSTS + 7)];
   uint32_t nacc = 0;
   for (uint32_t jj = 0; jj < njobs; jj++) {
     BvJob *J = &jobs[jj];
@@ -18125,6 +18180,40 @@ static bool bv_loop(IrFunc *f, uint32_t hb, uint8_t *inloop, uint32_t *stack) {
         hi = ir_emit(f, g, I_ADD, VT_I64, hk, 2, 0, 0);
         Ref lt[2] = { hi, L };
         BV_TEST(g, ir_emit(f, g, I_LTS, VT_I32, lt, 2, 0, 0), 0);
+        tests[ntests++] = g;
+      }
+    }
+    if (J->ntst) {
+      /* in i64: the counter's least value, start or, down, the one past m,
+         plus the least c not negative; its greatest, the one before m or
+         start, plus the greatest c of each array below its length */
+      uint32_t g = ir_new_block(f);
+      Ref M = ir_emit(f, g, I_EXTENDS, VT_I64, &m, 1, 0, 0);
+      Ref S = ir_emit(f, g, I_EXTENDS, VT_I64, &start, 1, 0, 0);
+      int64_t least = J->tst[0].c;
+      for (uint32_t k = 1; k < J->ntst; k++) if (J->tst[k].c < least) least = J->tst[k].c;
+      Ref la[2] = { down ? M : S, ir_const(f, g, VT_I64, (uint64_t)(-least - (down ? 1 : 0))) };
+      BV_TEST(g, ir_emit(f, g, I_GES, VT_I32, la, 2, 0, 0), 0);
+      tests[ntests++] = g;
+      for (uint32_t k = 0; k < J->ntst; k++) {
+        Ref o = J->tst[k].arr;
+        int64_t c = J->tst[k].c;
+        bool most = o != REF_NONE;
+        for (uint32_t e = 0; e < J->ntst && most; e++)
+          if (J->tst[e].arr == o && (J->tst[e].c > c || (J->tst[e].c == c && e < k))) most = false;
+        if (!most) continue;
+        ValType at = (ValType)f->insts[o].type;
+        if (!(vt_is_ref(at) && !vt_nullable(at))) {
+          g = ir_new_block(f);
+          Ref isn = ir_emit(f, g, I_REF_IS_NULL, VT_I32, &o, 1, 0, 0);
+          BV_TEST(g, ir_emit(f, g, I_EQZ, VT_I32, &isn, 1, 0, 0), 0);
+          tests[ntests++] = g;
+        }
+        g = ir_new_block(f);
+        Ref L = ir_emit(f, g, I_ARRAY_LEN, VT_I32, &o, 1, 0, 0);
+        Ref ha[2] = { down ? S : M, ir_const(f, g, VT_I64, (uint64_t)(c - (down ? 0 : 1))) };
+        Ref ca[2] = { ir_emit(f, g, I_ADD, VT_I64, ha, 2, 0, 0), ir_emit(f, g, I_EXTENDS, VT_I64, &L, 1, 0, 0) };
+        BV_TEST(g, ir_emit(f, g, I_LTS, VT_I32, ca, 2, 0, 0), 0);
         tests[ntests++] = g;
       }
     }
